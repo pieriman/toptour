@@ -1460,14 +1460,15 @@ export function computeAutomaticShiftDecision(params: {
 }
 
 export const DEFAULT_VEHICLE_SETUP: VehicleSetup = {
-  ...VEHICLE_PRESETS[1].setup,
-  garagePresetId: 'sportiva_rwd',
+  ...VEHICLE_PRESETS[0].setup,
+  garagePresetId: 'utilitaria_fwd',
+  tireCompound: 'street',
   shiftMode: 'standard',
-  dimensions: { ...VEHICLE_PRESETS[1].setup.dimensions },
-  bodyShape: { ...VEHICLE_PRESETS[1].setup.bodyShape },
-  suspension: { ...VEHICLE_PRESETS[1].setup.suspension },
-  brakes: { ...VEHICLE_PRESETS[1].setup.brakes },
-  aids: { ...VEHICLE_PRESETS[1].setup.aids },
+  dimensions: { ...VEHICLE_PRESETS[0].setup.dimensions },
+  bodyShape: { ...VEHICLE_PRESETS[0].setup.bodyShape },
+  suspension: { ...VEHICLE_PRESETS[0].setup.suspension },
+  brakes: { ...VEHICLE_PRESETS[0].setup.brakes },
+  aids: { ...VEHICLE_PRESETS[0].setup.aids },
 };
 
 export interface GaragePresetSpec {

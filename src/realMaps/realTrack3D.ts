@@ -19,16 +19,22 @@ import {
   getRoadWidthAt,
   isPointClearOfSplineCorridor,
   pointInPolygonXZ,
+  type CompiledAsphaltPatch,
   type CompiledRealWorldTrack,
   type CompiledTrackStation,
 } from './realTrackPhysics';
-import type { RealWorldTrackData } from './types';
+import {
+  DEFAULT_ROAD_IMPERFECTION_SETTINGS,
+  type RealWorldTrackData,
+  type RoadImperfectionSettings,
+} from './types';
 
 export interface RealTrackSceneRig {
   group: THREE.Group;
   setRealWorldTrack: (data: RealWorldTrackData | null) => CompiledRealWorldTrack | null;
   getCompiledTrack: () => CompiledRealWorldTrack | null;
   setGraphicStyle: (style: GraphicStyle) => void;
+  setRoadImperfectionSettings: (settings: RoadImperfectionSettings) => void;
   updateEnvironmentVisuals: (env: EnvironmentConfig, surfaceWetness: number) => void;
   dispose: () => void;
 }
@@ -259,30 +265,163 @@ function mergeSimpleBufferGeometries(geometries: THREE.BufferGeometry[]): THREE.
   return out;
 }
 
+/**
+ * Computes non-folding left/right offset edge points along all track stations.
+ * Prevents inner hairpin edges from crossing backwards past the center of curvature,
+ * eliminating inverted Z-fighting fan triangles and grass notches on tight bends.
+ */
+export function computeNonFoldingEdgePoints(
+  compiled: CompiledRealWorldTrack,
+  sideSign: -1 | 1,
+  offsetAtStation: (s: CompiledTrackStation) => number
+): Array<{ x: number; z: number }> {
+  const stations = compiled.stations;
+  const n = stations.length;
+  const pts: Array<{ x: number; z: number }> = new Array(n);
+  if (n === 0) return pts;
+
+  // Compute safe per-station offset clamped by local discrete radius of curvature on the INSIDE of bends
+  const safeOffsets: number[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = stations[i];
+    const prev = stations[compiled.closedLoop ? (i - 1 + n) % n : Math.max(0, i - 1)];
+    const next = stations[compiled.closedLoop ? (i + 1) % n : Math.min(n - 1, i + 1)];
+    const rawOff = offsetAtStation(s);
+
+    // 2D cross product tells us turn direction (in XZ with right = (-tanZ, tanX))
+    const crossTurn = prev.tanX * next.tanZ - prev.tanZ * next.tanX;
+    const isInside = (sideSign > 0 && crossTurn > 1e-4) || (sideSign < 0 && crossTurn < -1e-4);
+    if (!isInside) {
+      safeOffsets[i] = rawOff * s.miterScale;
+      continue;
+    }
+
+    const dotTurn = Math.max(-1, Math.min(1, prev.tanX * next.tanX + prev.tanZ * next.tanZ));
+    const dAngle = Math.acos(dotTurn);
+    const ds =
+      Math.hypot(s.x - prev.x, s.z - prev.z) + Math.hypot(next.x - s.x, next.z - s.z);
+    if (dAngle > 1e-4 && ds > 1e-4) {
+      const radiusLocal = ds / dAngle;
+      safeOffsets[i] = Math.min(rawOff, Math.max(0.05, radiusLocal * 0.72));
+    } else {
+      safeOffsets[i] = rawOff;
+    }
+  }
+
+  // Smooth inner offset transitions so curves never pinch sharply at a single station
+  if (n >= 5) {
+    const smoothed = new Array<number>(n);
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < n; i++) {
+        const pIdx = compiled.closedLoop ? (i - 1 + n) % n : Math.max(0, i - 1);
+        const nIdx = compiled.closedLoop ? (i + 1) % n : Math.min(n - 1, i + 1);
+        smoothed[i] = Math.min(
+          safeOffsets[i],
+          0.25 * safeOffsets[pIdx] + 0.5 * safeOffsets[i] + 0.25 * safeOffsets[nIdx]
+        );
+      }
+      for (let i = 0; i < n; i++) safeOffsets[i] = smoothed[i];
+    }
+  }
+
+  // Radially shrink any consecutive pair whose edge still steps backward along the chord
+  // (keeps every edge point aligned to its own station's exact Y elevation — zero 3m forward stretching!)
+  const segCount = compiled.closedLoop ? n : n - 1;
+  const minForward = 0.02;
+  for (let pass = 0; pass < 10; pass++) {
+    let anyShrunk = false;
+    for (let i = 0; i < segCount; i++) {
+      const j = (i + 1) % n;
+      const s0 = stations[i];
+      const s1 = stations[j];
+      const cx = s1.x - s0.x;
+      const cz = s1.z - s0.z;
+      const cLen = Math.hypot(cx, cz);
+      if (cLen < 1e-4) continue;
+      const tx = cx / cLen;
+      const tz = cz / cLen;
+
+      const x0 = s0.x + s0.miterDirX * sideSign * safeOffsets[i];
+      const z0 = s0.z + s0.miterDirZ * sideSign * safeOffsets[i];
+      const x1 = s1.x + s1.miterDirX * sideSign * safeOffsets[j];
+      const z1 = s1.z + s1.miterDirZ * sideSign * safeOffsets[j];
+      const fwd = (x1 - x0) * tx + (z1 - z0) * tz;
+      if (fwd < minForward) {
+        safeOffsets[i] = Math.max(0.05, safeOffsets[i] * 0.72);
+        safeOffsets[j] = Math.max(0.05, safeOffsets[j] * 0.72);
+        anyShrunk = true;
+      }
+    }
+    if (!anyShrunk) break;
+  }
+
+  for (let i = 0; i < n; i++) {
+    const s = stations[i];
+    const off = safeOffsets[i];
+    pts[i] = {
+      x: s.x + s.miterDirX * sideSign * off,
+      z: s.z + s.miterDirZ * sideSign * off,
+    };
+  }
+
+  // Final micro-guard (clamped <= 0.25m) to prevent exact zero-area degenerate edges on razor hairpins
+  for (let pass = 0; pass < 4; pass++) {
+    let anyAdjusted = false;
+    for (let i = 0; i < segCount; i++) {
+      const j = (i + 1) % n;
+      const s0 = stations[i];
+      const s1 = stations[j];
+      const cx = s1.x - s0.x;
+      const cz = s1.z - s0.z;
+      const cLen = Math.hypot(cx, cz);
+      if (cLen < 1e-4) continue;
+      const tx = cx / cLen;
+      const tz = cz / cLen;
+
+      const p0 = pts[i];
+      const p1 = pts[j];
+      const fwd = (p1.x - p0.x) * tx + (p1.z - p0.z) * tz;
+      if (fwd < minForward) {
+        const push = Math.min(0.25, (minForward - fwd) * 0.5);
+        p0.x -= tx * push;
+        p0.z -= tz * push;
+        p1.x += tx * push;
+        p1.z += tz * push;
+        anyAdjusted = true;
+      }
+    }
+    if (!anyAdjusted) break;
+  }
+
+  return pts;
+}
+
 function buildRoadRibbonGeometry(
   compiled: CompiledRealWorldTrack,
   targetSurface: 'dry_asphalt' | 'dirt_mud'
 ): THREE.BufferGeometry | null {
   const stations = compiled.stations;
-  const segCount = compiled.closedLoop ? stations.length : stations.length - 1;
+  const n = stations.length;
+  const segCount = compiled.closedLoop ? n : n - 1;
   if (segCount < 1) return null;
+
+  const leftEdge = computeNonFoldingEdgePoints(compiled, -1, (s) => s.halfW);
+  const rightEdge = computeNonFoldingEdgePoints(compiled, 1, (s) => s.halfW);
 
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   let vertBase = 0;
 
-  const pushStationCrossSection = (s: CompiledTrackStation, arcCoord: number) => {
-    const hw = s.halfW * s.miterScale;
-    const lx = s.x - s.miterDirX * hw;
-    const lz = s.z - s.miterDirZ * hw;
-    const rx = s.x + s.miterDirX * hw;
-    const rz = s.z + s.miterDirZ * hw;
+  const pushStationCrossSection = (idx: number, arcCoord: number) => {
+    const s = stations[idx];
+    const lp = leftEdge[idx];
+    const rp = rightEdge[idx];
     const py = s.y + ROAD_DECK_Y_OFFSET;
 
-    positions.push(lx, py, lz);
+    positions.push(lp.x, py, lp.z);
     positions.push(s.x, py, s.z);
-    positions.push(rx, py, rz);
+    positions.push(rp.x, py, rp.z);
 
     const uRepeat = Math.max(0.5, s.widthM / 14);
     const vCoord = arcCoord / 14;
@@ -293,17 +432,16 @@ function buildRoadRibbonGeometry(
 
   for (let i = 0; i < segCount; i++) {
     const s0 = stations[i];
-    const s1 = stations[(i + 1) % stations.length];
+    const nextIdx = (i + 1) % n;
     if (s0.surface !== targetSurface) continue;
 
     const arc0 = s0.arcM;
-    const arc1 =
-      i + 1 < stations.length ? s1.arcM : compiled.totalLengthM;
+    const arc1 = i + 1 < n ? stations[nextIdx].arcM : compiled.totalLengthM;
 
-    pushStationCrossSection(s0, arc0);
-    pushStationCrossSection(s1, arc1);
+    pushStationCrossSection(i, arc0);
+    pushStationCrossSection(nextIdx, arc1);
 
-    // 2 quads across cross section (left-center, center-right)
+    const s1 = stations[nextIdx];
     const a0 = vertBase;
     const a1 = vertBase + 1;
     const a2 = vertBase + 2;
@@ -311,8 +449,25 @@ function buildRoadRibbonGeometry(
     const b1 = vertBase + 4;
     const b2 = vertBase + 5;
 
-    indices.push(a0, a1, b0, a1, b1, b0);
-    indices.push(a1, a2, b1, a2, b2, b1);
+    // Emit each sub-triangle ONLY when its XZ winding faces upward (prevents flipped dark origami shards on razor hairpins!)
+    const isUpwardXZ = (ia: number, ib: number, ic: number): boolean => {
+      const ax = positions[ia * 3];
+      const az = positions[ia * 3 + 2];
+      const bx = positions[ib * 3];
+      const bz = positions[ib * 3 + 2];
+      const cx = positions[ic * 3];
+      const cz = positions[ic * 3 + 2];
+      // Cross product Y of (B - A) x (C - A) is (az - bz)*(cx - ax) + ... -> (bz - az)*(cx - ax) - (bx - ax)*(cz - az)
+      const areaY = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+      return areaY > 1e-4;
+    };
+
+    if (s0 && s1) {
+      if (isUpwardXZ(a0, a1, b0)) indices.push(a0, a1, b0);
+      if (isUpwardXZ(a1, b1, b0)) indices.push(a1, b1, b0);
+      if (isUpwardXZ(a1, a2, b1)) indices.push(a1, a2, b1);
+      if (isUpwardXZ(a2, b2, b1)) indices.push(a2, b2, b1);
+    }
 
     vertBase += 6;
   }
@@ -327,38 +482,89 @@ function buildRoadRibbonGeometry(
 }
 
 /**
- * Builds curbs strictly outside halfW using clamped miter scale (<= 1.25) so hairpins have ZERO spikes
- * and skipping curb segments that would land inside another overlapping carriageway.
+ * Builds curbs strictly outside halfW using non-folding edge points so hairpins have ZERO spikes,
+ * ZERO grass notches, and skipping only curbs landing inside genuinely distant overlapping roads.
  */
 function buildCurbsGeometry(compiled: CompiledRealWorldTrack): THREE.BufferGeometry | null {
   const stations = compiled.stations;
-  const segCount = compiled.closedLoop ? stations.length : stations.length - 1;
+  const n = stations.length;
+  const segCount = compiled.closedLoop ? n : n - 1;
+  if (segCount < 1) return null;
+
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   let vertBase = 0;
 
   const curbW = compiled.scenario === 'track' ? 1.15 : CURB_OUTER_WIDTH_M;
+  const leftInner = computeNonFoldingEdgePoints(compiled, -1, (s) => s.halfW);
+  const rightInner = computeNonFoldingEdgePoints(compiled, 1, (s) => s.halfW);
+
+  // Derive outer curb points directly from inner points along station miter direction so inner/outer
+  // edges NEVER cross, twist, or fold inside the asphalt on razor-tight sloped hairpins!
+  const deriveOuterFromInner = (
+    inner: Array<{ x: number; z: number }>,
+    sideSign: -1 | 1
+  ): Array<{ x: number; z: number }> => {
+    const out: Array<{ x: number; z: number }> = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const s = stations[i];
+      const prev = stations[compiled.closedLoop ? (i - 1 + n) % n : Math.max(0, i - 1)];
+      const next = stations[compiled.closedLoop ? (i + 1) % n : Math.min(n - 1, i + 1)];
+      const crossTurn = prev.tanX * next.tanZ - prev.tanZ * next.tanX;
+      const isInside = (sideSign > 0 && crossTurn > 1e-4) || (sideSign < 0 && crossTurn < -1e-4);
+      let wLocal = curbW;
+      if (isInside) {
+        const dotTurn = Math.max(-1, Math.min(1, prev.tanX * next.tanX + prev.tanZ * next.tanZ));
+        const dAngle = Math.acos(dotTurn);
+        const ds = Math.hypot(s.x - prev.x, s.z - prev.z) + Math.hypot(next.x - s.x, next.z - s.z);
+        if (dAngle > 1e-4 && ds > 1e-4) {
+          const radiusLocal = ds / dAngle;
+          const innerDist = Math.hypot(inner[i].x - s.x, inner[i].z - s.z);
+          const room = Math.max(0.18, radiusLocal * 0.9 - innerDist);
+          wLocal = Math.min(curbW, room);
+        }
+      }
+      out[i] = {
+        x: inner[i].x + s.miterDirX * sideSign * wLocal,
+        z: inner[i].z + s.miterDirZ * sideSign * wLocal,
+      };
+    }
+    return out;
+  };
+  const leftOuter = deriveOuterFromInner(leftInner, -1);
+  const rightOuter = deriveOuterFromInner(rightInner, 1);
+
+  const ringStationDist = (a: number, b: number): number => {
+    const raw = Math.abs(a - b);
+    return compiled.closedLoop ? Math.min(raw, n - raw) : raw;
+  };
 
   const isCurbInsideOtherRoad = (
     stationIdx: number,
     midY: number,
+    x0i: number,
+    z0i: number,
     x0o: number,
     z0o: number,
+    x1i: number,
+    z1i: number,
     x1o: number,
     z1o: number
   ): boolean => {
-    const mx = (x0o + x1o) * 0.5;
-    const mz = (z0o + z1o) * 0.5;
+    const mx = (x0i + x0o + x1i + x1o) * 0.25;
+    const mz = (z0i + z0o + z1i + z1o) * 0.25;
     const pts: ReadonlyArray<[number, number]> = [
+      [x0i, z0i],
+      [x1i, z1i],
       [x0o, z0o],
       [mx, mz],
       [x1o, z1o],
     ];
     for (let j = 0; j < compiled.segments.length; j++) {
       const seg = compiled.segments[j];
-      if (seg.index === stationIdx) continue;
-      if (mx < seg.minX - 4 || mx > seg.maxX + 4 || mz < seg.minZ - 4 || mz > seg.maxZ + 4) continue;
+      if (ringStationDist(seg.index, stationIdx) <= 4) continue;
+      if (mx < seg.minX - 5 || mx > seg.maxX + 5 || mz < seg.minZ - 5 || mz > seg.maxZ + 5) continue;
       const segMidY = (seg.ay + seg.by) * 0.5;
       if (Math.abs(segMidY - midY) > 3.6) continue;
       for (let p = 0; p < pts.length; p++) {
@@ -373,7 +579,9 @@ function buildCurbsGeometry(compiled: CompiledRealWorldTrack): THREE.BufferGeome
         const dx = px - (seg.ax + abx * t);
         const dz = pz - (seg.az + abz * t);
         const halfW = seg.halfW0 + (seg.halfW1 - seg.halfW0) * t;
-        if (dx * dx + dz * dz < (halfW + 0.2) * (halfW + 0.2)) {
+        // Skip curb whenever ANY vertex pokes inside another road leg's asphalt (with small safety margin)
+        const margin = p < 2 ? 0.05 : 0.25;
+        if (dx * dx + dz * dz < (halfW + margin) * (halfW + margin)) {
           return true;
         }
       }
@@ -381,44 +589,62 @@ function buildCurbsGeometry(compiled: CompiledRealWorldTrack): THREE.BufferGeome
     return false;
   };
 
+  // Precompute visibility mask so curb ends abutting a skipped segment taper smoothly flush to road level
+  const emitMask = new Uint8Array(segCount * 2);
   for (let i = 0; i < segCount; i++) {
     const s0 = stations[i];
-    const s1 = stations[(i + 1) % stations.length];
+    const nextIdx = (i + 1) % n;
+    const s1 = stations[nextIdx];
+    if (!s0.hasCurbs && !s1.hasCurbs) continue;
+    const midY = (s0.y + s1.y) * 0.5;
+    for (let si = 0; si < 2; si++) {
+      const side = si === 0 ? -1 : 1;
+      const p0i = side < 0 ? leftInner[i] : rightInner[i];
+      const p0o = side < 0 ? leftOuter[i] : rightOuter[i];
+      const p1i = side < 0 ? leftInner[nextIdx] : rightInner[nextIdx];
+      const p1o = side < 0 ? leftOuter[nextIdx] : rightOuter[nextIdx];
+      if (!isCurbInsideOtherRoad(i, midY, p0i.x, p0i.z, p0o.x, p0o.z, p1i.x, p1i.z, p1o.x, p1o.z)) {
+        emitMask[i * 2 + si] = 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < segCount; i++) {
+    const s0 = stations[i];
+    const nextIdx = (i + 1) % n;
+    const s1 = stations[nextIdx];
     if (!s0.hasCurbs && !s1.hasCurbs) continue;
 
     const arc0 = s0.arcM;
-    const arc1 = i + 1 < stations.length ? s1.arcM : compiled.totalLengthM;
-    const midY = (s0.y + s1.y) * 0.5;
+    const arc1 = i + 1 < n ? s1.arcM : compiled.totalLengthM;
 
-    for (const side of [-1, 1] as const) {
-      const innerOff0 = s0.halfW * s0.miterScale;
-      const outerOff0 = (s0.halfW + curbW) * s0.miterScale;
-      const innerOff1 = s1.halfW * s1.miterScale;
-      const outerOff1 = (s1.halfW + curbW) * s1.miterScale;
+    for (let si = 0; si < 2; si++) {
+      if (!emitMask[i * 2 + si]) continue;
+      const side = si === 0 ? -1 : 1;
+      const p0i = side < 0 ? leftInner[i] : rightInner[i];
+      const p0o = side < 0 ? leftOuter[i] : rightOuter[i];
+      const p1i = side < 0 ? leftInner[nextIdx] : rightInner[nextIdx];
+      const p1o = side < 0 ? leftOuter[nextIdx] : rightOuter[nextIdx];
 
-      const x0i = s0.x + s0.miterDirX * side * innerOff0;
-      const z0i = s0.z + s0.miterDirZ * side * innerOff0;
-      const x0o = s0.x + s0.miterDirX * side * outerOff0;
-      const z0o = s0.z + s0.miterDirZ * side * outerOff0;
+      const prevSegIdx = compiled.closedLoop ? (i - 1 + segCount) % segCount : i - 1;
+      const nextSegIdx = compiled.closedLoop ? (i + 1) % segCount : i + 1;
+      const prevOpen = prevSegIdx < 0 || !emitMask[prevSegIdx * 2 + si];
+      const nextOpen = nextSegIdx >= segCount || !emitMask[nextSegIdx * 2 + si];
 
-      const x1i = s1.x + s1.miterDirX * side * innerOff1;
-      const z1i = s1.z + s1.miterDirZ * side * innerOff1;
-      const x1o = s1.x + s1.miterDirX * side * outerOff1;
-      const z1o = s1.z + s1.miterDirZ * side * outerOff1;
+      const lift0 = prevOpen ? 0.0 : 0.035;
+      const lift1 = nextOpen ? 0.0 : 0.035;
+      const base0 = prevOpen ? ROAD_DECK_Y_OFFSET : CURB_Y_OFFSET;
+      const base1 = nextOpen ? ROAD_DECK_Y_OFFSET : CURB_Y_OFFSET;
 
-      if (isCurbInsideOtherRoad(i, midY, x0o, z0o, x1o, z1o)) {
-        continue;
-      }
-
-      const y0i = s0.y + CURB_Y_OFFSET;
-      const y0o = s0.y + CURB_Y_OFFSET + 0.035;
-      const y1i = s1.y + CURB_Y_OFFSET;
-      const y1o = s1.y + CURB_Y_OFFSET + 0.035;
+      const y0i = s0.y + base0;
+      const y0o = s0.y + base0 + lift0;
+      const y1i = s1.y + base1;
+      const y1o = s1.y + base1 + lift1;
 
       if (side < 0) {
-        positions.push(x0o, y0o, z0o, x0i, y0i, z0i, x1o, y1o, z1o, x1i, y1i, z1i);
+        positions.push(p0o.x, y0o, p0o.z, p0i.x, y0i, p0i.z, p1o.x, y1o, p1o.z, p1i.x, y1i, p1i.z);
       } else {
-        positions.push(x0i, y0i, z0i, x0o, y0o, z0o, x1i, y1i, z1i, x1o, y1o, z1o);
+        positions.push(p0i.x, y0i, p0i.z, p0o.x, y0o, p0o.z, p1i.x, y1i, p1i.z, p1o.x, y1o, p1o.z);
       }
 
       uvs.push(0, arc0 / 3.2, 1, arc0 / 3.2, 0, arc1 / 3.2, 1, arc1 / 3.2);
@@ -444,50 +670,93 @@ function buildCurbsGeometry(compiled: CompiledRealWorldTrack): THREE.BufferGeome
 }
 
 /**
- * Builds gravel runoff aprons for the 'track' scenario strictly outside curbs.
+ * Builds gravel runoff aprons for the 'track' scenario strictly outside curbs using non-folding edges.
  */
 function buildTrackRunoffGeometry(compiled: CompiledRealWorldTrack): THREE.BufferGeometry | null {
   if (compiled.scenario !== 'track') return null;
   const stations = compiled.stations;
-  const segCount = compiled.closedLoop ? stations.length : stations.length - 1;
+  const n = stations.length;
+  const segCount = compiled.closedLoop ? n : n - 1;
+  if (segCount < 1) return null;
+
+  const leftIn = computeNonFoldingEdgePoints(compiled, -1, (s) => s.halfW + 1.1);
+  const rightIn = computeNonFoldingEdgePoints(compiled, 1, (s) => s.halfW + 1.1);
+  const leftOut = computeNonFoldingEdgePoints(compiled, -1, (s) => s.halfW + 1.1 + s.runoffLeftM);
+  const rightOut = computeNonFoldingEdgePoints(compiled, 1, (s) => s.halfW + 1.1 + s.runoffRightM);
+
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   let vertBase = 0;
 
+  const ringStationDist = (a: number, b: number): number => {
+    const raw = Math.abs(a - b);
+    return compiled.closedLoop ? Math.min(raw, n - raw) : raw;
+  };
+
+  const isRunoffInsideOtherRoad = (
+    stationIdx: number,
+    midY: number,
+    px: number,
+    pz: number
+  ): boolean => {
+    for (let j = 0; j < compiled.segments.length; j++) {
+      const seg = compiled.segments[j];
+      if (ringStationDist(seg.index, stationIdx) <= 4) continue;
+      if (px < seg.minX - 2 || px > seg.maxX + 2 || pz < seg.minZ - 2 || pz > seg.maxZ + 2) continue;
+      const segMidY = (seg.ay + seg.by) * 0.5;
+      if (Math.abs(segMidY - midY) > 3.6) continue;
+      const t =
+        seg.lenSq > 1e-8
+          ? Math.max(0, Math.min(1, ((px - seg.ax) * seg.abx + (pz - seg.az) * seg.abz) / seg.lenSq))
+          : 0;
+      const dx = px - (seg.ax + seg.abx * t);
+      const dz = pz - (seg.az + seg.abz * t);
+      const halfW = seg.halfW0 + (seg.halfW1 - seg.halfW0) * t;
+      if (dx * dx + dz * dz < (halfW + 0.55) * (halfW + 0.55)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   for (let i = 0; i < segCount; i++) {
     const s0 = stations[i];
-    const s1 = stations[(i + 1) % stations.length];
+    const nextIdx = (i + 1) % n;
+    const s1 = stations[nextIdx];
     if (s0.isBridge || s1.isBridge || s0.isOverpass || s1.isOverpass) continue;
 
     const arc0 = s0.arcM;
-    const arc1 = i + 1 < stations.length ? s1.arcM : compiled.totalLengthM;
+    const arc1 = i + 1 < n ? s1.arcM : compiled.totalLengthM;
+    const midY = (s0.y + s1.y) * 0.5;
 
     for (const side of [-1, 1] as const) {
       const rw0 = side < 0 ? s0.runoffLeftM : s0.runoffRightM;
       const rw1 = side < 0 ? s1.runoffLeftM : s1.runoffRightM;
       if (rw0 <= 0.2 && rw1 <= 0.2) continue;
 
-      const in0 = (s0.halfW + 1.1) * s0.miterScale;
-      const out0 = (s0.halfW + 1.1 + rw0) * s0.miterScale;
-      const in1 = (s1.halfW + 1.1) * s1.miterScale;
-      const out1 = (s1.halfW + 1.1 + rw1) * s1.miterScale;
+      const p0i = side < 0 ? leftIn[i] : rightIn[i];
+      const p0o = side < 0 ? leftOut[i] : rightOut[i];
+      const p1i = side < 0 ? leftIn[nextIdx] : rightIn[nextIdx];
+      const p1o = side < 0 ? leftOut[nextIdx] : rightOut[nextIdx];
 
-      const x0i = s0.x + s0.miterDirX * side * in0;
-      const z0i = s0.z + s0.miterDirZ * side * in0;
-      const x0o = s0.x + s0.miterDirX * side * out0;
-      const z0o = s0.z + s0.miterDirZ * side * out0;
-      const x1i = s1.x + s1.miterDirX * side * in1;
-      const z1i = s1.z + s1.miterDirZ * side * in1;
-      const x1o = s1.x + s1.miterDirX * side * out1;
-      const z1o = s1.z + s1.miterDirZ * side * out1;
+      const mx = (p0i.x + p0o.x + p1i.x + p1o.x) * 0.25;
+      const mz = (p0i.z + p0o.z + p1i.z + p1o.z) * 0.25;
+      if (
+        isRunoffInsideOtherRoad(i, midY, mx, mz) ||
+        isRunoffInsideOtherRoad(i, midY, p0i.x, p0i.z) ||
+        isRunoffInsideOtherRoad(i, midY, p1i.x, p1i.z) ||
+        isRunoffInsideOtherRoad(i, midY, (p0o.x + p1o.x) * 0.5, (p0o.z + p1o.z) * 0.5)
+      ) {
+        continue;
+      }
 
       const y0 = s0.y - 0.002;
       const y1 = s1.y - 0.002;
       if (side < 0) {
-        positions.push(x0o, y0, z0o, x0i, y0, z0i, x1o, y1, z1o, x1i, y1, z1i);
+        positions.push(p0o.x, y0, p0o.z, p0i.x, y0, p0i.z, p1o.x, y1, p1o.z, p1i.x, y1, p1i.z);
       } else {
-        positions.push(x0i, y0, z0i, x0o, y0, z0o, x1i, y1, z1i, x1o, y1, z1o);
+        positions.push(p0i.x, y0, p0i.z, p0o.x, y0, p0o.z, p1i.x, y1, p1i.z, p1o.x, y1, p1o.z);
       }
       uvs.push(0, arc0 / 12, 1, arc0 / 12, 0, arc1 / 12, 1, arc1 / 12);
       indices.push(
@@ -1924,31 +2193,33 @@ function createRallyBarricadeChevronTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createRallyDirectionArrowTexture(): THREE.CanvasTexture {
+function createRallyNoEntrySignTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
-  canvas.height = 96;
+  canvas.height = 192;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#facc15';
-  ctx.fillRect(0, 0, 256, 96);
+  // Clean white symmetric square-panel background with crisp dark frame (zero directional arrows)
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 256, 192);
   ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(3, 3, 250, 90);
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 248, 184);
 
-  // Bold >>> chevrons pointing right in texture space
-  ctx.fillStyle = '#0f172a';
-  for (const bx of [44, 112, 180]) {
-    ctx.beginPath();
-    ctx.moveTo(bx, 18);
-    ctx.lineTo(bx + 28, 18);
-    ctx.lineTo(bx + 54, 48);
-    ctx.lineTo(bx + 28, 78);
-    ctx.lineTo(bx, 78);
-    ctx.lineTo(bx + 26, 48);
-    ctx.closePath();
-    ctx.fill();
-  }
+  // Neutral symmetric red no-entry ("DIVIETO") circle with centered white horizontal bar
+  const cx = 128;
+  const cy = 96;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 66, 0, Math.PI * 2);
+  ctx.fillStyle = '#dc2626';
+  ctx.fill();
+
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(cx - 44, cy - 13, 88, 26);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1957,8 +2228,9 @@ function createRallyDirectionArrowTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Builds Rally-only diverging real side-street ribbons (hugging natural terrain, never overlapping
- * the main stage asphalt) and visible red/white chevron Rally barricades + caution tape at each mouth.
+ * Builds diverging real side-street ribbons for BOTH 'rally' and 'circuit' modes (so street circuits
+ * show continuing city cross-streets past the concrete walls), plus Rally-only red/white barricades
+ * with caution tape and a neutral symmetric no-entry sign (zero directional arrows).
  */
 function buildRallySideStreetsAndBarricades(
   compiled: CompiledRealWorldTrack,
@@ -1966,10 +2238,15 @@ function buildRallySideStreetsAndBarricades(
   style: GraphicStyle,
   onDisposableTexture?: (tex: THREE.Texture) => void
 ): THREE.Object3D[] {
-  if (compiled.scenario !== 'rally' || compiled.sideStreets.length === 0) return [];
+  if ((compiled.scenario !== 'rally' && compiled.scenario !== 'circuit') || compiled.sideStreets.length === 0) {
+    return [];
+  }
 
   const root = new THREE.Group();
-  root.name = 'rally_side_streets_and_barricades';
+  root.name =
+    compiled.scenario === 'circuit'
+      ? 'circuit_side_streets'
+      : 'rally_side_streets_and_barricades';
 
   const buildSurfaceRibbon = (surface: 'dry_asphalt' | 'dirt_mud') => {
     const positions: number[] = [];
@@ -1979,15 +2256,18 @@ function buildRallySideStreetsAndBarricades(
 
     for (const s of compiled.sideStreets) {
       if (s.surface !== surface || s.points.length < 2) continue;
+      // Prepend junctionAnchor right at the main road centerline (slightly below main road deck)
+      // so the side-street asphalt runs seamlessly straight under the edge up to the barricade with ZERO grass strip!
+      const drawPts = s.junctionAnchor ? [s.junctionAnchor, ...s.points] : s.points;
       let arc = 0;
       const baseV = positions.length / 3;
       let prevRx = 1;
       let prevRz = 0;
 
-      for (let i = 0; i < s.points.length; i++) {
-        const p = s.points[i];
-        const pPrev = s.points[Math.max(0, i - 1)];
-        const pNext = s.points[Math.min(s.points.length - 1, i + 1)];
+      for (let i = 0; i < drawPts.length; i++) {
+        const p = drawPts[i];
+        const pPrev = drawPts[Math.max(0, i - 1)];
+        const pNext = drawPts[Math.min(drawPts.length - 1, i + 1)];
         if (i > 0) arc += Math.hypot(p.x - pPrev.x, p.z - pPrev.z);
 
         const dx = pNext.x - pPrev.x;
@@ -2006,11 +2286,12 @@ function buildRallySideStreetsAndBarricades(
         positions.push(p.x - rx * hw, p.y, p.z - rz * hw);
         positions.push(p.x + rx * hw, p.y, p.z + rz * hw);
         normals.push(0, 1, 0, 0, 1, 0);
-        const vCoord = arc / 6.0;
-        uvs.push(0, vCoord, s.widthM / 6.0, vCoord);
+        const vCoord = arc / 14.0;
+        const uRepeat = Math.max(0.5, s.widthM / 14.0);
+        uvs.push(0, vCoord, uRepeat, vCoord);
       }
 
-      for (let i = 0; i < s.points.length - 1; i++) {
+      for (let i = 0; i < drawPts.length - 1; i++) {
         const v0 = baseV + i * 2;
         const v1 = v0 + 1;
         const v2 = v0 + 2;
@@ -2034,23 +2315,23 @@ function buildRallySideStreetsAndBarricades(
             map: tex.map,
             bumpMap: tex.bumpMap,
             bumpScale: 0.04,
-            color: style === 'motorsport_pro' ? 0x414854 : 0x4b5360,
-            roughness: 0.86,
-            metalness: 0.03,
+            color: style === 'motorsport_pro' ? 0x3b414c : 0x454c57,
+            roughness: 0.84,
+            metalness: 0.04,
             polygonOffset: true,
-            polygonOffsetFactor: -1,
-            polygonOffsetUnits: -1,
+            polygonOffsetFactor: -0.5,
+            polygonOffsetUnits: -0.5,
           })
         : new THREE.MeshStandardMaterial({
             map: tex.map,
             bumpMap: tex.bumpMap,
-            bumpScale: 0.07,
-            color: 0x8f6b47,
-            roughness: 0.96,
+            bumpScale: 0.075,
+            color: 0x8a6443,
+            roughness: 0.95,
             metalness: 0.0,
             polygonOffset: true,
-            polygonOffsetFactor: -1,
-            polygonOffsetUnits: -1,
+            polygonOffsetFactor: -0.5,
+            polygonOffsetUnits: -0.5,
           });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
@@ -2062,6 +2343,11 @@ function buildRallySideStreetsAndBarricades(
   const dirtMesh = buildSurfaceRibbon('dirt_mud');
   if (dirtMesh) root.add(dirtMesh);
 
+  // In 'circuit' mode, keep concrete perimeter barriers clean and show continuing side-street asphalt only
+  if (compiled.scenario !== 'rally') {
+    return [root];
+  }
+
   // Shared materials & textures for Rally chevron barricades & caution tape
   const chevronTex = createRallyBarricadeChevronTexture();
   onDisposableTexture?.(chevronTex);
@@ -2071,10 +2357,10 @@ function buildRallySideStreetsAndBarricades(
     metalness: 0.1,
   });
 
-  const arrowTex = createRallyDirectionArrowTexture();
-  onDisposableTexture?.(arrowTex);
-  const arrowMat = new THREE.MeshStandardMaterial({
-    map: arrowTex,
+  const noEntryTex = createRallyNoEntrySignTexture();
+  onDisposableTexture?.(noEntryTex);
+  const noEntryMat = new THREE.MeshStandardMaterial({
+    map: noEntryTex,
     roughness: 0.42,
     metalness: 0.12,
   });
@@ -2151,22 +2437,401 @@ function buildRallySideStreetsAndBarricades(
     const tapeMesh = new THREE.Mesh(tapeGeo, tapeMat);
     g.add(tapeMesh);
 
-    // Yellow/black chevron direction arrow sign mounted centered on top of the barrier
-    // indicating the active stage direction along the main road
-    const signGeo = new THREE.BoxGeometry(1.45, 0.48, 0.08);
-    const sign = new THREE.Mesh(signGeo, arrowMat);
-    sign.position.set(0, 1.38, 0.08);
-    // Flip sign horizontally if mainTan points opposite to local +X
-    const localPlusXDot = Math.cos(yaw) * bar.mainTanX - Math.sin(yaw) * bar.mainTanZ;
-    if (localPlusXDot < 0) {
-      sign.rotation.y = Math.PI;
-    }
+    // Symmetric neutral non-directional "DIVIETO" sign mounted centered on top of the barrier
+    // (never shows misleading left/right arrows regardless of curve direction)
+    const signGeo = new THREE.BoxGeometry(0.92, 0.69, 0.08);
+    const sign = new THREE.Mesh(signGeo, noEntryMat);
+    sign.position.set(0, 1.44, 0.08);
     g.add(sign);
 
     root.add(g);
   }
 
   return [root];
+}
+
+function createManholeCoverTexture(shape: 'round' | 'square'): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#3c424c';
+  ctx.fillRect(0, 0, size, size);
+
+  if (shape === 'round') {
+    const cx = size / 2;
+    const cy = size / 2;
+    // Outer cast-iron rim
+    ctx.beginPath();
+    ctx.arc(cx, cy, 60, 0, Math.PI * 2);
+    ctx.fillStyle = '#2c3138';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#5b6472';
+    ctx.stroke();
+
+    // Inner ribbed disc
+    ctx.beginPath();
+    ctx.arc(cx, cy, 50, 0, Math.PI * 2);
+    ctx.fillStyle = '#484f5a';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#232830';
+    ctx.stroke();
+
+    // Waffle cast-iron grip ribs
+    ctx.strokeStyle = '#2d333c';
+    ctx.lineWidth = 2;
+    for (let i = -38; i <= 38; i += 10) {
+      ctx.beginPath();
+      ctx.moveTo(cx + i, cy - 42);
+      ctx.lineTo(cx + i, cy + 42);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - 42, cy + i);
+      ctx.lineTo(cx + 42, cy + i);
+      ctx.stroke();
+    }
+    // Center medallion ring
+    ctx.beginPath();
+    ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+    ctx.fillStyle = '#3b414a';
+    ctx.fill();
+    ctx.strokeStyle = '#6c7685';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    // Pick holes
+    ctx.fillStyle = '#111419';
+    ctx.fillRect(cx - 32, cy - 4, 8, 8);
+    ctx.fillRect(cx + 24, cy - 4, 8, 8);
+  } else {
+    // Square metallic street grate
+    ctx.fillStyle = '#323842';
+    ctx.fillRect(4, 4, size - 8, size - 8);
+    ctx.strokeStyle = '#5e6877';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(8, 8, size - 16, size - 16);
+    ctx.fillStyle = '#151921';
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col < 2; col++) {
+        ctx.fillRect(20 + col * 48, 18 + row * 19, 38, 10);
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+interface RoadImperfectionController {
+  group: THREE.Group;
+  applySettings: (settings: RoadImperfectionSettings) => void;
+  applyWetness: (wetness: number, style: GraphicStyle) => void;
+}
+
+function buildAsphaltPatchBucketGeometry(
+  compiled: CompiledRealWorldTrack,
+  patches: ReadonlyArray<CompiledAsphaltPatch>
+): THREE.BufferGeometry | null {
+  if (patches.length === 0) return null;
+  const stations = compiled.stations;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  let vertBase = 0;
+
+  const detRand = (seed: number): number => {
+    const v = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+    return v - Math.floor(v);
+  };
+
+  for (let pIdx = 0; pIdx < patches.length; pIdx++) {
+    const p = patches[pIdx];
+    const sStart = Math.max(0, Math.min(stations.length - 1, p.startStationIdx));
+    const sEnd = Math.max(sStart, Math.min(stations.length - 1, p.endStationIdx));
+    const span = sEnd - sStart;
+    if (span < 1) continue;
+
+    // Darken shade relative to the road's live dry_asphalt material color
+    const darkFactor = Math.max(0.42, Math.min(0.76, p.shade));
+    const phaseA = detRand(p.seed * 1.13) * Math.PI * 2;
+    const phaseB = detRand(p.seed * 2.47) * Math.PI * 2;
+    const skewStart = (detRand(p.seed * 3.71) - 0.5) * 0.45;
+    const skewEnd = (detRand(p.seed * 4.39) - 0.5) * 0.45;
+
+    let addedCount = 0;
+    for (let k = 0; k <= span; k++) {
+      const idx = sStart + k;
+      const st = stations[idx];
+      const u = k / span; // 0..1 along patch length
+      const latCenter = p.latOffsetStartM + (p.latOffsetEndM - p.latOffsetStartM) * u;
+
+      // Shape-specific left/right half-width modulation for authentic organic tar repairs
+      let halfWLeft = p.widthM * 0.5;
+      let halfWRight = p.widthM * 0.5;
+      if (p.shapeKind === 'chamfer') {
+        const endTaper = Math.min(1, Math.min(u, 1 - u) * 4.5);
+        const taper = 0.52 + 0.48 * endTaper;
+        halfWLeft *= taper * (1 + skewStart * (1 - u));
+        halfWRight *= taper * (1 + skewEnd * u);
+      } else if (p.shapeKind === 'wavy') {
+        const waveL = 0.18 * Math.sin(u * Math.PI * 2.6 + phaseA) + 0.1 * Math.cos(u * Math.PI * 5.2 + phaseB);
+        const waveR = 0.18 * Math.cos(u * Math.PI * 2.4 + phaseB) + 0.1 * Math.sin(u * Math.PI * 4.9 + phaseA);
+        halfWLeft *= Math.max(0.45, 1 + waveL);
+        halfWRight *= Math.max(0.45, 1 + waveR);
+      } else if (p.shapeKind === 'rect') {
+        const wobL = 0.08 * Math.sin(u * Math.PI * 2 + phaseA);
+        const wobR = 0.08 * Math.cos(u * Math.PI * 2 + phaseB);
+        halfWLeft *= 1 + wobL;
+        halfWRight *= 1 + wobR;
+      } else if (p.shapeKind === 'trench') {
+        const wob = 0.06 * Math.sin(u * Math.PI * 4 + phaseA);
+        halfWLeft *= 1 + wob;
+        halfWRight *= 1 - wob * 0.5;
+      } else {
+        // lane_strip: slight organic wobble along 14..50m strip edges + soft lead-in/out chamfer
+        const edgeFade = Math.min(1, Math.min(u, 1 - u) * 8);
+        const wFactor = 0.85 + 0.15 * edgeFade;
+        const wobL = 0.05 * Math.sin(u * Math.PI * 5 + phaseA);
+        const wobR = 0.05 * Math.cos(u * Math.PI * 4 + phaseB);
+        halfWLeft *= wFactor * (1 + wobL);
+        halfWRight *= wFactor * (1 + wobR);
+      }
+
+      // Clamp strictly inside road asphalt edges AND inside the local non-folding inner bend radius
+      // so asphalt repair patches NEVER fold backwards into dark shards on tight curves!
+      const prevSt = stations[compiled.closedLoop ? (idx - 1 + stations.length) % stations.length : Math.max(0, idx - 1)];
+      const nextSt = stations[compiled.closedLoop ? (idx + 1) % stations.length : Math.min(stations.length - 1, idx + 1)];
+      const crossTurn = prevSt.tanX * nextSt.tanZ - prevSt.tanZ * nextSt.tanX;
+      let maxLeft = Math.max(0.4, st.halfW - 0.28);
+      let maxRight = Math.max(0.4, st.halfW - 0.28);
+      const dotTurn = Math.max(-1, Math.min(1, prevSt.tanX * nextSt.tanX + prevSt.tanZ * nextSt.tanZ));
+      const dAngle = Math.acos(dotTurn);
+      const dsLocal =
+        Math.hypot(st.x - prevSt.x, st.z - prevSt.z) + Math.hypot(nextSt.x - st.x, nextSt.z - st.z);
+      if (dAngle > 1e-4 && dsLocal > 1e-4) {
+        const radiusLocal = dsLocal / dAngle;
+        const innerCap = Math.max(0.15, radiusLocal * 0.68);
+        if (crossTurn > 1e-4) maxRight = Math.min(maxRight, innerCap);
+        else if (crossTurn < -1e-4) maxLeft = Math.min(maxLeft, innerCap);
+      }
+
+      const latL = Math.max(-maxLeft, Math.min(maxRight, latCenter - halfWLeft));
+      const latR = Math.max(-maxLeft, Math.min(maxRight, latCenter + halfWRight));
+      if (latR - latL < 0.25) continue;
+
+      const py = st.y + ROAD_DECK_Y_OFFSET + 0.011;
+      const lx = st.x + st.rightX * latL;
+      const lz = st.z + st.rightZ * latL;
+      const rx = st.x + st.rightX * latR;
+      const rz = st.z + st.rightZ * latR;
+
+      positions.push(lx, py, lz, rx, py, rz);
+
+      // Exact world-meter UV tiling matching buildRoadRibbonGeometry (/14m) so asphalt grain matches identically!
+      const uL = (st.halfW + latL) / 14;
+      const uR = (st.halfW + latR) / 14;
+      const vC = st.arcM / 14;
+      uvs.push(uL, vC, uR, vC);
+
+      // Dark neutral multiplier tinted slightly cooler/darker like fresher bitumen
+      colors.push(
+        darkFactor * 0.96,
+        darkFactor * 0.98,
+        darkFactor * 1.03,
+        darkFactor * 0.96,
+        darkFactor * 0.98,
+        darkFactor * 1.03
+      );
+
+      if (addedCount > 0) {
+        const a0 = vertBase;
+        const a1 = vertBase + 1;
+        const b0 = vertBase + 2;
+        const b1 = vertBase + 3;
+        const areaUp = (ia: number, ib: number, ic: number): boolean => {
+          const ax = positions[ia * 3];
+          const az = positions[ia * 3 + 2];
+          const bx = positions[ib * 3];
+          const bz = positions[ib * 3 + 2];
+          const cx = positions[ic * 3];
+          const cz = positions[ic * 3 + 2];
+          return (bz - az) * (cx - ax) - (bx - ax) * (cz - az) > 1e-4;
+        };
+        if (areaUp(a0, a1, b0)) indices.push(a0, a1, b0);
+        if (areaUp(a1, b1, b0)) indices.push(a1, b1, b0);
+        vertBase += 2;
+      }
+      addedCount++;
+    }
+    if (addedCount > 0) vertBase += 2;
+  }
+
+  if (positions.length === 0 || indices.length === 0) return null;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function buildRoadImperfectionsRig(
+  compiled: CompiledRealWorldTrack,
+  initialSettings: RoadImperfectionSettings,
+  maxAnisotropy: number,
+  currentStyle: GraphicStyle,
+  onDisposableTexture: (tex: THREE.Texture) => void
+): RoadImperfectionController | null {
+  if (compiled.scenario !== 'circuit' && compiled.scenario !== 'rally') return null;
+  if (compiled.manholes.length === 0 && compiled.asphaltPatches.length === 0) return null;
+
+  const group = new THREE.Group();
+  group.name = 'real_road_imperfections';
+
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const normalVec = new THREE.Vector3();
+  const qSlope = new THREE.Quaternion();
+  const qYaw = new THREE.Quaternion();
+  const qFinal = new THREE.Quaternion();
+  const pos = new THREE.Vector3();
+  const scaleVec = new THREE.Vector3();
+  const dummyMat = new THREE.Matrix4();
+
+  const roundList = compiled.manholes.filter((m) => m.shape === 'round');
+  const squareList = compiled.manholes.filter((m) => m.shape === 'square');
+
+  let roundMesh: THREE.InstancedMesh | null = null;
+  if (roundList.length > 0) {
+    const tex = createManholeCoverTexture('round');
+    onDisposableTexture(tex);
+    const geo = new THREE.CylinderGeometry(1, 1, 0.012, 16);
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.36,
+      metalness: 0.78,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    roundMesh = new THREE.InstancedMesh(geo, mat, roundList.length);
+    roundMesh.receiveShadow = true;
+    roundMesh.frustumCulled = false;
+    for (let i = 0; i < roundList.length; i++) {
+      const m = roundList[i];
+      normalVec.set(m.nx, m.ny, m.nz).normalize();
+      qSlope.setFromUnitVectors(upVec, normalVec);
+      qYaw.setFromAxisAngle(upVec, m.yaw);
+      qFinal.copy(qSlope).multiply(qYaw);
+      pos.set(m.x, m.y + ROAD_DECK_Y_OFFSET + 0.008, m.z);
+      scaleVec.set(m.radiusM, 1, m.radiusM);
+      dummyMat.compose(pos, qFinal, scaleVec);
+      roundMesh.setMatrixAt(i, dummyMat);
+    }
+    roundMesh.instanceMatrix.needsUpdate = true;
+    group.add(roundMesh);
+  }
+
+  let squareMesh: THREE.InstancedMesh | null = null;
+  if (squareList.length > 0) {
+    const tex = createManholeCoverTexture('square');
+    onDisposableTexture(tex);
+    const geo = new THREE.BoxGeometry(2, 0.012, 2);
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.38,
+      metalness: 0.76,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    squareMesh = new THREE.InstancedMesh(geo, mat, squareList.length);
+    squareMesh.receiveShadow = true;
+    squareMesh.frustumCulled = false;
+    for (let i = 0; i < squareList.length; i++) {
+      const m = squareList[i];
+      normalVec.set(m.nx, m.ny, m.nz).normalize();
+      qSlope.setFromUnitVectors(upVec, normalVec);
+      qYaw.setFromAxisAngle(upVec, m.yaw);
+      qFinal.copy(qSlope).multiply(qYaw);
+      pos.set(m.x, m.y + ROAD_DECK_Y_OFFSET + 0.008, m.z);
+      scaleVec.set(m.radiusM, 1, m.radiusM);
+      dummyMat.compose(pos, qFinal, scaleVec);
+      squareMesh.setMatrixAt(i, dummyMat);
+    }
+    squareMesh.instanceMatrix.needsUpdate = true;
+    group.add(squareMesh);
+  }
+
+  // 10 severity-bucketed contoured ribbon meshes reusing the road's dry_asphalt texture (darker + wetness-synced)
+  const BUCKET_COUNT = 10;
+  const patchBuckets: Array<{ threshold: number; mesh: THREE.Mesh }> = [];
+  let patchMat: THREE.MeshStandardMaterial | null = null;
+  if (compiled.asphaltPatches.length > 0) {
+    const tex = getCachedSurfaceTextureSet('dry_asphalt', maxAnisotropy, currentStyle, 1, 1);
+    patchMat = new THREE.MeshStandardMaterial({
+      map: tex.map,
+      bumpMap: tex.bumpMap,
+      bumpScale: 0.045,
+      color: currentStyle === 'motorsport_pro' ? 0x3b414c : 0x454c57,
+      vertexColors: true,
+      roughness: 0.80,
+      metalness: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    for (let b = 0; b < BUCKET_COUNT; b++) {
+      const lo = b / BUCKET_COUNT;
+      const hi = (b + 1) / BUCKET_COUNT;
+      const items = compiled.asphaltPatches.filter(
+        (p) => p.severity > lo && (b === BUCKET_COUNT - 1 ? p.severity <= hi : p.severity <= hi)
+      );
+      if (items.length === 0) continue;
+      const geo = buildAsphaltPatchBucketGeometry(compiled, items);
+      if (!geo) continue;
+      const mesh = new THREE.Mesh(geo, patchMat);
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      group.add(mesh);
+      patchBuckets.push({ threshold: lo, mesh });
+    }
+  }
+
+  const countActiveSorted = (list: ReadonlyArray<{ severity: number }>, k: number): number => {
+    let cnt = 0;
+    while (cnt < list.length && list[cnt].severity <= k) cnt++;
+    return cnt;
+  };
+
+  const applyWetness = (wetness: number, style: GraphicStyle) => {
+    if (!patchMat) return;
+    const dryCol = style === 'motorsport_pro' ? 0x3b414c : 0x454c57;
+    const wetCol = 0x1e2b3c;
+    patchMat.color.setHex(dryCol).lerp(new THREE.Color(wetCol), wetness * 0.85);
+    patchMat.roughness = THREE.MathUtils.lerp(0.80, 0.16, wetness);
+    patchMat.metalness = THREE.MathUtils.lerp(0.05, 0.28, wetness);
+  };
+
+  const applySettings = (settings: RoadImperfectionSettings) => {
+    const pct = Math.max(0, Math.min(100, settings.roughnessPct));
+    const active = settings.enabled && pct > 0;
+    const k = active ? pct / 100 : 0;
+    group.visible = active;
+    if (roundMesh) roundMesh.count = active ? countActiveSorted(roundList, k) : 0;
+    if (squareMesh) squareMesh.count = active ? countActiveSorted(squareList, k) : 0;
+    for (let b = 0; b < patchBuckets.length; b++) {
+      patchBuckets[b].mesh.visible = active && patchBuckets[b].threshold < k;
+    }
+  };
+
+  applySettings(initialSettings);
+  return { group, applySettings, applyWetness };
 }
 
 /**
@@ -2184,6 +2849,8 @@ export function buildRealTrackSceneRig(
   let currentStyle: GraphicStyle = 'motorsport_pro';
   let currentEnv: EnvironmentConfig = DEFAULT_ENVIRONMENT_CONFIG;
   let currentWetness = 0;
+  let currentImperfections: RoadImperfectionSettings = { ...DEFAULT_ROAD_IMPERFECTION_SETTINGS };
+  let imperfectionController: RoadImperfectionController | null = null;
 
   let asphaltMat: THREE.MeshStandardMaterial | null = null;
   let dirtMat: THREE.MeshStandardMaterial | null = null;
@@ -2211,6 +2878,7 @@ export function buildRealTrackSceneRig(
     disposableTextures.length = 0;
     asphaltMat = null;
     dirtMat = null;
+    imperfectionController = null;
   };
 
   const trackAndRegister = (obj: THREE.Object3D) => {
@@ -2271,6 +2939,7 @@ export function buildRealTrackSceneRig(
     if (dirtMat) {
       dirtMat.roughness = THREE.MathUtils.lerp(0.95, 0.45, wetness);
     }
+    imperfectionController?.applyWetness(wetness, currentStyle);
   };
 
   const rebuildScene = (data: RealWorldTrackData | null): CompiledRealWorldTrack | null => {
@@ -2405,6 +3074,18 @@ export function buildRealTrackSceneRig(
       trackAndRegister(sideObj);
     }
 
+    // 10b. Instanced manholes & road-hugging asphalt repair patches ('circuit' and 'rally' ONLY, NEVER 'track')
+    imperfectionController = buildRoadImperfectionsRig(
+      compiled,
+      currentImperfections,
+      maxAnisotropy,
+      currentStyle,
+      (tex) => disposableTextures.push(tex)
+    );
+    if (imperfectionController) {
+      trackAndRegister(imperfectionController.group);
+    }
+
     // 11. Start/finish checkered line + perpendicular overhead gantry portal
     trackAndRegister(
       buildStartPortalGroup(compiled, (tex) => disposableTextures.push(tex))
@@ -2425,6 +3106,13 @@ export function buildRealTrackSceneRig(
     setGraphicStyle(style: GraphicStyle) {
       currentStyle = style;
       applyWetnessMaterials(currentWetness);
+    },
+    setRoadImperfectionSettings(settings: RoadImperfectionSettings) {
+      currentImperfections = {
+        enabled: Boolean(settings.enabled),
+        roughnessPct: Math.max(0, Math.min(100, Number(settings.roughnessPct) || 0)),
+      };
+      imperfectionController?.applySettings(currentImperfections);
     },
     updateEnvironmentVisuals(env: EnvironmentConfig, surfaceWetness: number) {
       const wasWinter = currentEnv.weather === 'snow' || currentEnv.temperatureC < 2;

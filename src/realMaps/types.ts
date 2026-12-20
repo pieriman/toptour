@@ -146,3 +146,14 @@ export interface RealMapExtractionProgress {
   step: string;
   pct: number;
 }
+
+export interface RoadImperfectionSettings {
+  enabled: boolean;
+  roughnessPct: number; // 0 .. 100
+}
+
+export const DEFAULT_ROAD_IMPERFECTION_SETTINGS: RoadImperfectionSettings = {
+  enabled: true,
+  roughnessPct: 30,
+};
+

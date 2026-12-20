@@ -30,19 +30,23 @@ import {
   loadSavedRealWorldTracks,
   saveRealWorldTrackToStorage,
 } from './realMapStorage';
-import type {
-  RealMapExtractionProgress,
-  RealMapScenario,
-  RealMapSearchResult,
-  RealMapSurfacePreference,
-  RealMapTopologyMode,
-  RealMapWaypoint,
-  RealMapWidthMode,
-  RealWorldTrackData,
+import {
+  DEFAULT_ROAD_IMPERFECTION_SETTINGS,
+  type RealMapExtractionProgress,
+  type RealMapScenario,
+  type RealMapSearchResult,
+  type RealMapSurfacePreference,
+  type RealMapTopologyMode,
+  type RealMapWaypoint,
+  type RealMapWidthMode,
+  type RealWorldTrackData,
+  type RoadImperfectionSettings,
 } from './types';
 
 interface RealMapPickerProps {
   initialDraft?: RealWorldTrackData | null;
+  roadImperfections?: RoadImperfectionSettings;
+  onChangeRoadImperfections?: (next: RoadImperfectionSettings) => void;
   onClose: () => void;
   onSavedDraft?: (track: RealWorldTrackData) => void;
   onDriveTrack?: (track: RealWorldTrackData) => void;
@@ -122,10 +126,25 @@ function buildElevationPathSvg(track: RealWorldTrackData): {
 
 export function RealMapPicker({
   initialDraft = null,
+  roadImperfections = DEFAULT_ROAD_IMPERFECTION_SETTINGS,
+  onChangeRoadImperfections,
   onClose,
   onSavedDraft,
   onDriveTrack,
 }: RealMapPickerProps) {
+  const [localImperfections, setLocalImperfections] = useState<RoadImperfectionSettings>(
+    roadImperfections
+  );
+  const effectiveImperfections = onChangeRoadImperfections
+    ? roadImperfections
+    : localImperfections;
+  const updateImperfections = useCallback(
+    (next: RoadImperfectionSettings) => {
+      if (onChangeRoadImperfections) onChangeRoadImperfections(next);
+      else setLocalImperfections(next);
+    },
+    [onChangeRoadImperfections]
+  );
   const mapHostRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const waypointsLayerRef = useRef<L.LayerGroup | null>(null);
@@ -1045,6 +1064,74 @@ export function RealMapPicker({
                     {opt.label}
                   </button>
                 ))}
+              </div>
+
+              {/* Road Imperfections: ON/OFF + Roughness % (active in Circuito & Rally, disabled in Pista pura) */}
+              <div
+                data-testid="real-map-preview-imperfections"
+                className="rounded-xl bg-slate-900/90 border border-slate-800 px-3 py-2.5 space-y-2 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-200">
+                    Imperfezioni Stradali
+                    {scenario === 'track' && (
+                      <span className="ml-1.5 text-[10px] font-normal text-amber-300">
+                        (Disattive in Pista)
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="real-map-preview-imperfections-toggle"
+                    disabled={scenario === 'track'}
+                    aria-pressed={effectiveImperfections.enabled && scenario !== 'track'}
+                    onClick={() =>
+                      updateImperfections({
+                        ...effectiveImperfections,
+                        enabled: !effectiveImperfections.enabled,
+                      })
+                    }
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold transition-colors whitespace-nowrap ${
+                      scenario === 'track'
+                        ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        : effectiveImperfections.enabled
+                          ? 'bg-amber-400 text-slate-950 cursor-pointer'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer'
+                    }`}
+                  >
+                    {effectiveImperfections.enabled && scenario !== 'track' ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <label
+                    htmlFor="real-map-preview-roughness-slider"
+                    className="text-[11px] text-slate-400 whitespace-nowrap"
+                  >
+                    Dissesto Stradale
+                  </label>
+                  <input
+                    id="real-map-preview-roughness-slider"
+                    data-testid="real-map-preview-roughness-slider"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    disabled={scenario === 'track' || !effectiveImperfections.enabled}
+                    value={effectiveImperfections.roughnessPct}
+                    onChange={(e) =>
+                      updateImperfections({
+                        ...effectiveImperfections,
+                        roughnessPct: Number(e.target.value),
+                      })
+                    }
+                    className="flex-1 accent-amber-400 cursor-pointer disabled:opacity-40"
+                  />
+                  <span className="font-mono-num text-[11px] font-bold text-white w-9 text-right">
+                    {scenario === 'track' || !effectiveImperfections.enabled
+                      ? '0%'
+                      : `${effectiveImperfections.roughnessPct}%`}
+                  </span>
+                </div>
               </div>
 
               {extractedTrack.warnings.length > 0 && (

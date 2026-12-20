@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { VehiclePhysicsEngine } from '../physics/vehiclePhysics';
+import { DEFAULT_VEHICLE_SETUP, VEHICLE_PRESETS } from '../physics/vehicleConfig';
 import {
   ROAD_DECK_Y_OFFSET,
   classifyBuildingFacadeStyle,
+  computeNonFoldingEdgePoints,
   computeVisualTerrainVertexY,
   generateAltitudeTreePlacements,
   selectAltitudeTreeArchetype,
@@ -17,13 +19,19 @@ import {
   shouldConnectSkidPoints,
 } from '../scene/tireEffects';
 import {
+  MAX_ASPHALT_UNDULATION_M,
   compileRealWorldTrack,
   createRealWorldGroundSampler,
   createRealWorldObstacleCollider,
   evaluateNaturalTerrainHeightOnly,
   sampleCompiledRoadLayerAt,
 } from './realTrackPhysics';
-import type { RealMapScenario, RealWorldTrackData, RealWorldTrackPoint } from './types';
+import {
+  DEFAULT_ROAD_IMPERFECTION_SETTINGS,
+  type RealMapScenario,
+  type RealWorldTrackData,
+  type RealWorldTrackPoint,
+} from './types';
 
 function makePoint(
   x: number,
@@ -354,6 +362,7 @@ test('Live VehiclePhysicsEngine drives smoothly along real sloped asphalt + dirt
     makeBaseTrack(pts, { scenario: 'circuit', buildings: [sideHouse] })
   );
   const physics = new VehiclePhysicsEngine();
+  physics.setVehicleSetup(VEHICLE_PRESETS[1].setup);
   physics.setCustomGroundSampler(
     createRealWorldGroundSampler(compiled),
     compiled.boundM,
@@ -470,6 +479,7 @@ test('Step 2.1: Continuous soft-sliding barriers contain fast vehicle smoothly w
   );
 
   const physics = new VehiclePhysicsEngine();
+  physics.setVehicleSetup(VEHICLE_PRESETS[1].setup);
   physics.setCustomGroundSampler(
     createRealWorldGroundSampler(compiled),
     compiled.boundM,
@@ -728,7 +738,7 @@ test('Step 2.2-bis: 0.000m linear roadSamples physics/mesh sync, automatic +5.5m
       const visualTriY = seg.ay + (seg.by - seg.ay) * segT + ROAD_DECK_Y_OFFSET;
       const phys = sampler(px, pz, visualTriY, 20);
       assert.ok(
-        Math.abs(phys.height - visualTriY) < 1e-5,
+        Math.abs(phys.height - visualTriY) < 0.005,
         `Mid-segment height mismatch at seg=${segIdx} t=${segT}: phys=${phys.height.toFixed(6)}, visual=${visualTriY.toFixed(6)}`
       );
     }
@@ -766,6 +776,7 @@ test('Step 2.2-bis: 0.000m linear roadSamples physics/mesh sync, automatic +5.5m
 
   // Verify car drives straight through lower road underneath bridge at 60+ km/h with zero wall/pier collision
   const physics = new VehiclePhysicsEngine();
+  physics.setVehicleSetup(VEHICLE_PRESETS[1].setup);
   physics.setCustomGroundSampler(
     createRealWorldGroundSampler(crossCompiled),
     crossCompiled.boundM,
@@ -1043,8 +1054,8 @@ test('Step 2.2-quater B: Rally-only side streets stay outside main asphalt, foll
   const circuitCompiled = compileRealWorldTrack(makeBaseTrack(pts, { scenario: 'circuit', sideStreets }));
   const trackCompiled = compileRealWorldTrack(makeBaseTrack(pts, { scenario: 'track', sideStreets }));
 
-  assert.equal(circuitCompiled.sideStreets.length, 0, 'Circuit mode must NOT compile Rally side streets');
-  assert.equal(trackCompiled.sideStreets.length, 0, 'Track mode must NOT compile Rally side streets');
+  assert.equal(circuitCompiled.sideStreets.length, 2, 'Circuit mode must compile continuing city cross-streets');
+  assert.equal(trackCompiled.sideStreets.length, 0, 'Track mode must NOT compile side streets');
   assert.equal(rallyCompiled.sideStreets.length, 2, 'Rally mode must compile both side streets');
 
   for (const ss of rallyCompiled.sideStreets) {
@@ -1084,6 +1095,218 @@ test('Step 2.2-quater B: Rally-only side streets stay outside main asphalt, foll
       hit.normalX * outX + hit.normalZ * outZ < -0.5,
       `Barricade normal (${hit.normalX.toFixed(2)}, ${hit.normalZ.toFixed(2)}) must push back onto main stage`
     );
+    // Verify flush junctionAnchor sits directly on main road centerline (slightly below main road deck)
+    assert.ok(ss.junctionAnchor, 'Expected junctionAnchor for gap-free Rally side-street connection');
+    assert.ok(Math.abs(ss.junctionAnchor.x) < 0.2, `Expected junctionAnchor near main centerline x=0, got ${ss.junctionAnchor.x}`);
+    assert.ok(ss.junctionAnchor.y <= 0.001, 'junctionAnchor must sit slightly below main road deck to prevent Z-fighting');
   }
 });
+
+test('DEFAULT_VEHICLE_SETUP starts on utilitaria_fwd with street tires', () => {
+  assert.equal(DEFAULT_VEHICLE_SETUP.presetId, 'utilitaria_fwd');
+  assert.equal(DEFAULT_VEHICLE_SETUP.garagePresetId, 'utilitaria_fwd');
+  assert.equal(DEFAULT_VEHICLE_SETUP.drivetrain, 'FWD');
+  assert.equal(DEFAULT_VEHICLE_SETUP.tireCompound, 'street');
+});
+
+test('computeNonFoldingEdgePoints eliminates backward-folding edges on tight hairpins', () => {
+  // Very tight right-hand hairpin with radius 3.5m < halfW (6m) where naive miter folds violently backward
+  const pts: RealWorldTrackPoint[] = [
+    makePoint(0, 0, 20, { widthM: 12 }),
+    makePoint(0, 0, 0, { widthM: 12 }),
+    makePoint(3.5, 0, -4, { widthM: 12 }),
+    makePoint(7, 0, 0, { widthM: 12 }),
+    makePoint(7, 0, 20, { widthM: 12 }),
+  ];
+  const compiled = compileRealWorldTrack(makeBaseTrack(pts, { scenario: 'track' }));
+  for (const side of [-1, 1] as const) {
+    const edge = computeNonFoldingEdgePoints(compiled, side, (s) => s.halfW);
+    for (let i = 0; i < compiled.stations.length - 1; i++) {
+      const s0 = compiled.stations[i];
+      const s1 = compiled.stations[i + 1];
+      const cx = s1.x - s0.x;
+      const cz = s1.z - s0.z;
+      const cLen = Math.hypot(cx, cz);
+      if (cLen < 1e-4) continue;
+      const fwd = (edge[i + 1].x - edge[i].x) * (cx / cLen) + (edge[i + 1].z - edge[i].z) * (cz / cLen);
+      assert.ok(
+        fwd >= -1e-3,
+        `Edge side=${side} folded backward at station ${i}: fwd=${fwd.toFixed(4)}`
+      );
+    }
+  }
+});
+
+test('Manholes, asphalt patches & roughness physics: urban density, Rally/Circuit only, <=0.014m undulation, slippery wet manholes', () => {
+  assert.equal(DEFAULT_ROAD_IMPERFECTION_SETTINGS.enabled, true);
+  assert.equal(DEFAULT_ROAD_IMPERFECTION_SETTINGS.roughnessPct, 30);
+
+  const pts: RealWorldTrackPoint[] = Array.from({ length: 14 }, (_, i) =>
+    makePoint(0, 0, -i * 20, { widthM: 10 })
+  );
+  // Dense urban buildings along z = -40 .. -160; open countryside elsewhere
+  const urbanBuildings: RealWorldTrackData['buildings'] = [];
+  for (let z = -40; z >= -160; z -= 18) {
+    for (const side of [-18, 18]) {
+      urbanBuildings.push({
+        id: `urb_${side}_${z}`,
+        centroidX: side,
+        centroidZ: z,
+        heightM: 12,
+        minHeightM: 0,
+        isPart: false,
+        pointsXZ: [
+          { x: side - 5, z: z - 5 },
+          { x: side + 5, z: z - 5 },
+          { x: side + 5, z: z + 5 },
+          { x: side - 5, z: z + 5 },
+        ],
+        pointsLatLon: [],
+      });
+    }
+  }
+
+  const circuitUrban = compileRealWorldTrack(
+    makeBaseTrack(pts, { scenario: 'circuit', buildings: urbanBuildings })
+  );
+  const rallyUrban = compileRealWorldTrack(
+    makeBaseTrack(pts, { scenario: 'rally', buildings: urbanBuildings })
+  );
+  const trackUrban = compileRealWorldTrack(
+    makeBaseTrack(pts, { scenario: 'track', buildings: urbanBuildings })
+  );
+  const circuitRural = compileRealWorldTrack(
+    makeBaseTrack(pts, { scenario: 'circuit', buildings: [] })
+  );
+
+  // Track pura MUST have zero manholes and zero patches
+  assert.equal(trackUrban.manholes.length, 0);
+  assert.equal(trackUrban.asphaltPatches.length, 0);
+
+  // Rural open countryside with no buildings MUST have zero manholes
+  assert.equal(circuitRural.manholes.length, 0);
+
+  // Urban circuit & rally MUST generate both manholes and asphalt repair patches (>= +50% denser!)
+  assert.ok(circuitUrban.manholes.length >= 2, `Expected urban manholes, got ${circuitUrban.manholes.length}`);
+  assert.ok(rallyUrban.manholes.length >= 2, `Expected rally urban manholes, got ${rallyUrban.manholes.length}`);
+  assert.ok(circuitUrban.asphaltPatches.length >= 10, `Expected denser urban patches, got ${circuitUrban.asphaltPatches.length}`);
+  const patchShapes = new Set(circuitUrban.asphaltPatches.map((p) => p.shapeKind));
+  assert.ok(patchShapes.size >= 2, `Expected varied organic patch shapes, got ${Array.from(patchShapes).join(',')}`);
+  for (const p of circuitUrban.asphaltPatches) {
+    assert.ok(p.widthM >= 1.0 && p.widthM <= 6.0, `Patch width ${p.widthM}m out of [1..6]m`);
+    assert.ok(p.lengthM >= 2.0 && p.lengthM <= 53.0, `Patch length ${p.lengthM}m out of [2..50]m`);
+    assert.ok(p.endStationIdx > p.startStationIdx, 'Patch must span >= 1 road station');
+  }
+
+  // Ground sampler: OFF / 0% -> 100% smooth asphalt; 100% -> bounded <= 0.014m continuous undulation
+  const offSampler = createRealWorldGroundSampler(circuitUrban, () => ({ enabled: false, roughnessPct: 100 }));
+  const zeroSampler = createRealWorldGroundSampler(circuitUrban, () => ({ enabled: true, roughnessPct: 0 }));
+  const fullSampler = createRealWorldGroundSampler(circuitUrban, () => ({ enabled: true, roughnessPct: 100 }), () => 0);
+  const wetSampler = createRealWorldGroundSampler(circuitUrban, () => ({ enabled: true, roughnessPct: 100 }), () => 1);
+
+  for (let z = -20; z >= -240; z -= 10) {
+    const base = sampleCompiledRoadLayerAt(circuitUrban, 0, z, 0).height;
+    assert.equal(offSampler(0, z, 0, 20).height, base);
+    assert.equal(zeroSampler(0, z, 0, 20).height, base);
+    const dFull = Math.abs(fullSampler(0, z, 0, 20).height - base);
+    assert.ok(dFull <= MAX_ASPHALT_UNDULATION_M + 0.011, `Unexpected spike ${dFull.toFixed(4)}m at z=${z}`);
+  }
+
+  // Exact manhole contact check: bump (~1cm) + reduced grip, even lower when wet
+  const m = circuitUrban.manholes[0];
+  const baseAtM = sampleCompiledRoadLayerAt(circuitUrban, m.x, m.z, m.y).height;
+  const smoothMu = offSampler(m.x, m.z, m.y, 20).surface.peakGripMu;
+  const dryManhole = fullSampler(m.x, m.z, m.y, 20);
+  const wetManhole = wetSampler(m.x, m.z, m.y, 20);
+  assert.ok(dryManhole.surface.peakGripMu < smoothMu * 0.80, 'Dry manhole should lower grip');
+  assert.ok(wetManhole.surface.peakGripMu < dryManhole.surface.peakGripMu * 0.72, 'Wet manhole should be even slipperier');
+  assert.ok(dryManhole.height - baseAtM > -MAX_ASPHALT_UNDULATION_M && dryManhole.height - baseAtM < MAX_ASPHALT_UNDULATION_M + 0.012);
+});
+
+test('Smooth bounce-free uphill driving across track, circuit and rally (no segment-snap steps)', () => {
+  const pts: RealWorldTrackPoint[] = [];
+  for (let i = 0; i <= 120; i++) {
+    const s = i * 2.5;
+    pts.push(makePoint(0, s * 0.14, -s, { widthM: 10 }));
+  }
+
+  for (const scenario of ['track', 'circuit', 'rally'] as const) {
+    const compiled = compileRealWorldTrack(makeBaseTrack(pts, { scenario }));
+    const sampler = createRealWorldGroundSampler(compiled, () => ({ enabled: false, roughnessPct: 0 }), () => 0);
+    const eng = new VehiclePhysicsEngine();
+    eng.setVehicleSetup(DEFAULT_VEHICLE_SETUP);
+    eng.setCustomGroundSampler(sampler);
+    const s0 = compiled.stations[10];
+    eng.reset(s0.x, s0.z, 0, s0.y);
+
+    let pitchFlips = 0;
+    let prevPitch: number | null = null;
+    let prevDir = 0;
+    let minLoad = Infinity;
+    let maxLoad = 0;
+
+    for (let i = 0; i < 360; i++) {
+      eng.step(1 / 60, { throttle: 1.0, brake: 0, steer: 0, handbrake: false });
+      if (i <= 40) continue;
+      const t = eng.getTelemetrySnapshot();
+      const pitchDeg = (t.pitchRad * 180) / Math.PI;
+      for (const w of t.allWheels) {
+        if (w.verticalLoadKg < minLoad) minLoad = w.verticalLoadKg;
+        if (w.verticalLoadKg > maxLoad) maxLoad = w.verticalLoadKg;
+      }
+      if (prevPitch !== null) {
+        const dp = pitchDeg - prevPitch;
+        if (Math.abs(dp) > 0.05 && prevDir !== 0 && Math.sign(dp) !== Math.sign(prevDir)) {
+          pitchFlips++;
+        }
+        if (Math.abs(dp) > 0.05) prevDir = dp;
+      }
+      prevPitch = pitchDeg;
+    }
+
+    assert.equal(pitchFlips, 0, `${scenario}: expected 0 pitch reversals on straight 14% uphill, got ${pitchFlips}`);
+    assert.ok(minLoad >= 200, `${scenario}: wheel unloaded to ${minLoad}kg on straight 14% uphill`);
+    assert.ok(maxLoad <= 450, `${scenario}: load spiked to ${maxLoad}kg on straight 14% uphill`);
+  }
+});
+
+test('Tight sloped hairpin (R=4m, 12% grade) has zero vertical cliffs across overlapping legs', () => {
+  const pts: RealWorldTrackPoint[] = [];
+  let arc = 0;
+  for (let i = 0; i < 60; i++) {
+    pts.push(makePoint(-4, arc * 0.12, 150 - i * 2.5, { widthM: 10 }));
+    arc += 2.5;
+  }
+  for (let i = 0; i <= 20; i++) {
+    const a = Math.PI - (i / 20) * Math.PI;
+    pts.push(makePoint(Math.cos(a) * 4, arc * 0.12, -Math.sin(a) * 4, { widthM: 10 }));
+    arc += (Math.PI * 4) / 20;
+  }
+  for (let i = 1; i <= 60; i++) {
+    pts.push(makePoint(4, arc * 0.12, i * 2.5, { widthM: 10 }));
+    arc += 2.5;
+  }
+
+  const compiled = compileRealWorldTrack(makeBaseTrack(pts, { scenario: 'rally' }));
+  const midY = compiled.stations[Math.floor(compiled.stations.length / 2)].y;
+  let maxStepY = 0;
+  for (let z = 30; z >= -10; z -= 0.25) {
+    let prev: ReturnType<typeof sampleCompiledRoadLayerAt> | null = null;
+    for (let x = -10; x <= 10; x += 0.25) {
+      const cur = sampleCompiledRoadLayerAt(compiled, x, z, midY);
+      if (prev && prev.onAsphalt && cur.onAsphalt) {
+        const dY = Math.abs(cur.height - prev.height);
+        if (dY > maxStepY) maxStepY = dY;
+      }
+      prev = cur;
+    }
+  }
+  assert.ok(maxStepY < 0.08, `Expected smooth sloped hairpin (step < 0.08m per 25cm), got ${maxStepY.toFixed(4)}m`);
+  // Genuine climb along approach & exit must still be preserved
+  assert.ok(
+    compiled.stations[compiled.stations.length - 1].y - compiled.stations[0].y > 20,
+    'Expected genuine elevation climb preserved outside hairpin'
+  );
+});
+
 

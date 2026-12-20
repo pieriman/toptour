@@ -175,7 +175,12 @@ import {
 } from './tracks/trackStorage';
 import { RealMapPicker } from './realMaps/RealMapPicker';
 import { loadSavedRealWorldTracks } from './realMaps/realMapStorage';
-import type { RealMapScenario, RealWorldTrackData } from './realMaps/types';
+import {
+  DEFAULT_ROAD_IMPERFECTION_SETTINGS,
+  type RealMapScenario,
+  type RealWorldTrackData,
+  type RoadImperfectionSettings,
+} from './realMaps/types';
 
 const INITIAL_TELEMETRY: VehicleTelemetry = new VehiclePhysicsEngine().getDisplayTelemetrySnapshot();
 
@@ -216,6 +221,9 @@ export default function App() {
     () => loadSavedRealWorldTracks().length
   );
   const [activeRealWorldTrack, setActiveRealWorldTrack] = useState<RealWorldTrackData | null>(null);
+  const [roadImperfections, setRoadImperfections] = useState<RoadImperfectionSettings>(
+    DEFAULT_ROAD_IMPERFECTION_SETTINGS
+  );
   const [envOpen, setEnvOpen] = useState<boolean>(false);
   const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const [wiperMode, setWiperMode] = useState<WiperMode>('off');
@@ -2187,6 +2195,7 @@ export default function App() {
         academyConfig={academyConfig}
         academyFinishSignal={academyFinishSignal}
         realWorldTrack={activeRealWorldTrack}
+        roadImperfections={roadImperfections}
         onTelemetry={setTelemetry}
         onAvgConsumption={setAvgConsumptionPer100Km}
         onRaceLiveState={setRaceLiveState}
@@ -2342,7 +2351,7 @@ export default function App() {
         <>
           {/* Compact Top-Left Corner Bar: Always accessible in Proving Ground, Custom Track Drive & Time Attack */}
           <div
-            className={`fixed top-3 left-3 z-30 flex flex-nowrap items-center gap-1 pointer-events-auto overflow-x-auto ${
+            className={`fixed top-3 left-3 z-30 flex flex-wrap items-center gap-1 pointer-events-auto ${
               hudMode === 'extended'
                 ? 'max-w-[calc(100vw-468px)]'
                 : hudMode === 'essential' && (isCustomDriveMode || isTimeAttackMode)
@@ -2637,6 +2646,73 @@ export default function App() {
                     );
                   })}
                 </div>
+                <div
+                  data-testid="real-world-imperfections-hud"
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 shadow-md shrink-0 ${
+                    activeRealWorldTrack?.config.scenario === 'track'
+                      ? 'bg-[#0b0f17]/88 border-slate-500/40 text-slate-300'
+                      : 'bg-[#0b0f17]/90 border-slate-500/40'
+                  }`}
+                  title={
+                    activeRealWorldTrack?.config.scenario === 'track'
+                      ? 'Imperfezioni stradali disattive in Pista pura'
+                      : 'Tombini, toppe e micro-dissesto asfalto (Circuito/Rally)'
+                  }
+                >
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="btn-real-world-imperfections-toggle"
+                    disabled={activeRealWorldTrack?.config.scenario === 'track'}
+                    aria-pressed={
+                      roadImperfections.enabled &&
+                      activeRealWorldTrack?.config.scenario !== 'track'
+                    }
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setRoadImperfections((prev) => ({ ...prev, enabled: !prev.enabled }));
+                    }}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors whitespace-nowrap ${
+                      activeRealWorldTrack?.config.scenario === 'track'
+                        ? 'text-slate-400 cursor-not-allowed'
+                        : roadImperfections.enabled
+                          ? 'bg-amber-400 text-slate-950 cursor-pointer'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer'
+                    }`}
+                  >
+                    Dissesto:{' '}
+                    {roadImperfections.enabled &&
+                    activeRealWorldTrack?.config.scenario !== 'track'
+                      ? 'ON'
+                      : 'OFF'}
+                  </button>
+                  <input
+                    data-testid="slider-real-world-roughness"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    aria-label="Dissesto stradale percentuale"
+                    disabled={
+                      activeRealWorldTrack?.config.scenario === 'track' ||
+                      !roadImperfections.enabled
+                    }
+                    value={roadImperfections.roughnessPct}
+                    onChange={(e) =>
+                      setRoadImperfections((prev) => ({
+                        ...prev,
+                        roughnessPct: Number(e.target.value),
+                      }))
+                    }
+                    className="w-16 h-1.5 accent-amber-400 cursor-pointer disabled:opacity-40"
+                  />
+                  <span className="font-mono-num text-[10px] font-bold text-white w-7 text-right">
+                    {activeRealWorldTrack?.config.scenario === 'track' ||
+                    !roadImperfections.enabled
+                      ? '0%'
+                      : `${roadImperfections.roughnessPct}%`}
+                  </span>
+                </div>
                 <button
                   type="button"
                   tabIndex={-1}
@@ -2897,6 +2973,8 @@ export default function App() {
       {realMapOpen && (
         <RealMapPicker
           initialDraft={activeRealWorldTrack}
+          roadImperfections={roadImperfections}
+          onChangeRoadImperfections={setRoadImperfections}
           onClose={() => {
             setRealWorldDraftCount(loadSavedRealWorldTracks().length);
             setRealMapOpen(false);

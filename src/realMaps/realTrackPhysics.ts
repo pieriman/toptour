@@ -17,6 +17,7 @@ import type {
   RealWorldSideStreet,
   RealWorldTrackData,
   RealWorldWaterPolygon,
+  RoadImperfectionSettings,
 } from './types';
 
 export interface CompiledTrackStation {
@@ -157,6 +158,8 @@ export interface SplineClearanceIndex {
 export interface CompiledSideStreet {
   id: string;
   points: Array<{ x: number; y: number; z: number }>;
+  /** Exact centerline anchor on the main road so side-street asphalt flows seamlessly under the edge with zero grass gap. */
+  junctionAnchor: { x: number; y: number; z: number };
   widthM: number;
   halfW: number;
   surface: 'dry_asphalt' | 'dirt_mud';
@@ -178,6 +181,43 @@ export interface CompiledSideStreet {
   };
 }
 
+export interface CompiledManhole {
+  x: number;
+  y: number;
+  z: number;
+  radiusM: number;
+  shape: 'round' | 'square';
+  yaw: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  /** Deterministic activation threshold in (0, 1]; revealed progressively by roughnessPct slider. */
+  severity: number;
+}
+
+export interface CompiledAsphaltPatch {
+  x: number;
+  y: number;
+  z: number;
+  lengthM: number;
+  widthM: number;
+  yaw: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  shade: number;
+  /** Deterministic activation threshold in (0, 1]; revealed progressively by roughnessPct slider. */
+  severity: number;
+  /** Station span so the 3D patch conforms seamlessly to road curves and hills. */
+  startStationIdx: number;
+  endStationIdx: number;
+  /** Lateral centerline offset (meters) at start & end of patch. */
+  latOffsetStartM: number;
+  latOffsetEndM: number;
+  shapeKind: 'rect' | 'trench' | 'lane_strip' | 'chamfer' | 'wavy';
+  seed: number;
+}
+
 export interface CompiledRealWorldTrack {
   source: RealWorldTrackData;
   scenario: RealMapScenario;
@@ -190,6 +230,8 @@ export interface CompiledRealWorldTrack {
   bridgePiers: CompiledBridgePier[];
   waterRegions: CompiledWaterRegion[];
   sideStreets: CompiledSideStreet[];
+  manholes: CompiledManhole[];
+  asphaltPatches: CompiledAsphaltPatch[];
   totalLengthM: number;
   minX: number;
   maxX: number;
@@ -208,6 +250,7 @@ export interface CompiledRealWorldTrack {
   buildingGrid: Map<number, number[]>;
   waterGrid: Map<number, number[]>;
   pierGrid: Map<number, number[]>;
+  manholeGrid: Map<number, number[]>;
   idwAnchors: Array<{ x: number; y: number; z: number }>;
   splineClearance: SplineClearanceIndex;
 }
@@ -403,14 +446,68 @@ function buildInputSamples(data: RealWorldTrackData): {
     );
   }
 
+  const n = filtered.length;
+  // Parallel outbound/return lane equal-Y safeguard BEFORE smoothing/grade-clamping
+  // so it never injects unsmoothed vertical steps or >16% slopes between adjacent stations!
+  if (n >= 28) {
+    for (let i = 0; i < n; i++) {
+      const a = filtered[i];
+      if (a.isBridge || a.isTunnel) continue;
+      for (let j = i + 8; j < n; j++) {
+        if (closedLoop && n - (j - i) <= 8) continue;
+        const b = filtered[j];
+        if (b.isBridge || b.isTunnel) continue;
+        const dXZ = Math.hypot(a.x - b.x, a.z - b.z);
+        if (dXZ < 22 && Math.abs(a.y - b.y) < 4.6) {
+          const avgY = (a.y + b.y) * 0.5;
+          a.y = a.y * 0.4 + avgY * 0.6;
+          b.y = b.y * 0.4 + avgY * 0.6;
+        }
+      }
+    }
+  }
+
   // Secondary vertical smoothing + V-kink limiter on full real-world routes (>= 28 points)
   // so even cached tracks from localStorage never retain DEM steps or abrupt slope creases.
   // Sparse synthetic unit-test tracks (< 28 points, e.g. 12-pt overpass test) are untouched.
-  const n = filtered.length;
   if (n >= 28) {
+    // Gentle XZ relaxation ONLY on ultra-tight knife-edge hairpins (R < 5.5m) so the road ribbon
+    // never violently self-intersects or folds over itself at 180-deg city/mountain switchbacks.
+    for (let pass = 0; pass < 3; pass++) {
+      const nextX = filtered.map((p) => p.x);
+      const nextZ = filtered.map((p) => p.z);
+      for (let i = 0; i < n; i++) {
+        if (!closedLoop && (i === 0 || i === n - 1)) continue;
+        const pIdx = (i - 1 + n) % n;
+        const nIdx = (i + 1) % n;
+        const v1x = filtered[i].x - filtered[pIdx].x;
+        const v1z = filtered[i].z - filtered[pIdx].z;
+        const v2x = filtered[nIdx].x - filtered[i].x;
+        const v2z = filtered[nIdx].z - filtered[i].z;
+        const l1 = Math.hypot(v1x, v1z);
+        const l2 = Math.hypot(v2x, v2z);
+        if (l1 < 0.5 || l2 < 0.5) continue;
+        const dot = Math.max(-1, Math.min(1, (v1x * v2x + v1z * v2z) / (l1 * l2)));
+        const angle = Math.acos(dot);
+        const localR = (l1 + l2) / Math.max(0.05, angle);
+        if (localR < 5.8 && angle > 0.35) {
+          const midX = (filtered[pIdx].x + filtered[nIdx].x) * 0.5;
+          const midZ = (filtered[pIdx].z + filtered[nIdx].z) * 0.5;
+          nextX[i] = filtered[i].x * 0.65 + midX * 0.35;
+          nextZ[i] = filtered[i].z * 0.65 + midZ * 0.35;
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        filtered[i].x = nextX[i];
+        filtered[i].z = nextZ[i];
+      }
+    }
+
     const arcXZ = new Array<number>(n).fill(0);
     for (let i = 1; i < n; i++) {
-      arcXZ[i] = arcXZ[i - 1] + Math.max(0.5, Math.hypot(filtered[i].x - filtered[i - 1].x, filtered[i].z - filtered[i - 1].z));
+      arcXZ[i] =
+        arcXZ[i - 1] +
+        Math.max(0.5, Math.hypot(filtered[i].x - filtered[i - 1].x, filtered[i].z - filtered[i - 1].z));
     }
     const closingXZ = closedLoop
       ? Math.max(0.5, Math.hypot(filtered[0].x - filtered[n - 1].x, filtered[0].z - filtered[n - 1].z))
@@ -428,7 +525,7 @@ function buildInputSamples(data: RealWorldTrackData): {
         : 0;
 
     let curY = [...ys];
-    for (const sigmaM of [22, 26, 20]) {
+    for (const sigmaM of [24, 28, 22]) {
       const nextY = [...curY];
       const maxR = sigmaM * 2.5;
       for (let i = 0; i < n; i++) {
@@ -470,19 +567,25 @@ function buildInputSamples(data: RealWorldTrackData): {
       curY = nextY;
     }
 
-    const MAX_GRADE = 0.16;
-    const MAX_GRADE_DELTA = 0.0032;
-    for (let iter = 0; iter < 6; iter++) {
+    const MAX_GRADE = 0.145;
+    const MAX_GRADE_DELTA = 0.0024;
+    for (let iter = 0; iter < 8; iter++) {
       // Bidirectional grade envelope (tunnels stay interpolated portal-to-portal)
       for (let i = 1; i < n; i++) {
         if (filtered[i].isTunnel) continue;
         const ds = Math.max(0.5, arcXZ[i] - arcXZ[i - 1]);
-        curY[i] = Math.max(curY[i - 1] - MAX_GRADE * ds, Math.min(curY[i - 1] + MAX_GRADE * ds, curY[i]));
+        curY[i] = Math.max(
+          curY[i - 1] - MAX_GRADE * ds,
+          Math.min(curY[i - 1] + MAX_GRADE * ds, curY[i])
+        );
       }
       for (let i = n - 2; i >= 0; i--) {
         if (filtered[i].isTunnel) continue;
         const ds = Math.max(0.5, arcXZ[i + 1] - arcXZ[i]);
-        curY[i] = Math.max(curY[i + 1] - MAX_GRADE * ds, Math.min(curY[i + 1] + MAX_GRADE * ds, curY[i]));
+        curY[i] = Math.max(
+          curY[i + 1] - MAX_GRADE * ds,
+          Math.min(curY[i + 1] + MAX_GRADE * ds, curY[i])
+        );
       }
       const nextY = [...curY];
       const sIdx = closedLoop ? 0 : 1;
@@ -497,7 +600,7 @@ function buildInputSamples(data: RealWorldTrackData): {
         const sN = (curY[nIdx] - curY[i]) / dsN;
         if (Math.abs(sN - sP) > MAX_GRADE_DELTA * ((dsP + dsN) * 0.5)) {
           const target = (curY[pIdx] * dsN + curY[nIdx] * dsP) / Math.max(0.5, dsP + dsN);
-          nextY[i] = curY[i] * 0.3 + target * 0.7;
+          nextY[i] = curY[i] * 0.25 + target * 0.75;
         }
       }
       curY = nextY;
@@ -505,25 +608,6 @@ function buildInputSamples(data: RealWorldTrackData): {
 
     for (let i = 0; i < n; i++) {
       filtered[i].y = curY[i];
-    }
-  }
-
-  // Parallel outbound/return lane equal-Y safeguard:
-  // If two non-adjacent sections run horizontally side-by-side (< 22m) and are NOT an overpass (>= 4.6m gap),
-  // equalize their Y elevation gently so opposing carriageways never form jagged steps between lanes.
-  for (let i = 0; i < n; i++) {
-    const a = filtered[i];
-    if (a.isBridge || a.isTunnel) continue;
-    for (let j = i + 8; j < n; j++) {
-      if (closedLoop && n - (j - i) <= 8) continue;
-      const b = filtered[j];
-      if (b.isBridge || b.isTunnel) continue;
-      const dXZ = Math.hypot(a.x - b.x, a.z - b.z);
-      if (dXZ < 22 && Math.abs(a.y - b.y) < 4.6) {
-        const avgY = (a.y + b.y) * 0.5;
-        a.y = a.y * 0.4 + avgY * 0.6;
-        b.y = b.y * 0.4 + avgY * 0.6;
-      }
     }
   }
 
@@ -1053,12 +1137,9 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
 
   if (hasAnyLift && stations.length >= 5) {
     const buf = new Float64Array(stations.length);
-    for (let pass = 0; pass < 6; pass++) {
+    for (let pass = 0; pass < 10; pass++) {
       for (let i = 0; i < stations.length; i++) {
-        if (stations[i].isUnderpass) {
-          buf[i] = elevatedY[i];
-          continue;
-        }
+        // Blend smoothly across underpass entry/exit instead of hard-pinning a 19cm vertical step!
         const iM2 = closedLoop ? (i - 2 + totalStations) % totalStations : Math.max(0, i - 2);
         const iM1 = closedLoop ? (i - 1 + totalStations) % totalStations : Math.max(0, i - 1);
         const iP1 = closedLoop ? (i + 1) % totalStations : Math.min(totalStations - 1, i + 1);
@@ -1073,11 +1154,20 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
           buf[i] = elevatedY[i];
           continue;
         }
-        const yM2 = stations[iM2].isUnderpass ? elevatedY[i] : elevatedY[iM2];
-        const yM1 = stations[iM1].isUnderpass ? elevatedY[i] : elevatedY[iM1];
-        const yP1 = stations[iP1].isUnderpass ? elevatedY[i] : elevatedY[iP1];
-        const yP2 = stations[iP2].isUnderpass ? elevatedY[i] : elevatedY[iP2];
-        buf[i] = 0.0625 * yM2 + 0.25 * yM1 + 0.375 * elevatedY[i] + 0.25 * yP1 + 0.0625 * yP2;
+        const smoothed =
+          0.0625 * elevatedY[iM2] +
+          0.25 * elevatedY[iM1] +
+          0.375 * elevatedY[i] +
+          0.25 * elevatedY[iP1] +
+          0.0625 * elevatedY[iP2];
+        // Keep interior underpass stations firmly grounded, but feather the outer boundary softly
+        if (stations[i].isUnderpass && stations[iM1].isUnderpass && stations[iP1].isUnderpass) {
+          buf[i] = elevatedY[i];
+        } else if (stations[i].isUnderpass) {
+          buf[i] = elevatedY[i] * 0.72 + smoothed * 0.28;
+        } else {
+          buf[i] = smoothed;
+        }
       }
       elevatedY.set(buf);
     }
@@ -1101,6 +1191,177 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
         }
       }
     }
+  }
+
+  // Eliminate vertical cliffs across tight hairpin bends where entry and exit pass close in XZ
+  // (e.g. R = 3–10m switchbacks where a 10–13% hill creates a 0.5–4.4m step between overlapping legs!).
+  if (stations.length >= 24) {
+    const buf = new Float64Array(stations.length);
+    // 1a. Detect overlapping/close same-layer curve legs (non-bridge, 4 <= ringDist <= 44)
+    const overlapPairs: Array<{ a: number; b: number; w: number }> = [];
+    const isHairpinZone = new Uint8Array(stations.length);
+    for (let i = 0; i < stations.length; i++) {
+      if (stations[i].isOverpass || stations[i].isUnderpass || stations[i].isBridge) continue;
+      if (stations[i].curvatureRadPerM > 0.05) {
+        for (let k = -12; k <= 12; k++) {
+          const idx = closedLoop
+            ? (i + k + totalStations) % totalStations
+            : Math.max(0, Math.min(totalStations - 1, i + k));
+          if (!stations[idx].isOverpass && !stations[idx].isUnderpass && !stations[idx].isBridge) {
+            isHairpinZone[idx] = 1;
+          }
+        }
+      }
+      const jMax = closedLoop
+        ? Math.min(stations.length - 1, i + 80)
+        : Math.min(stations.length - 1, i + 80);
+      for (let j = i + 4; j <= jMax; j++) {
+        if (closedLoop && stations.length - (j - i) < 4) continue;
+        if (stations[j].isOverpass || stations[j].isUnderpass || stations[j].isBridge) continue;
+        // Require genuinely curving/opposing legs (>75 deg turn) so consecutive stations on a straight road never match!
+        const tanDot = stations[i].tanX * stations[j].tanX + stations[i].tanZ * stations[j].tanZ;
+        if (tanDot >= 0.25) continue;
+        const limit = stations[i].halfW + stations[j].halfW + 3.0;
+        const dx = stations[j].x - stations[i].x;
+        const dz = stations[j].z - stations[i].z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq >= limit * limit) continue;
+        const d = Math.sqrt(dSq);
+        // Stronger pull when the two legs genuinely touch or overlap in XZ
+        const w = Math.max(0, Math.min(1, (limit - d) / Math.max(2.0, limit * 0.55)));
+        if (w > 0.02) {
+          overlapPairs.push({ a: i, b: j, w });
+          // Expand hairpin smoothing halo smoothly around both legs
+          for (let k = -10; k <= 10; k++) {
+            const ia = closedLoop ? (i + k + totalStations) % totalStations : Math.max(0, Math.min(totalStations - 1, i + k));
+            const ib = closedLoop ? (j + k + totalStations) % totalStations : Math.max(0, Math.min(totalStations - 1, j + k));
+            if (!stations[ia].isOverpass && !stations[ia].isUnderpass && !stations[ia].isBridge) isHairpinZone[ia] = 1;
+            if (!stations[ib].isOverpass && !stations[ib].isUnderpass && !stations[ib].isBridge) isHairpinZone[ib] = 1;
+          }
+        }
+      }
+    }
+
+    const shouldRunPostSmooth = stations.length >= 200 || overlapPairs.length > 0;
+    if (!shouldRunPostSmooth) {
+      // Nothing to equalize on short non-overlapping tracks; preserve pure slope profile
+    } else {
+      // 1b. Iteratively relax overlapping hairpin legs to a shared level & feather smoothly along approach/exit
+      const relaxPasses = overlapPairs.length > 0 ? 28 : 16;
+      for (let pass = 0; pass < relaxPasses; pass++) {
+        for (let p = 0; p < overlapPairs.length; p++) {
+          const pair = overlapPairs[p];
+          const avg = (elevatedY[pair.a] + elevatedY[pair.b]) * 0.5;
+          const alpha = 0.45 * pair.w;
+          elevatedY[pair.a] += (avg - elevatedY[pair.a]) * alpha;
+          elevatedY[pair.b] += (avg - elevatedY[pair.b]) * alpha;
+        }
+        for (let i = 0; i < stations.length; i++) {
+          if (!isHairpinZone[i]) {
+            buf[i] = elevatedY[i];
+            continue;
+          }
+          const iM2 = closedLoop ? (i - 2 + totalStations) % totalStations : Math.max(0, i - 2);
+          const iM1 = closedLoop ? (i - 1 + totalStations) % totalStations : Math.max(0, i - 1);
+          const iP1 = closedLoop ? (i + 1) % totalStations : Math.min(totalStations - 1, i + 1);
+          const iP2 = closedLoop ? (i + 2) % totalStations : Math.min(totalStations - 1, i + 2);
+          buf[i] =
+            0.1 * elevatedY[iM2] +
+            0.2 * elevatedY[iM1] +
+            0.4 * elevatedY[i] +
+            0.2 * elevatedY[iP1] +
+            0.1 * elevatedY[iP2];
+        }
+        elevatedY.set(buf);
+      }
+
+    // 2. Global post-lift grade-clamp & C2 curvature smoothing (preserves overpass core clearance!)
+    const isProtectedCore = new Uint8Array(stations.length);
+    for (let c = 0; c < bridgeCoreChecks.length; c++) {
+      for (const idx of bridgeCoreChecks[c].upperIndices) isProtectedCore[idx] = 1;
+    }
+    const MAX_POST_GRADE = 0.145;
+    for (let pass = 0; pass < 10; pass++) {
+      for (let i = 1; i < stations.length; i++) {
+        if (isProtectedCore[i]) continue;
+        const ds = Math.max(
+          0.5,
+          Math.hypot(stations[i].x - stations[i - 1].x, stations[i].z - stations[i - 1].z)
+        );
+        elevatedY[i] = Math.max(
+          elevatedY[i - 1] - MAX_POST_GRADE * ds,
+          Math.min(elevatedY[i - 1] + MAX_POST_GRADE * ds, elevatedY[i])
+        );
+      }
+      for (let i = stations.length - 2; i >= 0; i--) {
+        if (isProtectedCore[i]) continue;
+        const ds = Math.max(
+          0.5,
+          Math.hypot(stations[i + 1].x - stations[i].x, stations[i + 1].z - stations[i].z)
+        );
+        elevatedY[i] = Math.max(
+          elevatedY[i + 1] - MAX_POST_GRADE * ds,
+          Math.min(elevatedY[i + 1] + MAX_POST_GRADE * ds, elevatedY[i])
+        );
+      }
+      for (let p = 0; p < overlapPairs.length; p++) {
+        const pair = overlapPairs[p];
+        if (isProtectedCore[pair.a] || isProtectedCore[pair.b]) continue;
+        const avg = (elevatedY[pair.a] + elevatedY[pair.b]) * 0.5;
+        const alpha = 0.5 * pair.w;
+        elevatedY[pair.a] += (avg - elevatedY[pair.a]) * alpha;
+        elevatedY[pair.b] += (avg - elevatedY[pair.b]) * alpha;
+      }
+      for (let i = 0; i < stations.length; i++) {
+        if (isProtectedCore[i]) {
+          buf[i] = elevatedY[i];
+          continue;
+        }
+        const iM1 = closedLoop ? (i - 1 + totalStations) % totalStations : Math.max(0, i - 1);
+        const iP1 = closedLoop ? (i + 1) % totalStations : Math.min(totalStations - 1, i + 1);
+        const iM2 = closedLoop ? (i - 2 + totalStations) % totalStations : Math.max(0, i - 2);
+        const iP2 = closedLoop ? (i + 2) % totalStations : Math.min(totalStations - 1, i + 2);
+        // Arc-length proportional smoothing so short spline chords (e.g. ds=0.7m) never spike grade!
+        const dsM1 = Math.max(0.25, Math.hypot(stations[i].x - stations[iM1].x, stations[i].z - stations[iM1].z));
+        const dsP1 = Math.max(0.25, Math.hypot(stations[iP1].x - stations[i].x, stations[iP1].z - stations[i].z));
+        const dsM2 = dsM1 + Math.max(0.25, Math.hypot(stations[iM1].x - stations[iM2].x, stations[iM1].z - stations[iM2].z));
+        const dsP2 = dsP1 + Math.max(0.25, Math.hypot(stations[iP2].x - stations[iP1].x, stations[iP2].z - stations[iP1].z));
+        const yLin1 = (elevatedY[iM1] * dsP1 + elevatedY[iP1] * dsM1) / (dsM1 + dsP1);
+        const yLin2 = (elevatedY[iM2] * dsP2 + elevatedY[iP2] * dsM2) / (dsM2 + dsP2);
+        buf[i] = elevatedY[i] * 0.4 + yLin1 * 0.42 + yLin2 * 0.18;
+      }
+      elevatedY.set(buf);
+    }
+
+    // Final hard grade envelope after smoothing so NO short chord can exceed 14.5%
+    for (let i = 1; i < stations.length; i++) {
+      if (isProtectedCore[i]) continue;
+      const ds = Math.max(0.25, Math.hypot(stations[i].x - stations[i - 1].x, stations[i].z - stations[i - 1].z));
+      elevatedY[i] = Math.max(
+        elevatedY[i - 1] - MAX_POST_GRADE * ds,
+        Math.min(elevatedY[i - 1] + MAX_POST_GRADE * ds, elevatedY[i])
+      );
+    }
+    for (let i = stations.length - 2; i >= 0; i--) {
+      if (isProtectedCore[i]) continue;
+      const ds = Math.max(0.25, Math.hypot(stations[i + 1].x - stations[i].x, stations[i + 1].z - stations[i].z));
+      elevatedY[i] = Math.max(
+        elevatedY[i + 1] - MAX_POST_GRADE * ds,
+        Math.min(elevatedY[i + 1] + MAX_POST_GRADE * ds, elevatedY[i])
+      );
+    }
+
+    // Re-check closed-loop seam smoothness at index 0 <-> n-1
+    if (closedLoop && stations.length >= 10) {
+      const avgSeam = (elevatedY[0] + elevatedY[totalStations - 1]) * 0.5;
+      for (let k = -4; k <= 4; k++) {
+        const idx = (k + totalStations) % totalStations;
+        if (isProtectedCore[idx]) continue;
+        const w = 0.55 * (1 - Math.abs(k) / 5);
+        elevatedY[idx] = elevatedY[idx] * (1 - w) + avgSeam * w;
+      }
+    }
+    } // end shouldRunPostSmooth
   }
 
   minY = Infinity;
@@ -1479,9 +1740,14 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
       [ax + (bx - ax) * 0.75, az + (bz - az) * 0.75],
       [bx, bz],
     ];
+    const ringDistSeg = (a: number, b: number): number => {
+      const raw = Math.abs(a - b);
+      return closedLoop ? Math.min(raw, stations.length - raw) : raw;
+    };
     for (let k = 0; k < nearSegIdxs.length; k++) {
       const seg = segments[nearSegIdxs[k]];
-      if (seg.index === stationIdx) continue;
+      // Skip adjacent stations along the SAME tight bend so barriers don't break into exposed wall end-caps
+      if (ringDistSeg(seg.index, stationIdx) <= 7) continue;
 
       const segMidY = (seg.ay + seg.by) * 0.5;
       if (Math.abs(segMidY - midY) > 3.6) continue;
@@ -1777,11 +2043,11 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
     }
   }
 
-  // Rally-only diverging real side streets (hugging natural terrain, clipped cleanly outside main road edge)
-  // + chevron junction barricades closing each branch right at its mouth!
+  // Diverging real side streets for BOTH 'rally' (with barricades) and 'circuit' (visual city continuation)
+  // Kept strictly empty in 'track' (Pista pura) mode.
   const sideStreets: CompiledSideStreet[] = [];
   const rawSideStreets: RealWorldSideStreet[] = data.sideStreets ?? [];
-  if (scenario === 'rally' && rawSideStreets.length > 0 && segments.length > 0) {
+  if ((scenario === 'rally' || scenario === 'circuit') && rawSideStreets.length > 0 && segments.length > 0) {
     for (let si = 0; si < rawSideStreets.length; si++) {
       const rs = rawSideStreets[si];
       if (!rs.pointsXZ || rs.pointsXZ.length < 2) continue;
@@ -1865,11 +2131,17 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
       }
       if (clippedXZ.length < 2 || clippedArc < 10.0) continue;
 
-      // Also prepend exact seam vertex right at mainEdgeOffset along outward ray for a seamless T-junction look
+      // Also compute exact anchor right on the main-road centerline so the side-street ribbon
+      // bridges continuously across the main edge with ZERO grass strip in front of the barricade.
       const firstPt = clippedXZ[0];
       const cpFirst = closestPointOnSegment2D(firstPt.x, firstPt.z, nearestSeg.ax, nearestSeg.az, nearestSeg.bx, nearestSeg.bz);
       const distFirst = Math.sqrt(cpFirst.distSq);
       const startRoadY = nearestSeg.ay + (nearestSeg.by - nearestSeg.ay) * cpFirst.t;
+      const junctionAnchor = {
+        x: cpFirst.x,
+        y: startRoadY - 0.015,
+        z: cpFirst.z,
+      };
 
       // Compute outward normal & blend Y from adjacent main road elevation smoothly onto natural terrain
       const points3D: Array<{ x: number; y: number; z: number }> = [];
@@ -1881,7 +2153,7 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
         }
         const terrainY = evaluateNaturalTerrainHeightOnly(baseHalfInfo, p.x, p.z, startRoadY);
         const blend = Math.max(0, Math.min(1, arcFromEdge / 18.0));
-        const y = startRoadY * (1 - blend) + terrainY * blend + 0.06;
+        const y = startRoadY * (1 - blend) + terrainY * blend + 0.025;
         points3D.push({ x: p.x, y, z: p.z });
       }
 
@@ -1904,7 +2176,7 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
         barZ = firstPt.z + outZ * (mainEdgeOffset + 0.9 - distFirst);
       }
       const barY = Math.max(
-        startRoadY - 0.15,
+        startRoadY - 0.12,
         evaluateNaturalTerrainHeightOnly(baseHalfInfo, barX, barZ, startRoadY)
       );
       const barWidth = Math.max(4.4, Math.min(9.5, rs.widthM + 1.4));
@@ -1914,6 +2186,7 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
       sideStreets.push({
         id: rs.id,
         points: points3D,
+        junctionAnchor,
         widthM: rs.widthM,
         halfW: rs.widthM * 0.5,
         surface: rs.surface,
@@ -1934,6 +2207,215 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
           mainTanZ: nearestSeg.abz / mainLen,
         },
       });
+    }
+  }
+
+  // Deterministic manholes (urban-density scaled) & asphalt repair patches ('circuit' and 'rally' ONLY, NEVER 'track')
+  const manholes: CompiledManhole[] = [];
+  const asphaltPatches: CompiledAsphaltPatch[] = [];
+  const manholeGrid = new Map<number, number[]>();
+
+  if ((scenario === 'circuit' || scenario === 'rally') && stations.length > 2) {
+    const detRand = (seed: number): number => {
+      const v = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+      return v - Math.floor(v);
+    };
+
+    const countNearbyBuildings = (px: number, pz: number, radiusM = 65): number => {
+      const rSq = radiusM * radiusM;
+      const near = queryGridNeighborhood(buildingGrid, px, pz, 3);
+      let hits = 0;
+      for (let bi = 0; bi < near.length; bi++) {
+        const b = buildings[near[bi]];
+        if (!b) continue;
+        const dx = b.centroidX - px;
+        const dz = b.centroidZ - pz;
+        if (dx * dx + dz * dz <= rSq) {
+          hits++;
+          if (hits >= 10) return hits;
+        }
+      }
+      return hits;
+    };
+
+    const MAX_MANHOLES = 420;
+    const MAX_PATCHES = 680; // >= +50% more patches than previous 360 cap at 100% Dissesto
+    let nextManholeArc = 18;
+    let nextPatchArc = 8;
+
+    for (let i = 1; i < stations.length - 1; i++) {
+      const s = stations[i];
+      if (s.surface !== 'dry_asphalt' || s.isBridge || s.isTunnel) continue;
+
+      const nearbyBuildings = countNearbyBuildings(s.x, s.z, 65);
+      const urbanDensity = Math.min(1, nearbyBuildings / 7);
+
+      // Compute exact road surface normal from longitudinal tangent (zero cross-slope)
+      const invLen = 1 / Math.max(1e-4, Math.hypot(s.tanX, s.tanY, s.tanZ));
+      const tx = s.tanX * invLen;
+      const ty = s.tanY * invLen;
+      const tz = s.tanZ * invLen;
+      let rx = -tz;
+      let rz = tx;
+      const rLen = Math.hypot(rx, rz) || 1;
+      rx /= rLen;
+      rz /= rLen;
+      // normal = cross(right, tangent) with ny > 0
+      let nx = -rz * ty;
+      let ny = rz * tx - rx * tz;
+      let nz = rx * ty;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+      if (ny < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      const roadYaw = Math.atan2(tx, tz);
+
+      // 1. Manholes: strictly proportional to nearby real buildings (zero in open countryside!)
+      if (manholes.length < MAX_MANHOLES && nearbyBuildings >= 1 && s.arcM >= nextManholeArc) {
+        const spacing = 14 + (1 - urbanDensity) * 34; // dense urban ~14m, sparse outskirts ~48m
+        nextManholeArc = s.arcM + spacing * (0.65 + detRand(i * 1.37) * 0.8);
+        const maxLat = Math.max(0.4, s.halfW - 1.0);
+        // Cluster along wheel tracks & gutters realistically
+        const laneChoice = detRand(i * 2.91);
+        let latOffset = 0;
+        if (laneChoice < 0.36) latOffset = -maxLat * (0.45 + detRand(i * 3.13) * 0.45);
+        else if (laneChoice < 0.72) latOffset = maxLat * (0.45 + detRand(i * 4.07) * 0.45);
+        else latOffset = (detRand(i * 5.23) - 0.5) * maxLat * 0.65;
+
+        const mx = s.x + s.rightX * latOffset;
+        const mz = s.z + s.rightZ * latOffset;
+        const isSquare = detRand(i * 7.11) > 0.66;
+        const radiusM = isSquare ? 0.34 + detRand(i * 8.3) * 0.08 : 0.36 + detRand(i * 9.1) * 0.08;
+        // Favor urban dense areas appearing even at lower roughness%
+        const sevRaw = detRand(i * 11.73);
+        const severity = Math.max(0.03, Math.min(1, sevRaw * (1.0 - urbanDensity * 0.25)));
+
+        manholes.push({
+          x: mx,
+          y: s.y,
+          z: mz,
+          radiusM,
+          shape: isSquare ? 'square' : 'round',
+          yaw: roadYaw + (isSquare ? 0 : detRand(i * 13.9) * Math.PI),
+          nx,
+          ny,
+          nz,
+          severity,
+        });
+      }
+
+      // 2. Asphalt repair patches: >= +50% denser, random organic shapes & sizes from 1x2m up to 6x50m!
+      if (asphaltPatches.length < MAX_PATCHES && s.arcM >= nextPatchArc) {
+        const patchSpacing = 4.6 + (1 - urbanDensity) * 10.5;
+        nextPatchArc = s.arcM + patchSpacing * (0.45 + detRand(i * 17.3) * 0.85);
+
+        const shapeRoll = detRand(i * 18.9);
+        let shapeKind: CompiledAsphaltPatch['shapeKind'];
+        let targetLen: number;
+        let targetWid: number;
+        if (shapeRoll < 0.30) {
+          // Small/medium irregular rectangular repair (1x2m .. 3.5x9m)
+          shapeKind = 'rect';
+          targetWid = 1.0 + detRand(i * 19.7) * 2.5;
+          targetLen = 2.0 + detRand(i * 23.1) * 7.0;
+        } else if (shapeRoll < 0.50) {
+          // Long narrow utility trench (1x8m .. 2.2x46m)
+          shapeKind = 'trench';
+          targetWid = 1.0 + detRand(i * 19.7) * 1.2;
+          targetLen = 8.0 + detRand(i * 23.1) * 38.0;
+        } else if (shapeRoll < 0.68) {
+          // Wide resurfaced lane strip (2.8x14m .. 6x50m)
+          shapeKind = 'lane_strip';
+          targetWid = 2.8 + detRand(i * 19.7) * 3.2;
+          targetLen = 14.0 + detRand(i * 23.1) * 36.0;
+        } else if (shapeRoll < 0.84) {
+          // Chamfered / angled repair cut (1.2x3m .. 4.5x15m)
+          shapeKind = 'chamfer';
+          targetWid = 1.2 + detRand(i * 19.7) * 3.3;
+          targetLen = 3.0 + detRand(i * 23.1) * 12.0;
+        } else {
+          // Wavy organic edge tar patch (1.1x4m .. 5.2x24m)
+          shapeKind = 'wavy';
+          targetWid = 1.1 + detRand(i * 19.7) * 4.1;
+          targetLen = 4.0 + detRand(i * 23.1) * 20.0;
+        }
+
+        // Clamp patch end station so it stays strictly on asphalt, non-bridge, and <= 50.0m long
+        const startIdx = i;
+        let endIdx = startIdx;
+        let minWidthAlong = s.widthM;
+        const maxEndIdx = stations.length - 2;
+        const clampedTargetLen = Math.min(50.0, targetLen);
+        while (endIdx < maxEndIdx) {
+          const nxt = stations[endIdx + 1];
+          if (nxt.surface !== 'dry_asphalt' || nxt.isBridge || nxt.isTunnel) break;
+          if (nxt.arcM - s.arcM > 50.0) break;
+          if (nxt.arcM - s.arcM >= clampedTargetLen) {
+            endIdx++;
+            minWidthAlong = Math.min(minWidthAlong, nxt.widthM);
+            break;
+          }
+          endIdx++;
+          minWidthAlong = Math.min(minWidthAlong, nxt.widthM);
+        }
+        if (endIdx <= startIdx) continue;
+
+        const actualLen = Math.max(2.0, Math.min(50.0, stations[endIdx].arcM - s.arcM));
+        const pw = Math.max(1.0, Math.min(6.0, Math.min(minWidthAlong - 0.7, targetWid)));
+        const maxLat = Math.max(0, minWidthAlong * 0.5 - pw * 0.5 - 0.35);
+        const latStart = (detRand(i * 29.4) - 0.5) * 2 * maxLat;
+        const driftScale = shapeKind === 'lane_strip' || shapeKind === 'trench' ? 0.25 : 0.45;
+        const latEnd = Math.max(
+          -maxLat,
+          Math.min(maxLat, latStart + (detRand(i * 33.7) - 0.5) * 2 * maxLat * driftScale)
+        );
+        const px = s.x + s.rightX * latStart;
+        const pz = s.z + s.rightZ * latStart;
+        const shade = 0.44 + detRand(i * 31.8) * 0.28;
+        const severity = Math.max(0.02, Math.min(1, detRand(i * 37.2)));
+
+        asphaltPatches.push({
+          x: px,
+          y: s.y,
+          z: pz,
+          lengthM: actualLen,
+          widthM: pw,
+          yaw: roadYaw + (detRand(i * 41.5) - 0.5) * 0.04,
+          nx,
+          ny,
+          nz,
+          shade,
+          severity,
+          startStationIdx: startIdx,
+          endStationIdx: endIdx,
+          latOffsetStartM: latStart,
+          latOffsetEndM: latEnd,
+          shapeKind,
+          seed: i * 1.618 + detRand(i * 47.3) * 100,
+        });
+      }
+    }
+
+    // Sort by severity so InstancedMesh / bucket visibility can slice active count in O(1)
+    manholes.sort((a, b) => a.severity - b.severity);
+    asphaltPatches.sort((a, b) => a.severity - b.severity);
+    // Build manholeGrid indices matching sorted manholes array
+    manholeGrid.clear();
+    for (let mIdx = 0; mIdx < manholes.length; mIdx++) {
+      const m = manholes[mIdx];
+      addBoxToGrid(
+        manholeGrid,
+        mIdx,
+        m.x - m.radiusM - 0.3,
+        m.x + m.radiusM + 0.3,
+        m.z - m.radiusM - 0.3,
+        m.z + m.radiusM + 0.3
+      );
     }
   }
 
@@ -1958,6 +2440,8 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
     buildings,
     bridgePiers,
     sideStreets,
+    manholes,
+    asphaltPatches,
     boundM,
     spawnPose: {
       x: sStart ? sStart.x : 0,
@@ -1972,6 +2456,7 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
     },
     buildingGrid,
     pierGrid,
+    manholeGrid,
     splineClearance,
   };
 }
@@ -2385,6 +2870,16 @@ export function sampleCompiledRoadLayerAt(
   let bestCp = { x: 0, z: 0, t: 0, distSq: Infinity };
   let bestScore = Infinity;
 
+  let hasMultiLayerCandidate = false;
+  for (let i = 0; i < candRoad.length; i++) {
+    const seg = compiled.segments[candRoad[i]];
+    if (x < seg.minX || x > seg.maxX || z < seg.minZ || z > seg.maxZ) continue;
+    if (seg.isBridge || seg.isOverpass || seg.isUnderpass) {
+      hasMultiLayerCandidate = true;
+      break;
+    }
+  }
+
   for (let i = 0; i < candRoad.length; i++) {
     const seg = compiled.segments[candRoad[i]];
     if (x < seg.minX || x > seg.maxX || z < seg.minZ || z > seg.maxZ) continue;
@@ -2395,9 +2890,14 @@ export function sampleCompiledRoadLayerAt(
     const maxRelevant = halfW + Math.max(seg.runoffLeftM, seg.runoffRightM) + 2.5;
     if (dist > maxRelevant) continue;
 
-    // Layer disambiguation via yHint: strongly penalize layers far vertically from vehicle
-    const dy = Math.abs(segY - yHint);
-    const score = dist + dy * 4.5;
+    // Layer disambiguation via yHint ONLY when a real bridge/overpass/underpass exists in the cell,
+    // with a 2.2m same-layer deadzone so normal hills/hairpins never snap to a distant uphill segment!
+    let layerPenalty = 0;
+    if (hasMultiLayerCandidate) {
+      const dy = Math.abs(segY - yHint);
+      layerPenalty = dy <= 2.2 ? 0 : (dy - 2.2) * 12.0;
+    }
+    const score = dist + layerPenalty;
     if (score < bestScore) {
       bestScore = score;
       bestSeg = seg;
@@ -2406,26 +2906,157 @@ export function sampleCompiledRoadLayerAt(
   }
 
   if (bestSeg) {
-    const st0 = compiled.stations[bestSeg.index];
-    const segT = bestCp.t;
-    // 0.000m exact match with visual road ribbon triangle [roadSamples[i], roadSamples[i+1]]
-    const roadY = bestSeg.ay + (bestSeg.by - bestSeg.ay) * segT;
+    const stCount = compiled.stations.length;
+    const segCount = compiled.segments.length;
+    // Continuous miter-plane longitudinal parameterization (matches 3D ribbon quads exactly!):
+    // Prevents piecewise closest-point projections from skipping 1+ meter of arc-length on the
+    // inside of sloped curves (which created 15-20cm vertical cliffs at curved segment joints!).
+    let hSeg = bestSeg;
+    let hIdx = bestSeg.index;
+    let hT = bestCp.t;
+    for (let step = 0; step < 3; step++) {
+      const aSt = compiled.stations[hIdx];
+      const bSt = compiled.stations[(hIdx + 1) % stCount];
+      if (!aSt || !bSt) break;
+      const d0 = (x - aSt.x) * aSt.tanX + (z - aSt.z) * aSt.tanZ;
+      const d1 = (x - bSt.x) * bSt.tanX + (z - bSt.z) * bSt.tanZ;
+      if (d0 < 0) {
+        const prevIdx = compiled.closedLoop ? (hIdx - 1 + segCount) % segCount : hIdx - 1;
+        if (prevIdx >= 0 && prevIdx < segCount && compiled.segments[prevIdx]) {
+          hIdx = prevIdx;
+          hSeg = compiled.segments[prevIdx];
+          continue;
+        }
+        hT = 0;
+        break;
+      }
+      if (d1 > 0) {
+        const nextIdx = compiled.closedLoop ? (hIdx + 1) % segCount : hIdx + 1;
+        if (nextIdx >= 0 && nextIdx < segCount && compiled.segments[nextIdx]) {
+          hIdx = nextIdx;
+          hSeg = compiled.segments[nextIdx];
+          continue;
+        }
+        hT = 1;
+        break;
+      }
+      const span = d0 - d1;
+      if (span > 1e-4) {
+        hT = Math.max(0, Math.min(1, d0 / span));
+      }
+      break;
+    }
+
+    const st0 = compiled.stations[hIdx];
+    const st1 = compiled.stations[(hIdx + 1) % stCount];
+    const segT = hT;
+    const horizLen = Math.max(1e-4, hSeg.lenM);
+    const tanX = hSeg.abx / horizLen;
+    const tanZ = hSeg.abz / horizLen;
+
+    // C1 cubic Hermite elevation & exact derivative slope along [st0, st1] so EVERY 2m station
+    // boundary is slope-continuous (eliminates instantaneous damper spikes & bouncing on hills!).
+    const tanY0 = Math.max(-0.32, Math.min(0.32, st0 ? st0.tanY : hSeg.tanY));
+    const tanY1 = Math.max(-0.32, Math.min(0.32, st1 ? st1.tanY : hSeg.tanY));
+    const slope0 = tanY0 / Math.sqrt(Math.max(1e-4, 1 - tanY0 * tanY0));
+    const slope1 = tanY1 / Math.sqrt(Math.max(1e-4, 1 - tanY1 * tanY1));
+    const t = segT;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const m0 = slope0 * horizLen;
+    const m1 = slope1 * horizLen;
+    let roadY =
+      (2 * t3 - 3 * t2 + 1) * hSeg.ay +
+      (t3 - 2 * t2 + t) * m0 +
+      (-2 * t3 + 3 * t2) * hSeg.by +
+      (t3 - t2) * m1;
+    const dYdT =
+      (6 * t2 - 6 * t) * hSeg.ay +
+      (3 * t2 - 4 * t + 1) * m0 +
+      (-6 * t2 + 6 * t) * hSeg.by +
+      (3 * t2 - 2 * t) * m1;
+    let slopeExact = Math.max(-0.32, Math.min(0.32, dYdT / horizLen));
+
     const dxSeg = x - bestCp.x;
     const dzSeg = z - bestCp.z;
     const dist = Math.sqrt(bestCp.distSq);
     const halfW = bestSeg.halfW0 + (bestSeg.halfW1 - bestSeg.halfW0) * segT;
 
-    const st1 = compiled.stations[(bestSeg.index + 1) % compiled.stations.length];
-    const horizLen = bestSeg.lenM;
-    const tanX = horizLen > 1e-5 ? bestSeg.abx / horizLen : (st0?.tanX ?? 0);
-    const tanZ = horizLen > 1e-5 ? bestSeg.abz / horizLen : (st0?.tanZ ?? -1);
-    // Smooth longitudinal normal interpolated from spline station tangents (zero cross-slope, zero edge finite-diff)
-    const rawTanY =
-      st0 && st1 ? st0.tanY + (st1.tanY - st0.tanY) * segT : (st0?.tanY ?? bestSeg.tanY);
-    const clampedTanY = Math.max(-0.35, Math.min(0.35, rawTanY));
-    const ny = Math.sqrt(Math.max(1e-4, 1 - clampedTanY * clampedTanY));
-    const nx = -tanX * clampedTanY;
-    const nz = -tanZ * clampedTanY;
+    // On tight/overlapping curved slopes, blend height smoothly across ALL close same-layer segments
+    // (including the opposite leg of a hairpin!) so switching bestSeg never produces a vertical step.
+    if (!bestSeg.isOverpass && !bestSeg.isBridge) {
+      let overlapSum = 0;
+      let overlapW = 0;
+      let oppBlend = 0;
+      for (let i = 0; i < candRoad.length; i++) {
+        const seg = compiled.segments[candRoad[i]];
+        if (seg.isOverpass || seg.isBridge) continue;
+        if (x < seg.minX || x > seg.maxX || z < seg.minZ || z > seg.maxZ) continue;
+        const cp = closestPointOnSegment2D(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+        const dSeg = Math.sqrt(cp.distSq);
+        const hw = seg.halfW0 + (seg.halfW1 - seg.halfW0) * cp.t;
+        const blendMargin = hw + 2.2;
+        if (dSeg > blendMargin) continue;
+        const ySeg = seg.ay + (seg.by - seg.ay) * cp.t;
+        if (Math.abs(ySeg - roadY) > 2.2) continue;
+        const rawRing = Math.abs(seg.index - bestSeg.index);
+        const ringDist = compiled.closedLoop ? Math.min(rawRing, stCount - rawRing) : rawRing;
+        if (ringDist >= 4) {
+          const segLen = Math.max(1e-4, seg.lenM);
+          const tanDot =
+            (seg.abx / segLen) * tanX + (seg.abz / segLen) * tanZ;
+          if (tanDot < 0.25) {
+            const oppT = Math.max(0, Math.min(1, (hw + 1.8 - dSeg) / 1.8));
+            const sOpp = oppT * oppT * (3 - 2 * oppT);
+            if (sOpp > oppBlend) oppBlend = sOpp;
+          }
+        }
+        const edgeFade = Math.max(0, 1 - dSeg / blendMargin);
+        const w = edgeFade * edgeFade + 1e-4;
+        overlapSum += ySeg * w;
+        overlapW += w;
+      }
+      if (oppBlend > 0 && overlapW > 0) {
+        // Smooth C1 ramp into 100% pure distance-weighted blend removes ANY jump across Voronoi seams OR edge entry!
+        const blendedY = overlapSum / overlapW;
+        roadY = roadY * (1 - oppBlend) + blendedY * oppBlend;
+        slopeExact *= 1 - 0.6 * oppBlend;
+      } else {
+        const localCurv =
+          st0 && st1
+            ? st0.curvatureRadPerM + (st1.curvatureRadPerM - st0.curvatureRadPerM) * segT
+            : st0
+              ? st0.curvatureRadPerM
+              : 0;
+        if (localCurv > 0.09) {
+          let wSum = 0;
+          let ySum = 0;
+          for (let k = -5; k <= 5; k++) {
+            const idx = compiled.closedLoop
+              ? (bestSeg.index + k + stCount) % stCount
+              : Math.max(0, Math.min(stCount - 1, bestSeg.index + k));
+            const cand = compiled.stations[idx];
+            if (!cand || Math.abs(cand.y - roadY) > 2.2) continue;
+            const dSq = (x - cand.x) * (x - cand.x) + (z - cand.z) * (z - cand.z) + 2.0;
+            const w = 1 / dSq;
+            wSum += w;
+            ySum += cand.y * w;
+          }
+          if (wSum > 0) {
+            const uCurv = Math.max(0, Math.min(1, (localCurv - 0.09) / 0.10));
+            const blend = 0.65 * uCurv * uCurv * (3 - 2 * uCurv);
+            roadY = roadY * (1 - blend) + (ySum / wSum) * blend;
+            slopeExact = slopeExact * (1 - blend * 0.35);
+          }
+        }
+      }
+    }
+
+    // Exact surface normal matching the derivative of our C1 Hermite road profile (zero cross-slope)
+    const invNormLen = 1 / Math.sqrt(1 + slopeExact * slopeExact);
+    const ny = invNormLen;
+    const nx = -tanX * slopeExact * invNormLen;
+    const nz = -tanZ * slopeExact * invNormLen;
 
     // Signed side relative to segment tangent direction: >0 right, <0 left
     const rightX = -tanZ;
@@ -2439,6 +3070,24 @@ export function sampleCompiledRoadLayerAt(
         onRunoff: false,
         onBridge: bestSeg.isBridge || bestSeg.isOverpass,
         height: roadY,
+        normalX: nx,
+        normalY: ny,
+        normalZ: nz,
+        surfaceType: bestSeg.surface,
+        surfaceLevel: bestSeg.surface === 'dry_asphalt' ? 2 : 1,
+        streetName: st0?.streetName,
+      };
+    }
+
+    // Drivable curb apron on circuit/track with smooth height feathering so wheels never hit a curb lip or sand drop
+    if (st0?.hasCurbs && dist <= halfW + 1.25) {
+      const curbT = Math.max(0, Math.min(1, (dist - (halfW + 0.15)) / 0.45));
+      const curbLift = 0.015 * curbT * curbT * (3 - 2 * curbT);
+      return {
+        onAsphalt: true,
+        onRunoff: false,
+        onBridge: bestSeg.isBridge || bestSeg.isOverpass,
+        height: roadY + curbLift,
         normalX: nx,
         normalY: ny,
         normalZ: nz,
@@ -2489,11 +3138,27 @@ export function sampleCompiledRoadLayerAt(
   };
 }
 
+/** Max soft continuous micro-undulation amplitude on real asphalt at 100% Dissesto (<= 1.4 cm). */
+export const MAX_ASPHALT_UNDULATION_M = 0.014;
+
+/** Smooth continuous micro-undulation wave (strictly bounded in [-1, 1], zero hard steps). */
+export function computeRoadImperfectionWave(x: number, z: number): number {
+  return (
+    0.55 * Math.sin(x * 0.24 + z * 0.17) * Math.cos(z * 0.29 - x * 0.13) +
+    0.30 * Math.sin(x * 0.62 - z * 0.51) +
+    0.15 * Math.sin((x + z) * 1.15)
+  );
+}
+
 /**
  * Creates a VehiclePhysicsEngine-compatible ground sampler for CompiledRealWorldTrack.
+ * Supports live road imperfection settings (soft asphalt undulation + manhole bump/low grip)
+ * strictly in 'circuit' and 'rally' scenarios (NEVER in 'track').
  */
 export function createRealWorldGroundSampler(
-  compiled: CompiledRealWorldTrack
+  compiled: CompiledRealWorldTrack,
+  getImperfectionSettings?: () => RoadImperfectionSettings,
+  getSurfaceWetness?: () => number
 ): (x: number, z: number, yHint: number, speedMs: number) => TerrainSample {
   const baseGravel = getSurfaceSpec('dirt_mud', 1);
   const trackSandRunoffSpec = {
@@ -2507,25 +3172,67 @@ export function createRealWorldGroundSampler(
     rollingResistanceCoeff: 0.24,
     roughnessAmplitude: 0.008,
   };
+  const allowImperfections =
+    compiled.scenario === 'circuit' || compiled.scenario === 'rally';
 
   return (x: number, z: number, yHint: number, speedMs: number): TerrainSample => {
     const layer = sampleCompiledRoadLayerAt(compiled, x, z, yHint);
     const baseSpec = getSurfaceSpec(layer.surfaceType, layer.surfaceLevel);
     const isRealAsphalt = layer.onAsphalt && layer.surfaceType === 'dry_asphalt';
     const isTrackSandRunoff = layer.onRunoff && compiled.scenario === 'track';
-    const spec = isRealAsphalt
+    let spec = isRealAsphalt
       ? { ...baseSpec, roughnessAmplitude: 0 }
       : isTrackSandRunoff
         ? trackSandRunoffSpec
         : baseSpec;
     const absSpeed = Math.abs(speedMs);
     const speedBlend = absSpeed <= 0.8 ? 0 : Math.min(1, (absSpeed - 0.8) / 3.7);
-    const microBump = isRealAsphalt
-      ? 0
-      : speedBlend *
+    let microBump = 0;
+
+    if (isRealAsphalt) {
+      if (allowImperfections && getImperfectionSettings) {
+        const settings = getImperfectionSettings();
+        const pct = Math.max(0, Math.min(100, settings.roughnessPct));
+        if (settings.enabled && pct > 0) {
+          const k = pct / 100;
+          // Continuous gentle asphalt undulation (max <= 0.014m at 100%, zero sharp steps)
+          microBump = speedBlend * (k * MAX_ASPHALT_UNDULATION_M) * computeRoadImperfectionWave(x, z);
+
+          // O(1) manhole disc check: subtle ~1cm bump + temporarily slippery cast-iron grip (worse when wet!)
+          if (compiled.manholes.length > 0) {
+            const nearManholes = queryGridNeighborhood(compiled.manholeGrid, x, z, 0);
+            for (let i = 0; i < nearManholes.length; i++) {
+              const m = compiled.manholes[nearManholes[i]];
+              if (m.severity > k) continue;
+              if (Math.abs(layer.height - m.y) > 1.2) continue;
+              const dist = Math.hypot(x - m.x, z - m.z);
+              const rHit = m.radiusM + 0.06;
+              if (dist < rHit) {
+                const cosArg = (dist / rHit) * (Math.PI * 0.5);
+                const c = Math.cos(cosArg);
+                const bumpW = c * c;
+                microBump += speedBlend * 0.010 * bumpW;
+
+                const wetness = Math.max(0, Math.min(1, getSurfaceWetness ? getSurfaceWetness() : 0));
+                const gripFactor = 0.72 - 0.26 * wetness; // 0.72x dry -> 0.46x wet cast-iron!
+                spec = {
+                  ...spec,
+                  peakGripMu: spec.peakGripMu * gripFactor,
+                  lateralGripRatio: Math.max(0.75, spec.lateralGripRatio * 0.92),
+                };
+                break;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      microBump =
+        speedBlend *
         spec.roughnessAmplitude *
         (Math.sin(x * spec.roughnessFrequency) * Math.cos(z * spec.roughnessFrequency * 1.13) +
           0.5 * Math.sin((x + z) * spec.roughnessFrequency * 1.7));
+    }
 
     return {
       height: layer.height + microBump,
@@ -2716,7 +3423,7 @@ export function createRealWorldObstacleCollider(
       fwdZ: number
     ): BarrierHullCollisionResult | null {
       const nearBarriers = queryGridNeighborhood(compiled.barrierGrid, carX, carZ, 1);
-      const hasSideBarricades = compiled.sideStreets.length > 0;
+      const hasSideBarricades = compiled.scenario === 'rally' && compiled.sideStreets.length > 0;
       if (nearBarriers.length === 0 && !hasSideBarricades) return null;
 
       const rightX = -fwdZ;

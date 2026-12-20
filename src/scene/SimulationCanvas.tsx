@@ -83,7 +83,11 @@ import {
   sampleCompiledRoadLayerAt,
   type CompiledRealWorldTrack,
 } from '../realMaps/realTrackPhysics';
-import type { RealWorldTrackData } from '../realMaps/types';
+import {
+  DEFAULT_ROAD_IMPERFECTION_SETTINGS,
+  type RealWorldTrackData,
+  type RoadImperfectionSettings,
+} from '../realMaps/types';
 
 export type CameraViewMode = 'cockpit' | 'external';
 export type AppMode =
@@ -171,6 +175,7 @@ interface SimulationCanvasProps {
   academyConfig: AcademyCanvasConfig | null;
   academyFinishSignal: number;
   realWorldTrack?: RealWorldTrackData | null;
+  roadImperfections?: RoadImperfectionSettings;
   onTelemetry: (telemetry: VehicleTelemetry) => void;
   onAvgConsumption?: (avgPer100Km: number | null) => void;
   onRaceLiveState?: (state: RaceLiveState) => void;
@@ -293,6 +298,7 @@ export function SimulationCanvas({
   academyConfig,
   academyFinishSignal,
   realWorldTrack = null,
+  roadImperfections = DEFAULT_ROAD_IMPERFECTION_SETTINGS,
   onTelemetry,
   onAvgConsumption,
   onRaceLiveState,
@@ -355,6 +361,7 @@ export function SimulationCanvas({
   const bestLapSecForTrackRef = useRef<number | null>(bestLapSecForTrack);
   const academyConfigRef = useRef<AcademyCanvasConfig | null>(academyConfig);
   const realWorldTrackRef = useRef<RealWorldTrackData | null>(realWorldTrack);
+  const roadImperfectionsRef = useRef<RoadImperfectionSettings>(roadImperfections);
   const realTrackCompiledRef = useRef<CompiledRealWorldTrack | null>(null);
   const realTrackRigRef = useRef<RealTrackSceneRig | null>(null);
   const cameraObjRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -699,6 +706,7 @@ export function SimulationCanvas({
       : compileRealWorldTrack(trackData);
     realTrackCompiledRef.current = compiled;
     if (rwRig) {
+      rwRig.setRoadImperfectionSettings(roadImperfectionsRef.current);
       rwRig.updateEnvironmentVisuals(
         environmentConfigRef.current,
         physics ? physics.getTelemetrySnapshot().surfaceWetness : 0
@@ -714,7 +722,11 @@ export function SimulationCanvas({
     if (physics && compiled) {
       physics.setTrack(null);
       physics.setCustomGroundSampler(
-        createRealWorldGroundSampler(compiled),
+        createRealWorldGroundSampler(
+          compiled,
+          () => roadImperfectionsRef.current,
+          () => (physicsRef.current ? physicsRef.current.getTelemetrySnapshot().surfaceWetness : 0)
+        ),
         compiled.boundM,
         createRealWorldObstacleCollider(compiled)
       );
@@ -819,6 +831,11 @@ export function SimulationCanvas({
       }
     }
   }, [realWorldTrack]);
+
+  useEffect(() => {
+    roadImperfectionsRef.current = roadImperfections;
+    realTrackRigRef.current?.setRoadImperfectionSettings(roadImperfections);
+  }, [roadImperfections]);
 
   useEffect(() => {
     const prevCfg = academyConfigRef.current;
@@ -1272,7 +1289,11 @@ export function SimulationCanvas({
       realTrackCompiledRef.current = compiled;
       physics.setTrack(null);
       physics.setCustomGroundSampler(
-        createRealWorldGroundSampler(compiled),
+        createRealWorldGroundSampler(
+          compiled,
+          () => roadImperfectionsRef.current,
+          () => (physicsRef.current ? physicsRef.current.getTelemetrySnapshot().surfaceWetness : 0)
+        ),
         compiled.boundM,
         createRealWorldObstacleCollider(compiled)
       );
@@ -1509,6 +1530,7 @@ export function SimulationCanvas({
 
     const realTrackRig = buildRealTrackSceneRig(maxAnisotropy, isSoftwareGl);
     realTrackRig.setGraphicStyle(graphicStyleRef.current);
+    realTrackRig.setRoadImperfectionSettings(roadImperfectionsRef.current);
     realTrackRig.group.visible = appModeRef.current === 'real_world_drive';
     if (appModeRef.current === 'real_world_drive' && realWorldTrackRef.current) {
       const compiled = realTrackRig.setRealWorldTrack(realWorldTrackRef.current);

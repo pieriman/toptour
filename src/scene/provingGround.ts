@@ -1,0 +1,439 @@
+import * as THREE from 'three';
+import {
+  DEFAULT_ENVIRONMENT_CONFIG,
+  type EnvironmentConfig,
+} from '../physics/environment';
+import {
+  PROVING_GROUND_HALF_SIZE,
+  PROVING_GROUND_ZONES,
+  SURFACE_CATALOG,
+  SURFACE_ORDER,
+  SUSPENSION_RAMPS,
+  getRampHeightAt,
+  getSurfaceSpec,
+  type ProvingGroundConfig,
+  type SurfaceType,
+} from '../physics/surfaces';
+import {
+  getCachedRacingCurbTexture,
+  getCachedSurfaceTextureSet,
+  createRampStripeTexture,
+  createZoneSignTexture,
+  type SurfaceTextureSet,
+} from './textures';
+import type { GraphicStyle } from './graphicStyle';
+import { buildHorizonLandscape } from './horizonLandscape';
+
+export interface ProvingGroundRig {
+  group: THREE.Group;
+  setGraphicStyle: (style: GraphicStyle) => void;
+  updateConfig: (config: ProvingGroundConfig) => void;
+  updateEnvironmentVisuals: (
+    config: ProvingGroundConfig,
+    env: EnvironmentConfig,
+    surfaceWetness: number
+  ) => void;
+  dispose: () => void;
+}
+
+export function buildProvingGround(
+  maxAnisotropy: number,
+  isSoftwareGl: boolean
+): ProvingGroundRig {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const track = <T extends { dispose: () => void }>(item: T): T => {
+    disposables.push(item);
+    return item;
+  };
+
+  let currentStyle: GraphicStyle = 'motorsport_pro';
+
+  // Pre-generate procedural texture sets for all 5 surface types (both styles)
+  const proTextureSets: Record<SurfaceType, SurfaceTextureSet> = {} as Record<
+    SurfaceType,
+    SurfaceTextureSet
+  >;
+  const minimalTextureSets: Record<SurfaceType, SurfaceTextureSet> = {} as Record<
+    SurfaceType,
+    SurfaceTextureSet
+  >;
+  for (const type of SURFACE_ORDER) {
+    proTextureSets[type] = getCachedSurfaceTextureSet(
+      type,
+      maxAnisotropy,
+      'motorsport_pro',
+      9,
+      44
+    );
+    minimalTextureSets[type] = getCachedSurfaceTextureSet(
+      type,
+      maxAnisotropy,
+      'minimal_classic',
+      9,
+      44
+    );
+  }
+
+  // Outer surrounding apron (extends beyond playable 360x360 arena to horizon fog)
+  const apronGeo = track(new THREE.PlaneGeometry(1400, 1400));
+  const apronMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x33402f,
+      roughness: 0.95,
+      metalness: 0.0,
+    })
+  );
+  const apronMesh = new THREE.Mesh(apronGeo, apronMat);
+  apronMesh.rotation.x = -Math.PI / 2;
+  apronMesh.position.y = -0.04;
+  apronMesh.receiveShadow = !isSoftwareGl;
+  group.add(apronMesh);
+
+  // 5 Zone Floor Strips (each 72m x 360m)
+  const zoneMaterials: Record<SurfaceType, THREE.MeshPhysicalMaterial> = {} as Record<
+    SurfaceType,
+    THREE.MeshPhysicalMaterial
+  >;
+  const zoneGeo = track(new THREE.PlaneGeometry(72, PROVING_GROUND_HALF_SIZE * 2, 1, 1));
+
+  for (const zone of PROVING_GROUND_ZONES) {
+    const texSet = proTextureSets[zone.type];
+    const mat = track(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        map: texSet.map,
+        bumpMap: texSet.bumpMap,
+        bumpScale: 0.055,
+        roughness: 0.85,
+        metalness: 0.05,
+        clearcoat: 0.0,
+        clearcoatRoughness: 0.15,
+      })
+    );
+    zoneMaterials[zone.type] = mat;
+
+    const mesh = new THREE.Mesh(zoneGeo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(zone.centerX, 0, 0);
+    mesh.receiveShadow = !isSoftwareGl;
+    group.add(mesh);
+  }
+
+  // Zone Divider Lines (offset +0.025m on Y with polygonOffset to avoid Z-fighting)
+  const dividerMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xf8fafc,
+      transparent: true,
+      opacity: 0.72,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  const dividerGeo = track(new THREE.PlaneGeometry(0.42, PROVING_GROUND_HALF_SIZE * 2));
+  for (const boundaryX of [-108, -36, 36, 108]) {
+    const line = new THREE.Mesh(dividerGeo, dividerMat);
+    line.rotation.x = -Math.PI / 2;
+    line.position.set(boundaryX, 0.025, 0);
+    group.add(line);
+  }
+
+  // Motorsport Pro Red/White Racing Curbs flanking main runway & zone borders
+  const proCurbsGroup = new THREE.Group();
+  const proCurbTex = getCachedRacingCurbTexture(maxAnisotropy, 1, 78);
+  const proCurbMat = track(
+    new THREE.MeshStandardMaterial({
+      map: proCurbTex,
+      roughness: 0.62,
+      metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+  );
+  const laneCurbGeo = track(new THREE.PlaneGeometry(0.72, PROVING_GROUND_HALF_SIZE * 2 - 4));
+  for (const curbX of [-17.4, 17.4, -35.6, 35.6]) {
+    const cMesh = new THREE.Mesh(laneCurbGeo, proCurbMat);
+    cMesh.rotation.x = -Math.PI / 2;
+    cMesh.position.set(curbX, 0.03, 0);
+    cMesh.receiveShadow = !isSoftwareGl;
+    proCurbsGroup.add(cMesh);
+  }
+  group.add(proCurbsGroup);
+
+  // Starting Grid Box & Brake Reference Markers on central runway
+  const markerMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.85,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  const startLine = new THREE.Mesh(track(new THREE.PlaneGeometry(14, 0.45)), markerMat);
+  startLine.rotation.x = -Math.PI / 2;
+  startLine.position.set(0, 0.028, 39.5);
+  group.add(startLine);
+
+  // Distance tick markers every 25m along the central strip edges
+  const distMarkerGeo = track(new THREE.PlaneGeometry(2.2, 0.35));
+  for (let z = -150; z <= 150; z += 25) {
+    const mL = new THREE.Mesh(distMarkerGeo, dividerMat);
+    mL.rotation.x = -Math.PI / 2;
+    mL.position.set(-16, 0.026, z);
+    group.add(mL);
+    const mR = new THREE.Mesh(distMarkerGeo, dividerMat);
+    mR.rotation.x = -Math.PI / 2;
+    mR.position.set(16, 0.026, z);
+    group.add(mR);
+  }
+
+  // 2 Gentle Suspension Test Ramps (exact analytical match with getRampHeightAt)
+  const rampTex = track(createRampStripeTexture(maxAnisotropy));
+  const rampMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: rampTex,
+      roughness: 0.78,
+      metalness: 0.05,
+    })
+  );
+
+  for (const ramp of SUSPENSION_RAMPS) {
+    const segX = 28;
+    const segZ = 48;
+    const rGeo = track(
+      new THREE.PlaneGeometry(ramp.halfWidth * 2, ramp.halfLength * 2, segX, segZ)
+    );
+    rGeo.rotateX(-Math.PI / 2);
+    const posAttr = rGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < posAttr.count; i++) {
+      const lx = posAttr.getX(i);
+      const lz = posAttr.getZ(i);
+      const wx = ramp.xCenter + lx;
+      const wz = ramp.zCenter + lz;
+      const { height } = getRampHeightAt(wx, wz);
+      posAttr.setY(i, height + 0.008);
+    }
+    rGeo.computeVertexNormals();
+    const rampMesh = new THREE.Mesh(rGeo, rampMat);
+    rampMesh.position.set(ramp.xCenter, 0, ramp.zCenter);
+    rampMesh.receiveShadow = !isSoftwareGl;
+    rampMesh.castShadow = !isSoftwareGl;
+    group.add(rampMesh);
+  }
+
+  // Overhead / Roadside Gantry Signs for all 5 Zones (visible right from Cockpit!)
+  const poleMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      metalness: 0.75,
+      roughness: 0.35,
+    })
+  );
+  const signBackMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      metalness: 0.3,
+      roughness: 0.6,
+    })
+  );
+
+  const poleGeo = track(new THREE.CylinderGeometry(0.14, 0.16, 6.2, 10));
+  const signBoardGeo = track(new THREE.PlaneGeometry(13.5, 3.35));
+
+  for (const zone of PROVING_GROUND_ZONES) {
+    const cat = SURFACE_CATALOG[zone.type];
+    const signTex = track(
+      createZoneSignTexture(cat.zoneTag, cat.levels[2].shortLabel.toUpperCase(), cat.accentHex, maxAnisotropy)
+    );
+    const signFaceMat = track(
+      new THREE.MeshBasicMaterial({
+        map: signTex,
+      })
+    );
+
+    // Place clear tall pylon signboards along the side/head of each zone (outside driving line)
+    for (const signZ of [-18, -110]) {
+      const gantry = new THREE.Group();
+      const signX = zone.type === 'dry_asphalt' ? -22 : zone.centerX;
+      gantry.position.set(signX, 0, signZ);
+
+      const postL = new THREE.Mesh(poleGeo, poleMat);
+      postL.position.set(-5.8, 3.1, 0);
+      gantry.add(postL);
+
+      const postR = new THREE.Mesh(poleGeo, poleMat);
+      postR.position.set(5.8, 3.1, 0);
+      gantry.add(postR);
+
+      const backing = new THREE.Mesh(
+        track(new THREE.BoxGeometry(13.8, 3.55, 0.2)),
+        signBackMat
+      );
+      backing.position.set(0, 5.1, 0);
+      gantry.add(backing);
+
+      const frontFace = new THREE.Mesh(signBoardGeo, signFaceMat);
+      frontFace.position.set(0, 5.1, 0.12);
+      gantry.add(frontFace);
+
+      const backFace = new THREE.Mesh(signBoardGeo, signFaceMat);
+      backFace.position.set(0, 5.1, -0.12);
+      backFace.rotation.y = Math.PI;
+      gantry.add(backFace);
+
+      group.add(gantry);
+    }
+  }
+
+  // Instanced Perimeter Cones / Bollards around the 360x360m proving ground
+  const coneGeo = track(new THREE.ConeGeometry(0.32, 0.85, 10));
+  coneGeo.translate(0, 0.425, 0);
+  const coneMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      roughness: 0.45,
+      metalness: 0.05,
+    })
+  );
+
+  const perimeterCoords: Array<[number, number]> = [];
+  const step = 18;
+  const edge = PROVING_GROUND_HALF_SIZE - 1.5;
+  for (let p = -edge; p <= edge; p += step) {
+    perimeterCoords.push([p, -edge]);
+    perimeterCoords.push([p, edge]);
+    perimeterCoords.push([-edge, p]);
+    perimeterCoords.push([edge, p]);
+  }
+
+  const cones = new THREE.InstancedMesh(coneGeo, coneMat, perimeterCoords.length);
+  const dummy = new THREE.Object3D();
+  perimeterCoords.forEach(([cx, cz], idx) => {
+    dummy.position.set(cx, 0, cz);
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    cones.setMatrixAt(idx, dummy.matrix);
+  });
+  cones.instanceMatrix.needsUpdate = true;
+  cones.computeBoundingSphere();
+  group.add(cones);
+
+  // Stylized Perimeter Foothills, Alpine Peaks & Conifer Woods around the 360x360m arena
+  const horizonLandscape = track(buildHorizonLandscape(isSoftwareGl));
+  group.add(horizonLandscape.group);
+
+  const _baseColor = new THREE.Color();
+  const _iceColor = new THREE.Color('#6f96b8');
+  const _snowColor = new THREE.Color('#dce7f2');
+  const _wetAsphaltColor = new THREE.Color('#131c28');
+
+  function setGraphicStyle(style: GraphicStyle): void {
+    currentStyle = style;
+    const isPro = style === 'motorsport_pro';
+    proCurbsGroup.visible = isPro;
+    apronMat.color.setHex(isPro ? 0x33402f : 0x3b4436);
+    horizonLandscape.setGraphicStyle(style);
+    for (const zone of PROVING_GROUND_ZONES) {
+      const texSet = (isPro ? proTextureSets : minimalTextureSets)[zone.type];
+      const mat = zoneMaterials[zone.type];
+      if (mat.map !== texSet.map) {
+        mat.map = texSet.map;
+        mat.bumpMap = texSet.bumpMap;
+        mat.needsUpdate = true;
+      }
+    }
+  }
+
+  function updateConfig(config: ProvingGroundConfig): void {
+    updateEnvironmentVisuals(config, DEFAULT_ENVIRONMENT_CONFIG, 0);
+  }
+
+  function updateEnvironmentVisuals(
+    config: ProvingGroundConfig,
+    env: EnvironmentConfig,
+    surfaceWetness: number
+  ): void {
+    const isFreezing = env.temperatureC < 0;
+    const isRaining = env.weather === 'light_rain' || env.weather === 'storm';
+    const isSnowing = env.weather === 'snow';
+    const activeSets = currentStyle === 'motorsport_pro' ? proTextureSets : minimalTextureSets;
+    const isPro = currentStyle === 'motorsport_pro';
+
+    for (const zone of PROVING_GROUND_ZONES) {
+      const activeType = config.globalOverride ?? zone.type;
+      const activeLevel = config.levels[activeType];
+      const spec = getSurfaceSpec(activeType, activeLevel);
+      const texSet = activeSets[activeType];
+      const mat = zoneMaterials[zone.type];
+
+      if (mat.map !== texSet.map) {
+        mat.map = texSet.map;
+        mat.bumpMap = texSet.bumpMap;
+        mat.needsUpdate = true;
+      }
+
+      _baseColor.set(spec.visual.baseColor);
+      let roughness = spec.visual.roughness;
+      let metalness = spec.visual.metalness;
+      let clearcoat = spec.visual.clearcoat;
+
+      const isNaturallyWet =
+        activeType === 'wet_asphalt' ||
+        (activeType === 'grass' && activeLevel >= 2) ||
+        (activeType === 'dirt_mud' && activeLevel === 3);
+
+      if (isFreezing && (isNaturallyWet || ((isRaining || surfaceWetness > 0.22) && (activeType === 'dry_asphalt' || activeType === 'grass')))) {
+        // Freezing black ice glaze
+        _baseColor.lerp(_iceColor, activeType === 'wet_asphalt' ? 0.65 : 0.45);
+        roughness = 0.08;
+        metalness = 0.20;
+        clearcoat = 0.96;
+      } else if (isSnowing && surfaceWetness > 0.08 && activeType !== 'snow_ice') {
+        // Light snow dusting across lanes
+        const snowAmt = Math.min(0.82, surfaceWetness * 0.85);
+        _baseColor.lerp(_snowColor, snowAmt);
+        roughness = 0.86;
+        clearcoat = 0.08;
+      } else if (surfaceWetness > 0.05) {
+        if (activeType === 'dry_asphalt') {
+          _baseColor.lerp(_wetAsphaltColor, surfaceWetness * 0.85);
+          roughness = THREE.MathUtils.lerp(roughness, 0.16, surfaceWetness);
+          metalness = THREE.MathUtils.lerp(metalness, 0.20, surfaceWetness);
+          clearcoat = Math.max(clearcoat, surfaceWetness * 0.88);
+        } else if (activeType === 'dirt_mud' || activeType === 'grass') {
+          _baseColor.multiplyScalar(1 - surfaceWetness * 0.28);
+          roughness = THREE.MathUtils.lerp(roughness, 0.42, surfaceWetness);
+          clearcoat = Math.max(clearcoat, surfaceWetness * 0.42);
+        }
+      }
+
+      mat.color.copy(_baseColor);
+      mat.roughness = roughness;
+      mat.metalness = metalness;
+      mat.clearcoat = clearcoat;
+      mat.bumpScale =
+        activeType === 'dry_asphalt' && activeLevel === 3
+          ? isPro
+            ? 0.11
+            : 0.09
+          : isPro
+          ? 0.06
+          : 0.04;
+    }
+
+    horizonLandscape.updateEnvironmentVisuals(env, surfaceWetness);
+  }
+
+  function dispose(): void {
+    for (const d of disposables) {
+      d.dispose();
+    }
+  }
+
+  return { group, setGraphicStyle, updateConfig, updateEnvironmentVisuals, dispose };
+}

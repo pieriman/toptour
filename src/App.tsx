@@ -1,0 +1,3096 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CloudRain,
+  CloudSun,
+  Compass,
+  Eye,
+  EyeOff,
+  Flag,
+  GraduationCap,
+  Hammer,
+  LayoutGrid,
+  Lightbulb,
+  Pause,
+  Play,
+  Save,
+  ShieldAlert,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Wrench,
+} from 'lucide-react';
+import {
+  DEFAULT_ENVIRONMENT_CONFIG,
+  type EnvironmentConfig,
+  type WiperMode,
+} from './physics/environment';
+import {
+  DEFAULT_SURFACE_LEVELS,
+  SURFACE_CATALOG,
+  type ProvingGroundConfig,
+  type SurfaceLevel,
+  type SurfaceType,
+} from './physics/surfaces';
+import {
+  deleteCustomVehicleFromStorage,
+  loadSavedCustomVehicles,
+  saveCustomVehicleToStorage,
+  type SavedCustomVehicle,
+} from './physics/customVehicleStorage';
+import {
+  CREATE_FROM_SCRATCH_BASE,
+  DEFAULT_VEHICLE_SETUP,
+  recalculateVehicleSetupMass,
+  type DrivetrainType,
+  type ShiftMode,
+  type TireCompound,
+  type VehicleSetup,
+} from './physics/vehicleConfig';
+import { VehiclePhysicsEngine, type VehicleTelemetry } from './physics/vehiclePhysics';
+import type { GraphicStyle } from './scene/graphicStyle';
+import {
+  SimulationCanvas,
+  type AcademyCanvasConfig,
+  type AppMode,
+  type CameraViewMode,
+  type LapCompletedPayload,
+} from './scene/SimulationCanvas';
+import { AcademyHUD } from './components/AcademyHUD';
+import { EnvironmentPanel } from './components/EnvironmentPanel';
+import {
+  cycleHudMode,
+  getHudButtonLabel,
+  type HudLayoutMode,
+} from './components/hudLayoutModel';
+import { LeaderboardModal } from './components/LeaderboardModal';
+import { MainMenuOverlay, type MenuInitialView } from './components/MainMenuOverlay';
+import { PauseMenuModal } from './components/PauseMenuModal';
+import { SurfaceControlDock } from './components/SurfaceControlDock';
+import { TelemetryHUD } from './components/TelemetryHUD';
+import { TimeAttackHUD, type LapBannerDisplay } from './components/TimeAttackHUD';
+import { TrackMinimap } from './components/TrackMinimap';
+import {
+  TrackEditorPanel,
+  type EditorHoverStatus,
+} from './components/TrackEditorPanel';
+import { FullScreenWorkshop } from './components/FullScreenWorkshop';
+import { GarageShowroomView } from './components/GarageShowroomView';
+import {
+  getLessonById,
+  type AcademyDebrief,
+  type AcademyLessonId,
+  type AcademySessionPhase,
+  type AcademySessionRuntime,
+} from './academy/academyModel';
+import {
+  loadAcademyProgress,
+  saveAcademyLessonResult,
+  type AcademyLessonProgressRecord,
+} from './academy/academyStorage';
+import type { EditorPointerResolution } from './scene/trackEditorScene';
+import {
+  migrateLegacyLocalStorageGhosts,
+  putGhostInIndexedDb,
+} from './race/ghostIndexedDb';
+import {
+  getLeaderboardEntryKey,
+  getManualAbGhostId,
+  getSetupGhostId,
+  getTrackDualRecords,
+  loadAbGhostPointers,
+  loadAllLeaderboardEntries,
+  loadDriverName,
+  resolveTrackGhostsForMode,
+  saveAbGhostPointer,
+  saveDriverName,
+  submitLocalLeaderboardLapSync,
+  type LeaderboardEntry,
+} from './race/leaderboardRepository';
+import { cloneVehicleSetupSafely, computeSetupSignature } from './race/setupSignature';
+import {
+  computeLiveGhostDeltaSec,
+  countArchivedRecordsForTrack,
+  findRecordForTrackLayout,
+  formatSetupGhostLabel,
+  getTrackTimingKey,
+  type GhostRecording,
+  type GhostSelectionMode,
+  type RaceLiveState,
+  type TimeAttackRecord,
+} from './race/timeAttackModel';
+import {
+  loadStoredGhosts,
+  loadTimeAttackRecords,
+} from './race/timeAttackStorage';
+import {
+  convertSplineToTrackBlocks,
+  simplifyAndSmoothFreehandStroke,
+  type FreeDrawNode,
+  type FreeDrawSubTool,
+} from './tracks/freeDrawSpline';
+import {
+  BARRIER_MODE_CATALOG,
+  BIOME_CATALOG,
+  ELEVATION_STEP_M,
+  MAX_TRACK_ELEVATION_M,
+  MIN_TRACK_ELEVATION_M,
+  SCENERY_CATALOG,
+  TRACK_TERRAIN_PROFILE_CATALOG,
+  TRACK_WORLD_LIMIT_M,
+  autoCloseTrackLoop,
+  clampTrackElevationM,
+  computeSnappedPlacement,
+  computeTrackContentSignature,
+  computeTrackLayoutHash,
+  computeTrackStats,
+  findTrackStreetNameAt,
+  getNaturalTrackTerrainHeightAt,
+  getOpenTrackPorts,
+  reconcileTrackPortConnections,
+  sanitizeTerrainSeed,
+  type BlockBarrierOverride,
+  type BlockType,
+  type CustomTrack,
+  type EditorTab,
+  type EditorTool,
+  type RealCircuitWeatherSuggestion,
+  type RoadWidthOption,
+  type SceneryItemType,
+  type TrackBarrierMode,
+  type TrackBiome,
+  type TrackBlock,
+  type TrackSceneryItem,
+  type TrackTerrainProfile,
+} from './tracks/trackModel';
+import { PRESET_MIXED_CIRCUIT, cloneTrack } from './tracks/trackPresets';
+import {
+  deleteTrackFromStorage,
+  exportTrackToJson,
+  loadSavedTracks,
+  parseTrackFromJson,
+  renameTrackInStorage,
+  resolveTrackSaveTarget,
+  saveTrackToStorage,
+} from './tracks/trackStorage';
+import { RealMapPicker } from './realMaps/RealMapPicker';
+import { loadSavedRealWorldTracks } from './realMaps/realMapStorage';
+import type { RealMapScenario, RealWorldTrackData } from './realMaps/types';
+
+const INITIAL_TELEMETRY: VehicleTelemetry = new VehiclePhysicsEngine().getDisplayTelemetrySnapshot();
+
+const INITIAL_RACE_LIVE_STATE: RaceLiveState = {
+  phase: 'idle',
+  countdownNumber: 0,
+  goBannerRemainingSec: 0,
+  lapNumber: 1,
+  currentLapSec: 0,
+  lastLapSec: null,
+  bestLapSec: null,
+  lastLapWasRecord: false,
+  nextCheckpointIdx: 0,
+  totalCheckpoints: 0,
+  trackProgressM: 0,
+  totalTrackLengthM: 0,
+  ghostDeltaSec: null,
+  absoluteGhostDeltaSec: null,
+  setupGhostDeltaSec: null,
+  activeGhostLabel: null,
+  canSaveGhost: false,
+  ghostWorldPos: null,
+};
+
+export default function App() {
+  const [simActive, setSimActive] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1';
+  });
+  const [appMode, setAppMode] = useState<AppMode>('proving_ground');
+  const [graphicStyle, setGraphicStyle] = useState<GraphicStyle>('motorsport_pro');
+  const [cameraMode, setCameraMode] = useState<CameraViewMode>('cockpit');
+  const [hudMode, setHudMode] = useState<HudLayoutMode>('slim');
+  const [activeStudioView, setActiveStudioView] = useState<'none' | 'garage' | 'workshop'>('none');
+  const [studioReturnTarget, setStudioReturnTarget] = useState<'menu' | 'sim'>('menu');
+  const [realMapOpen, setRealMapOpen] = useState<boolean>(false);
+  const [realWorldDraftCount, setRealWorldDraftCount] = useState<number>(
+    () => loadSavedRealWorldTracks().length
+  );
+  const [activeRealWorldTrack, setActiveRealWorldTrack] = useState<RealWorldTrackData | null>(null);
+  const [envOpen, setEnvOpen] = useState<boolean>(false);
+  const [audioMuted, setAudioMuted] = useState<boolean>(false);
+  const [wiperMode, setWiperMode] = useState<WiperMode>('off');
+  const [headlightsOn, setHeadlightsOn] = useState<boolean>(false);
+  const [vehicleSetup, setVehicleSetup] = useState<VehicleSetup>(DEFAULT_VEHICLE_SETUP);
+  const [environmentConfig, setEnvironmentConfig] = useState<EnvironmentConfig>(
+    DEFAULT_ENVIRONMENT_CONFIG
+  );
+  const [selectedSurface, setSelectedSurface] = useState<SurfaceType>('dry_asphalt');
+  const [surfaceConfig, setSurfaceConfig] = useState<ProvingGroundConfig>({
+    levels: { ...DEFAULT_SURFACE_LEVELS },
+    globalOverride: null,
+  });
+  const [telemetry, setTelemetry] = useState<VehicleTelemetry>(INITIAL_TELEMETRY);
+  const [avgConsumptionPer100Km, setAvgConsumptionPer100Km] = useState<number | null>(null);
+  const [damageEnabled, setDamageEnabled] = useState<boolean>(false);
+  const [resetSignal, setResetSignal] = useState<number>(0);
+  const [rightSignal, setRightSignal] = useState<number>(0);
+  const [refuelSignal, setRefuelSignal] = useState<number>(0);
+  const [repairSignal, setRepairSignal] = useState<number>(0);
+
+  // Phase 4 / Port-to-Port Track Editor & Custom Track state
+  const [customTrack, setCustomTrack] = useState<CustomTrack>(() =>
+    cloneTrack(PRESET_MIXED_CIRCUIT)
+  );
+  const [trackHistory, setTrackHistory] = useState<CustomTrack[]>([]);
+  const [savedTracks, setSavedTracks] = useState<CustomTrack[]>(() => loadSavedTracks());
+  const [editorTab, setEditorTab] = useState<EditorTab>('blocks');
+  const [editorTool, setEditorTool] = useState<EditorTool>('place');
+  const [editorBlockType, setEditorBlockType] = useState<BlockType>('straight');
+  const [editorSceneryType, setEditorSceneryType] = useState<SceneryItemType>('tree_single');
+  const [editorSceneryScale, setEditorSceneryScale] = useState<number>(1.0);
+  const [editorMirror, setEditorMirror] = useState<boolean>(false);
+  const [editorFreeYawDeg, setEditorFreeYawDeg] = useState<number>(0);
+  const [editorElevation, setEditorElevation] = useState<number>(0);
+  const [editorFollowTerrain, setEditorFollowTerrain] = useState<boolean>(true);
+  const [editorBlockWidth, setEditorBlockWidth] = useState<RoadWidthOption>(13);
+  const [editorBarrierOverride, setEditorBarrierOverride] =
+    useState<BlockBarrierOverride>('auto');
+  const [editorContinueFromLast, setEditorContinueFromLast] = useState<boolean>(true);
+  const [brushSurface, setBrushSurface] = useState<SurfaceType>('dry_asphalt');
+  const [brushLevel, setBrushLevel] = useState<SurfaceLevel>(2);
+  const [paintAppliesSurface, setPaintAppliesSurface] = useState<boolean>(true);
+  const [paintAppliesWidth, setPaintAppliesWidth] = useState<boolean>(false);
+  const [paintAppliesBarrier, setPaintAppliesBarrier] = useState<boolean>(false);
+  const [hoverStatus, setHoverStatus] = useState<EditorHoverStatus>({
+    worldXZ: null,
+    snappedElevationM: null,
+    snappedFromBlockId: null,
+    hoveredBlockId: null,
+    hoveredSceneryId: null,
+  });
+  const [editorZoomSignal, setEditorZoomSignal] = useState<{ nonce: number; delta: number }>({
+    nonce: 0,
+    delta: 0,
+  });
+  const [editorPitchSignal, setEditorPitchSignal] = useState<{ nonce: number; pitch: number }>({
+    nonce: 0,
+    pitch: 1.48,
+  });
+  const [freeDrawSubTool, setFreeDrawSubTool] = useState<FreeDrawSubTool>('pen');
+  const [freeDrawNodes, setFreeDrawNodes] = useState<FreeDrawNode[]>([]);
+  const [freeDrawClosed, setFreeDrawClosed] = useState<boolean>(false);
+  const [freeDrawSelectedNodeId, setFreeDrawSelectedNodeId] = useState<string | null>(null);
+  const [freeDrawDefaultY, setFreeDrawDefaultY] = useState<number>(0);
+  const [freeDrawUndoStack, setFreeDrawUndoStack] = useState<
+    Array<{ nodes: FreeDrawNode[]; closed: boolean }>
+  >([]);
+  const [freeDrawIsTopView, setFreeDrawIsTopView] = useState<boolean>(true);
+  const [editorStatusBanner, setEditorStatusBanner] = useState<string | null>(null);
+  const [savedBaseline, setSavedBaseline] = useState<{
+    trackId: string | null;
+    name: string;
+    signature: string;
+  }>(() => ({
+    trackId: null,
+    name: PRESET_MIXED_CIRCUIT.name,
+    signature: computeTrackContentSignature(PRESET_MIXED_CIRCUIT),
+  }));
+  const [pendingEditorLeaveAction, setPendingEditorLeaveAction] = useState<{
+    label: string;
+    run: () => void;
+  } | null>(null);
+  const [pendingWeatherSuggestion, setPendingWeatherSuggestion] =
+    useState<RealCircuitWeatherSuggestion | null>(null);
+
+  // Unified Officina Tecnica & Garage: saved custom vehicles
+  const [savedVehicles, setSavedVehicles] = useState<SavedCustomVehicle[]>(() =>
+    loadSavedCustomVehicles()
+  );
+
+  // Phase 5: Main Menu, Time Attack, Dual Records, IndexedDB Multi-Ghost & Leaderboard
+  const [menuInitialView, setMenuInitialView] = useState<MenuInitialView>('overview');
+  const [driverName, setDriverName] = useState<string>(() => loadDriverName());
+  const [timeAttackRecords, setTimeAttackRecords] = useState<Record<string, TimeAttackRecord>>(
+    () => loadTimeAttackRecords()
+  );
+  const [storedGhosts] = useState<Record<string, GhostRecording>>(() => loadStoredGhosts());
+  const [leaderboardEntries, setLeaderboardEntries] = useState<Record<string, LeaderboardEntry>>(
+    () => loadAllLeaderboardEntries()
+  );
+  const [ghostsById, setGhostsById] = useState<Record<string, GhostRecording>>({});
+  const [abGhostPointers, setAbGhostPointers] = useState<Record<string, string>>(() =>
+    loadAbGhostPointers()
+  );
+  const [ghostMode, setGhostMode] = useState<GhostSelectionMode>('absolute');
+  const [leaderboardTrackTarget, setLeaderboardTrackTarget] = useState<CustomTrack | null>(null);
+  const [pauseMenuOpen, setPauseMenuOpen] = useState<boolean>(false);
+  const [simPaused, setSimPaused] = useState<boolean>(false);
+  const [timeAttackLaunchState, setTimeAttackLaunchState] = useState<
+    'staging' | 'countdown_and_race' | 'running_next_lap' | 'finished'
+  >('countdown_and_race');
+  const [raceSessionNonce, setRaceSessionNonce] = useState<number>(0);
+  const [saveGhostSignal, setSaveGhostSignal] = useState<number>(0);
+  const [raceLiveState, setRaceLiveState] = useState<RaceLiveState>(INITIAL_RACE_LIVE_STATE);
+  const [lapBanner, setLapBanner] = useState<LapBannerDisplay | null>(null);
+
+  // Phase 5B-bis: Driving & Safe Driving Academy (3 Levels, 12 Lessons)
+  const [academyLessonId, setAcademyLessonId] = useState<AcademyLessonId>('braking_abs');
+  const [academyVariant, setAcademyVariant] = useState<string>('wet');
+  const [academyPhase, setAcademyPhase] = useState<AcademySessionPhase>('brief');
+  const [academySessionNonce, setAcademySessionNonce] = useState<number>(0);
+  const [academyFinishSignal, setAcademyFinishSignal] = useState<number>(0);
+  const [academyRuntime, setAcademyRuntime] = useState<AcademySessionRuntime | null>(null);
+  const [academyProgress, setAcademyProgress] = useState<
+    Record<string, AcademyLessonProgressRecord>
+  >(() => loadAcademyProgress());
+
+  const academyConfig = useMemo<AcademyCanvasConfig>(
+    () => ({
+      lessonId: academyLessonId,
+      variant: academyVariant,
+      phase: academyPhase,
+      sessionNonce: academySessionNonce,
+    }),
+    [academyLessonId, academyVariant, academyPhase, academySessionNonce]
+  );
+
+  const currentTrackSignature = useMemo(
+    () => computeTrackContentSignature(customTrack),
+    [customTrack]
+  );
+  const currentTrackLayoutHash = useMemo(
+    () => computeTrackLayoutHash(customTrack),
+    [customTrack]
+  );
+  const hasUnsavedChanges = currentTrackSignature !== savedBaseline.signature;
+
+  const activeSetupSignature = useMemo(
+    () => computeSetupSignature(vehicleSetup),
+    [vehicleSetup]
+  );
+
+  // Hydrate 20Hz ghost recordings from IndexedDB & migrate legacy localStorage ghosts once
+  useEffect(() => {
+    let cancelled = false;
+    migrateLegacyLocalStorageGhosts()
+      .then((loaded) => {
+        if (!cancelled) {
+          setGhostsById(loaded);
+        }
+      })
+      .catch(() => {
+        // Ignore IDB errors in restricted environments
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const currentTrackDualRecords = useMemo(
+    () =>
+      getTrackDualRecords(
+        leaderboardEntries,
+        customTrack.id,
+        currentTrackLayoutHash,
+        activeSetupSignature
+      ),
+    [leaderboardEntries, customTrack.id, currentTrackLayoutHash, activeSetupSignature]
+  );
+
+  const currentAbGhostId =
+    abGhostPointers[getTrackTimingKey(customTrack.id, currentTrackLayoutHash)] ?? null;
+
+  const resolvedTrackGhosts = useMemo(
+    () =>
+      resolveTrackGhostsForMode({
+        mode: ghostMode,
+        ghostsById,
+        entries: currentTrackDualRecords.entries,
+        trackId: customTrack.id,
+        trackLayoutHash: currentTrackLayoutHash,
+        setupSignature: activeSetupSignature,
+        abGhostId: currentAbGhostId,
+      }),
+    [
+      ghostMode,
+      ghostsById,
+      currentTrackDualRecords.entries,
+      customTrack.id,
+      currentTrackLayoutHash,
+      activeSetupSignature,
+      currentAbGhostId,
+    ]
+  );
+
+  useEffect(() => {
+    document.body.dataset.state = simActive ? appMode : 'title';
+  }, [simActive, appMode]);
+
+  useEffect(() => {
+    if (!editorStatusBanner) return;
+    const t = window.setTimeout(() => setEditorStatusBanner(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [editorStatusBanner]);
+
+  // Auto-hide the discreet lap toast on closed circuits after 3.6s (keep open-stage banner until R/reset)
+  useEffect(() => {
+    if (!lapBanner || !lapBanner.isClosedCircuit) return;
+    const t = window.setTimeout(() => {
+      setLapBanner((curr) => (curr && curr.id === lapBanner.id ? null : curr));
+    }, 3600);
+    return () => window.clearTimeout(t);
+  }, [lapBanner]);
+
+  // Manual Pause / Options Menu toggle via Escape key
+  useEffect(() => {
+    if (!simActive || activeStudioView !== 'none' || realMapOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape' || e.repeat) return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
+        return;
+      }
+      e.preventDefault();
+      setPauseMenuOpen((prev) => {
+        const next = !prev;
+        if (next) {
+          setActiveStudioView('none');
+          setEnvOpen(false);
+        }
+        return next;
+      });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [simActive, activeStudioView, realMapOpen]);
+
+  // Quick Pause toggle via P key (freezes physics/timer/audio without opening modal)
+  useEffect(() => {
+    if (
+      !simActive ||
+      appMode === 'track_editor' ||
+      activeStudioView !== 'none' ||
+      realMapOpen ||
+      pauseMenuOpen ||
+      leaderboardTrackTarget !== null ||
+      pendingEditorLeaveAction !== null
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyP' || e.repeat) return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
+        return;
+      }
+      e.preventDefault();
+      setSimPaused((prev) => !prev);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    simActive,
+    appMode,
+    activeStudioView,
+    realMapOpen,
+    pauseMenuOpen,
+    leaderboardTrackTarget,
+    pendingEditorLeaveAction,
+  ]);
+
+  const handleToggleSimPause = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setSimPaused((prev) => !prev);
+  }, []);
+
+  const handleOpenPauseMenu = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setActiveStudioView('none');
+    setEnvOpen(false);
+    setPauseMenuOpen(true);
+  }, []);
+
+  const handleOpenMainMenu = useCallback((initialView: MenuInitialView = 'overview') => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setPauseMenuOpen(false);
+    setSimPaused(false);
+    setActiveStudioView('none');
+    setEnvOpen(false);
+    setLapBanner(null);
+    setMenuInitialView(initialView);
+    setSimActive(false);
+  }, []);
+
+  const handleEnterFreeLab = useCallback(
+    (targetMode: 'proving_ground' | 'track_editor' = 'proving_ground') => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      if (appMode === 'academy') {
+        setEnvironmentConfig(DEFAULT_ENVIRONMENT_CONFIG);
+      }
+      setPauseMenuOpen(false);
+      setSimPaused(false);
+      setActiveStudioView('none');
+      setEnvOpen(false);
+      setLapBanner(null);
+      setAppMode(targetMode);
+      setSimActive(true);
+    },
+    [appMode]
+  );
+
+  const handleLaunchAcademyLesson = useCallback((lessonId: AcademyLessonId) => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    const lesson = getLessonById(lessonId);
+    setAcademyLessonId(lesson.id);
+    setAcademyVariant(lesson.defaultVariant);
+    setAcademyPhase('brief');
+    setAcademyRuntime(null);
+    setEnvironmentConfig({
+      weather: lesson.recommendedEnv.weather,
+      temperatureC: lesson.recommendedEnv.temperatureC,
+      windSpeedKmh: 0,
+      windDirectionDeg: 0,
+    });
+    if (lesson.recommendedDrivetrain || lesson.recommendedAids || lesson.recommendedTire) {
+      setVehicleSetup((prev) => ({
+        ...prev,
+        ...(lesson.recommendedDrivetrain ? { drivetrain: lesson.recommendedDrivetrain } : {}),
+        ...(lesson.recommendedTire ? { tireCompound: lesson.recommendedTire } : {}),
+        ...(lesson.recommendedAids ? { aids: { ...lesson.recommendedAids } } : {}),
+      }));
+    }
+    setCameraMode('cockpit');
+    setPauseMenuOpen(false);
+    setSimPaused(false);
+    setActiveStudioView('none');
+    setEnvOpen(false);
+    setLapBanner(null);
+    setAppMode('academy');
+    setAcademySessionNonce((n) => n + 1);
+    setSimActive(true);
+  }, []);
+
+  const handleStartAcademyDrive = useCallback(() => {
+    setPauseMenuOpen(false);
+    setActiveStudioView('none');
+    setEnvOpen(false);
+    setAcademyPhase('ready');
+  }, []);
+
+  const handleRetryAcademyLesson = useCallback(() => {
+    setPauseMenuOpen(false);
+    setActiveStudioView('none');
+    setEnvOpen(false);
+    setAcademyPhase('ready');
+    setAcademySessionNonce((n) => n + 1);
+  }, []);
+
+  const handleChangeAcademyVariant = useCallback((nextVariant: string) => {
+    setAcademyVariant(nextVariant);
+    setAcademyPhase((prev) => (prev === 'brief' ? 'brief' : 'ready'));
+    setAcademySessionNonce((n) => n + 1);
+  }, []);
+
+  const handleQuickDrivetrain = useCallback((drivetrain: DrivetrainType) => {
+    setVehicleSetup((prev) => ({ ...prev, drivetrain }));
+  }, []);
+
+  const handleQuickTire = useCallback((tireCompound: TireCompound) => {
+    setVehicleSetup((prev) => ({ ...prev, tireCompound }));
+  }, []);
+
+  const handleAcademyCompleted = useCallback((debrief: AcademyDebrief) => {
+    setAcademyPhase('completed');
+    const summaryMetric = debrief.metrics[0]
+      ? `${debrief.metrics[0].label}: ${debrief.metrics[0].value}`
+      : debrief.headline;
+    const updated = saveAcademyLessonResult(
+      debrief.lessonId,
+      debrief.grade,
+      debrief.stars,
+      debrief.score,
+      summaryMetric
+    );
+    setAcademyProgress(updated);
+  }, []);
+
+  const handleLaunchTimeAttack = useCallback(
+    (
+      track: CustomTrack,
+      openWorkshopFirst: boolean,
+      preferredGhostMode: GhostSelectionMode = 'absolute'
+    ) => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      if (appMode === 'academy') {
+        setEnvironmentConfig(DEFAULT_ENVIRONMENT_CONFIG);
+      }
+      const cloned = cloneTrack(track);
+      const isSaved = savedTracks.some((s) => s.id === cloned.id);
+      setCustomTrack(cloned);
+      setSavedBaseline({
+        trackId: isSaved ? cloned.id : null,
+        name: cloned.name,
+        signature: computeTrackContentSignature(cloned),
+      });
+      setTrackHistory([]);
+      setGhostMode(preferredGhostMode);
+      setCameraMode('cockpit');
+      setPauseMenuOpen(false);
+      setSimPaused(false);
+      setEnvOpen(false);
+      setStudioReturnTarget('sim');
+      setActiveStudioView(openWorkshopFirst ? 'workshop' : 'none');
+      setLapBanner(null);
+      setTimeAttackLaunchState(openWorkshopFirst ? 'staging' : 'countdown_and_race');
+      setAppMode('time_attack');
+      setRaceSessionNonce((n) => n + 1);
+      setSimActive(true);
+    },
+    [appMode, savedTracks]
+  );
+
+  const handleLaunchTrackDriveFromMenu = useCallback(
+    (track: CustomTrack) => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      if (appMode === 'academy') {
+        setEnvironmentConfig(DEFAULT_ENVIRONMENT_CONFIG);
+      }
+      const cloned = cloneTrack(track);
+      const isSaved = savedTracks.some((s) => s.id === cloned.id);
+      setCustomTrack(cloned);
+      setSavedBaseline({
+        trackId: isSaved ? cloned.id : null,
+        name: cloned.name,
+        signature: computeTrackContentSignature(cloned),
+      });
+      setTrackHistory([]);
+      setGhostMode('absolute');
+      setCameraMode('cockpit');
+      setPauseMenuOpen(false);
+      setSimPaused(false);
+      setEnvOpen(false);
+      setActiveStudioView('none');
+      setLapBanner(null);
+      setAppMode('track_drive');
+      setRaceSessionNonce((n) => n + 1);
+      setSimActive(true);
+    },
+    [appMode, savedTracks]
+  );
+
+  const handleDriveRealWorldTrack = useCallback((track: RealWorldTrackData) => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setActiveRealWorldTrack(track);
+    setRealWorldDraftCount(loadSavedRealWorldTracks().length);
+    setRealMapOpen(false);
+    setPauseMenuOpen(false);
+    setSimPaused(false);
+    setActiveStudioView('none');
+    setEnvOpen(false);
+    setLapBanner(null);
+    setAppMode('real_world_drive');
+    setSimActive(true);
+    if (track.weather) {
+      setPendingWeatherSuggestion({
+        weather: track.weather.weather,
+        temperatureC: track.weather.temperatureC,
+        windSpeedKmh: track.weather.windSpeedKmh,
+        windDirectionDeg: track.weather.windDirectionDeg,
+        summaryLabel: `${track.weather.temperatureC}°C · ${track.weather.weatherLabel}`,
+      });
+    }
+  }, []);
+
+  const handleStartCountdownFromStaging = useCallback(() => {
+    setPauseMenuOpen(false);
+    setActiveStudioView('none');
+    setLapBanner(null);
+    setTimeAttackLaunchState('countdown_and_race');
+  }, []);
+
+  const handleRetryRaceSession = useCallback(() => {
+    setPauseMenuOpen(false);
+    setLapBanner(null);
+    if (appMode === 'real_world_drive') {
+      setResetSignal((n) => n + 1);
+      return;
+    }
+    if (appMode === 'time_attack') {
+      setTimeAttackLaunchState('countdown_and_race');
+    }
+    setRaceSessionNonce((n) => n + 1);
+  }, [appMode]);
+
+  const handleSaveGhostNow = useCallback(() => {
+    setSaveGhostSignal((n) => n + 1);
+  }, []);
+
+  const handleChangeDriverName = useCallback((nextName: string) => {
+    setDriverName(saveDriverName(nextName));
+  }, []);
+
+  const handleLapCompleted = useCallback(
+    (payload: LapCompletedPayload) => {
+      const setupSig = payload.recordedGhost.setupSignature || activeSetupSignature;
+      const setupGhostId = getSetupGhostId(
+        payload.trackId,
+        payload.trackLayoutHash,
+        setupSig
+      );
+      const entryKey = getLeaderboardEntryKey(
+        payload.trackId,
+        payload.trackLayoutHash,
+        setupSig
+      );
+      const existingSetupEntry = leaderboardEntries[entryKey] ?? null;
+      const isFasterSetupLap =
+        !existingSetupEntry ||
+        payload.lapSec < existingSetupEntry.bestLapSec ||
+        !existingSetupEntry.ghostId ||
+        !ghostsById[existingSetupEntry.ghostId];
+
+      if (isFasterSetupLap) {
+        const ghostToStore: GhostRecording = {
+          ...payload.recordedGhost,
+          id: setupGhostId,
+          setupSignature: setupSig,
+        };
+        setGhostsById((prev) => ({ ...prev, [setupGhostId]: ghostToStore }));
+        void putGhostInIndexedDb(ghostToStore);
+      }
+
+      const referenceGhost =
+        resolvedTrackGhosts.activeGhost ?? resolvedTrackGhosts.absoluteGhost;
+      const finalGhostDeltaSec = referenceGhost
+        ? computeLiveGhostDeltaSec(
+            referenceGhost,
+            payload.recordedGhost.totalDistanceM,
+            payload.lapSec
+          )
+        : null;
+
+      const repoRes = submitLocalLeaderboardLapSync({
+        trackId: payload.trackId,
+        trackName: payload.trackName,
+        trackLayoutHash: payload.trackLayoutHash,
+        driverName,
+        lapSec: payload.lapSec,
+        setup: vehicleSetup,
+        environment: environmentConfig,
+        ghostId: setupGhostId,
+      });
+
+      setLeaderboardEntries(repoRes.allEntries);
+      setTimeAttackRecords(loadTimeAttackRecords());
+
+      if (appMode === 'time_attack' || appMode === 'track_drive') {
+        setLapBanner({
+          id: Date.now() + Math.random(),
+          lapNumber: payload.lapNumber,
+          trackName: payload.trackName,
+          lapSec: payload.lapSec,
+          bestLapSec: repoRes.trackEntries[0]?.bestLapSec ?? payload.lapSec,
+          isNewRecord: repoRes.isNewAbsoluteRecord,
+          isNewSetupRecord: repoRes.isNewSetupRecord,
+          isClosedCircuit: payload.isClosedCircuit,
+          finalGhostDeltaSec,
+        });
+      }
+    },
+    [
+      activeSetupSignature,
+      appMode,
+      driverName,
+      environmentConfig,
+      ghostsById,
+      leaderboardEntries,
+      resolvedTrackGhosts.absoluteGhost,
+      resolvedTrackGhosts.activeGhost,
+      vehicleSetup,
+    ]
+  );
+
+  const handleManualGhostSaved = useCallback(
+    (ghost: GhostRecording) => {
+      const hash = ghost.trackLayoutHash || currentTrackLayoutHash;
+      const abId = getManualAbGhostId(ghost.trackId, hash);
+      const ghostToStore: GhostRecording = {
+        ...ghost,
+        id: abId,
+        trackLayoutHash: hash,
+        setupSignature: ghost.setupSignature || activeSetupSignature,
+      };
+      setGhostsById((prev) => ({ ...prev, [abId]: ghostToStore }));
+      void putGhostInIndexedDb(ghostToStore);
+      setAbGhostPointers(saveAbGhostPointer(ghost.trackId, hash, abId));
+      setGhostMode('ab');
+    },
+    [activeSetupSignature, currentTrackLayoutHash]
+  );
+
+  const handleLoadVehicleFromLeaderboardEntry = useCallback(
+    (entry: LeaderboardEntry) => {
+      const clonedSetup = cloneVehicleSetupSafely(entry.setupSnapshot);
+      setVehicleSetup(clonedSetup);
+      setRepairSignal((n) => n + 1);
+      const targetTrack = leaderboardTrackTarget ?? customTrack;
+      setLeaderboardTrackTarget(null);
+      if (!simActive) {
+        handleLaunchTimeAttack(targetTrack, true, ghostMode);
+      } else {
+        setPauseMenuOpen(false);
+        setStudioReturnTarget('sim');
+        setActiveStudioView('workshop');
+      }
+    },
+    [customTrack, ghostMode, handleLaunchTimeAttack, leaderboardTrackTarget, simActive]
+  );
+
+  const handleChallengeGhostFromLeaderboardEntry = useCallback(
+    (entry: LeaderboardEntry) => {
+      if (!entry.ghostId) return;
+      const pointers = saveAbGhostPointer(
+        entry.trackId,
+        entry.trackLayoutHash,
+        entry.ghostId
+      );
+      setAbGhostPointers(pointers);
+      const targetTrack = leaderboardTrackTarget ?? customTrack;
+      setLeaderboardTrackTarget(null);
+      if (!simActive || customTrack.id !== targetTrack.id) {
+        handleLaunchTimeAttack(targetTrack, false, 'ab');
+      } else {
+        setGhostMode('ab');
+        setPauseMenuOpen(false);
+      }
+    },
+    [customTrack, handleLaunchTimeAttack, leaderboardTrackTarget, simActive]
+  );
+
+  const handleToggleCamera = useCallback(() => {
+    setCameraMode((prev) => (prev === 'cockpit' ? 'external' : 'cockpit'));
+  }, []);
+
+  const handleResetVehicle = useCallback(() => {
+    setLapBanner(null);
+    if (appMode === 'academy') {
+      setAcademyPhase((prev) => (prev === 'brief' ? 'brief' : 'ready'));
+      setAcademySessionNonce((n) => n + 1);
+      return;
+    }
+    if (appMode === 'time_attack') {
+      setTimeAttackLaunchState('countdown_and_race');
+    }
+    setResetSignal((n) => n + 1);
+  }, [appMode]);
+
+  const handleRightVehicle = useCallback(() => {
+    setRightSignal((n) => n + 1);
+  }, []);
+
+  const handleChangeShiftMode = useCallback((shiftMode: ShiftMode) => {
+    setVehicleSetup((prev) => ({ ...prev, shiftMode }));
+  }, []);
+
+  const handleRefuelVehicle = useCallback(() => {
+    setRefuelSignal((n) => n + 1);
+  }, []);
+
+  const handleToggleDamage = useCallback(() => {
+    setDamageEnabled((prev) => !prev);
+  }, []);
+
+  const handleRepairVehicle = useCallback(() => {
+    setRepairSignal((n) => n + 1);
+  }, []);
+
+  const handleToggleHud = useCallback(() => {
+    setHudMode((prev) => cycleHudMode(prev));
+  }, []);
+
+  const handleToggleGarage = useCallback(() => {
+    setStudioReturnTarget(simActive ? 'sim' : 'menu');
+    setActiveStudioView((prev) => {
+      if (prev !== 'none') return 'none';
+      setRepairSignal((n) => n + 1);
+      return 'workshop';
+    });
+  }, [simActive]);
+
+  const handleOpenStudioFromMenu = useCallback((view: 'garage' | 'workshop') => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setStudioReturnTarget('menu');
+    setActiveStudioView(view);
+  }, []);
+
+  const handleGarageSelectAndDrive = useCallback(
+    (nextSetup: VehicleSetup) => {
+      setVehicleSetup(nextSetup);
+      setRepairSignal((n) => n + 1);
+      setActiveStudioView('none');
+      if (!simActive || studioReturnTarget === 'menu') {
+        handleEnterFreeLab('proving_ground');
+      }
+    },
+    [handleEnterFreeLab, simActive, studioReturnTarget]
+  );
+
+  const handleGarageEditInWorkshop = useCallback((nextSetup: VehicleSetup) => {
+    setVehicleSetup(nextSetup);
+    setRepairSignal((n) => n + 1);
+    setActiveStudioView('workshop');
+  }, []);
+
+  const handleCreateVehicleFromScratch = useCallback(() => {
+    const fresh = recalculateVehicleSetupMass({
+      ...CREATE_FROM_SCRATCH_BASE,
+      dimensions: { ...CREATE_FROM_SCRATCH_BASE.dimensions },
+      bodyShape: { ...CREATE_FROM_SCRATCH_BASE.bodyShape },
+      suspension: { ...CREATE_FROM_SCRATCH_BASE.suspension },
+      brakes: { ...CREATE_FROM_SCRATCH_BASE.brakes },
+      aids: { ...CREATE_FROM_SCRATCH_BASE.aids },
+    });
+    setVehicleSetup(fresh);
+    setRepairSignal((n) => n + 1);
+    setActiveStudioView('workshop');
+  }, []);
+
+  const handleWorkshopApplyAndDrive = useCallback(() => {
+    setActiveStudioView('none');
+    setSimPaused(false);
+    setRepairSignal((n) => n + 1);
+    if (!simActive || studioReturnTarget === 'menu') {
+      handleEnterFreeLab('proving_ground');
+    } else if (appMode === 'time_attack' && timeAttackLaunchState === 'staging') {
+      setTimeAttackLaunchState('countdown_and_race');
+    }
+  }, [appMode, handleEnterFreeLab, simActive, studioReturnTarget, timeAttackLaunchState]);
+
+  const handleToggleEnvironment = useCallback(() => {
+    setEnvOpen((prev) => !prev);
+  }, []);
+
+  const handleCycleWipers = useCallback(() => {
+    setWiperMode((prev) => (prev === 'off' ? 'low' : prev === 'low' ? 'high' : 'off'));
+  }, []);
+
+  const handleToggleHeadlights = useCallback(() => {
+    setHeadlightsOn((prev) => !prev);
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setAudioMuted((prev) => !prev);
+  }, []);
+
+  const handleToggleAbs = useCallback(() => {
+    setVehicleSetup((prev) => ({
+      ...prev,
+      aids: { ...prev.aids, abs: !prev.aids.abs },
+    }));
+  }, []);
+
+  const handleToggleTcs = useCallback(() => {
+    setVehicleSetup((prev) => ({
+      ...prev,
+      aids: { ...prev.aids, tcs: !prev.aids.tcs },
+    }));
+  }, []);
+
+  const handleToggleEsp = useCallback(() => {
+    setVehicleSetup((prev) => ({
+      ...prev,
+      aids: { ...prev.aids, esp: !prev.aids.esp },
+    }));
+  }, []);
+
+  const handleChangeLevel = useCallback((type: SurfaceType, level: SurfaceLevel) => {
+    setSurfaceConfig((prev) => ({
+      ...prev,
+      levels: {
+        ...prev.levels,
+        [type]: level,
+      },
+    }));
+  }, []);
+
+  const handleToggleGlobalOverride = useCallback((type: SurfaceType | null) => {
+    setSurfaceConfig((prev) => ({
+      ...prev,
+      globalOverride: type,
+    }));
+  }, []);
+
+  // Mode transitions
+  const handleOpenEditor = useCallback(() => {
+    setActiveStudioView('none');
+    setSimPaused(false);
+    setEnvOpen(false);
+    setAppMode('track_editor');
+  }, []);
+
+  const handleSaveCustomVehicle = useCallback(
+    (name: string) => {
+      const { list } = saveCustomVehicleToStorage(name, vehicleSetup);
+      setSavedVehicles(list);
+    },
+    [vehicleSetup]
+  );
+
+  const handleChangeVehicleSetup = useCallback((next: VehicleSetup) => {
+    setVehicleSetup(next);
+    setRepairSignal((n) => n + 1);
+  }, []);
+
+  const handleLoadCustomVehicle = useCallback((saved: SavedCustomVehicle) => {
+    setVehicleSetup({
+      ...saved.setup,
+      dimensions: { ...saved.setup.dimensions },
+      bodyShape: { ...saved.setup.bodyShape },
+      suspension: { ...saved.setup.suspension },
+      brakes: { ...saved.setup.brakes },
+      aids: { ...saved.setup.aids },
+    });
+    setRepairSignal((n) => n + 1);
+  }, []);
+
+  const handleDeleteCustomVehicle = useCallback((id: string) => {
+    const updated = deleteCustomVehicleFromStorage(id);
+    setSavedVehicles(updated);
+  }, []);
+
+  const handleDriveCustomTrack = useCallback(() => {
+    if (customTrack.blocks.length === 0) {
+      setEditorStatusBanner('Aggiungi almeno un blocco (es. Partenza) prima di guidare.');
+      return;
+    }
+    setPauseMenuOpen(false);
+    setSimPaused(false);
+    setActiveStudioView('none');
+    setEnvOpen(false);
+    setLapBanner(null);
+    setGhostMode('absolute');
+    setCameraMode('cockpit');
+    setAppMode('track_drive');
+    setRaceSessionNonce((n) => n + 1);
+  }, [customTrack.blocks.length]);
+
+  const executeReturnToProvingGround = useCallback(() => {
+    setPauseMenuOpen(false);
+    setSimPaused(false);
+    setActiveStudioView('none');
+    setEnvOpen(false);
+    setLapBanner(null);
+    setAppMode('proving_ground');
+  }, []);
+
+  // Editor actions
+  const pushHistory = useCallback((snapshot: CustomTrack) => {
+    setTrackHistory((hist) => [...hist.slice(-39), cloneTrack(snapshot)]);
+  }, []);
+
+  const handleEditorRotate = useCallback(() => {
+    setEditorFreeYawDeg((prev) => (prev + 45) % 360);
+  }, []);
+
+  const handleEditorMirror = useCallback(() => {
+    setEditorMirror((prev) => !prev);
+  }, []);
+
+  const handleEditorElevationDelta = useCallback((delta: number) => {
+    const minSteps = Math.round(MIN_TRACK_ELEVATION_M / ELEVATION_STEP_M);
+    const maxSteps = Math.round(MAX_TRACK_ELEVATION_M / ELEVATION_STEP_M);
+    setEditorElevation((prev) => Math.max(minSteps, Math.min(maxSteps, prev + delta)));
+  }, []);
+
+  const handleEditorZoomDelta = useCallback((delta: number) => {
+    setEditorZoomSignal((prev) => ({ nonce: prev.nonce + 1, delta }));
+  }, []);
+
+  const pushFreeDrawUndo = useCallback((nodes: FreeDrawNode[], closed: boolean) => {
+    setFreeDrawUndoStack((hist) => [
+      ...hist.slice(-29),
+      { nodes: nodes.map((n) => ({ ...n })), closed },
+    ]);
+  }, []);
+
+  const handleChangeEditorTab = useCallback(
+    (tab: EditorTab) => {
+      setEditorTab((prevTab) => {
+        if (tab === 'freedraw' && prevTab !== 'freedraw') {
+          setFreeDrawIsTopView(true);
+          setEditorPitchSignal((p) => ({ nonce: p.nonce + 1, pitch: 1.48 }));
+        } else if (tab !== 'freedraw' && prevTab === 'freedraw') {
+          setEditorPitchSignal((p) => ({ nonce: p.nonce + 1, pitch: 0.88 }));
+        }
+        return tab;
+      });
+    },
+    []
+  );
+
+  const handleToggleFreeDrawTopView = useCallback(() => {
+    setFreeDrawIsTopView((prev) => {
+      const next = !prev;
+      setEditorPitchSignal((p) => ({ nonce: p.nonce + 1, pitch: next ? 1.48 : 0.86 }));
+      return next;
+    });
+  }, []);
+
+  const handleToggleFollowTerrain = useCallback(() => {
+    setEditorFollowTerrain((prev) => {
+      const next = !prev;
+      setEditorStatusBanner(
+        next
+          ? 'Quota Strada: Segui Paesaggio attivo (la strada segue colline e valli; alza i nodi per i ponti).'
+          : 'Quota Strada: Piana / Fissa (quota Y assoluta costante).'
+      );
+      return next;
+    });
+  }, []);
+
+  const handleFreeDrawAddNode = useCallback(
+    (x: number, y: number, z: number) => {
+      const clampedY = clampTrackElevationM(y);
+      const isManual = !editorFollowTerrain || freeDrawDefaultY !== 0;
+      const id = `fd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      setFreeDrawNodes((prev) => {
+        pushFreeDrawUndo(prev, freeDrawClosed);
+        const next = [...prev, { id, x, y: clampedY, z, manualY: isManual }];
+        const yStr = clampedY > 0 ? `+${clampedY.toFixed(0)}m` : `${clampedY.toFixed(0)}m`;
+        setEditorStatusBanner(
+          `Nodo #${next.length} posato a (${Math.round(x)}, ${Math.round(z)})${
+            Math.abs(clampedY) >= 0.5 ? ` · Quota ${yStr}` : ''
+          }.`
+        );
+        return next;
+      });
+      setFreeDrawSelectedNodeId(id);
+    },
+    [editorFollowTerrain, freeDrawClosed, freeDrawDefaultY, pushFreeDrawUndo]
+  );
+
+  const handleFreeDrawMoveNode = useCallback(
+    (nodeId: string, x: number, z: number, recordUndo: boolean) => {
+      setFreeDrawNodes((prev) => {
+        if (recordUndo) {
+          pushFreeDrawUndo(prev, freeDrawClosed);
+        }
+        return prev.map((n) => {
+          if (n.id !== nodeId) return n;
+          const nextY =
+            editorFollowTerrain && !n.manualY
+              ? clampTrackElevationM(
+                  Math.round(getNaturalTrackTerrainHeightAt(customTrack, x, z) * 10) / 10
+                )
+              : n.y;
+          return { ...n, x, z, y: nextY };
+        });
+      });
+    },
+    [customTrack, editorFollowTerrain, freeDrawClosed, pushFreeDrawUndo]
+  );
+
+  const handleFreeDrawDeleteNode = useCallback(
+    (nodeId: string) => {
+      setFreeDrawNodes((prev) => {
+        if (!prev.some((n) => n.id === nodeId)) return prev;
+        pushFreeDrawUndo(prev, freeDrawClosed);
+        const next = prev.filter((n) => n.id !== nodeId);
+        if (next.length < 3) {
+          setFreeDrawClosed(false);
+        }
+        setFreeDrawSelectedNodeId((sel) => (sel === nodeId ? null : sel));
+        setEditorStatusBanner('Nodo rimosso dalla curva.');
+        return next;
+      });
+    },
+    [freeDrawClosed, pushFreeDrawUndo]
+  );
+
+  const handleFreeDrawNodeElevationDelta = useCallback(
+    (nodeId: string, deltaM: number) => {
+      setFreeDrawNodes((prev) => {
+        const target = prev.find((n) => n.id === nodeId);
+        if (!target) return prev;
+        const nextY = clampTrackElevationM(target.y + deltaM);
+        if (nextY === target.y && target.manualY) return prev;
+        pushFreeDrawUndo(prev, freeDrawClosed);
+        const yStr = nextY > 0 ? `+${nextY.toFixed(0)}m` : `${nextY.toFixed(0)}m`;
+        setEditorStatusBanner(`Quota nodo aggiornata a ${yStr} (Ponte/Manuale).`);
+        return prev.map((n) => (n.id === nodeId ? { ...n, y: nextY, manualY: true } : n));
+      });
+    },
+    [freeDrawClosed, pushFreeDrawUndo]
+  );
+
+  const handleFreeDrawResetNodeToGround = useCallback(
+    (nodeId: string) => {
+      setFreeDrawNodes((prev) => {
+        const target = prev.find((n) => n.id === nodeId);
+        if (!target) return prev;
+        pushFreeDrawUndo(prev, freeDrawClosed);
+        const groundY = clampTrackElevationM(
+          Math.round(getNaturalTrackTerrainHeightAt(customTrack, target.x, target.z) * 10) / 10
+        );
+        const yStr = groundY > 0 ? `+${groundY.toFixed(1)}m` : `${groundY.toFixed(1)}m`;
+        setEditorStatusBanner(`Nodo ancorato al terreno naturale (${yStr}).`);
+        return prev.map((n) => (n.id === nodeId ? { ...n, y: groundY, manualY: false } : n));
+      });
+    },
+    [customTrack, freeDrawClosed, pushFreeDrawUndo]
+  );
+
+  const handleFreeDrawDefaultElevationDelta = useCallback((deltaM: number) => {
+    setFreeDrawDefaultY((prev) => clampTrackElevationM(prev + deltaM));
+  }, []);
+
+  const handleFreeDrawCloseLoop = useCallback(() => {
+    if (freeDrawNodes.length < 3 || freeDrawClosed) return;
+    pushFreeDrawUndo(freeDrawNodes, freeDrawClosed);
+    setFreeDrawClosed(true);
+    setEditorStatusBanner(
+      'Anello spline chiuso: regola i nodi o premi "Genera Tracciato".'
+    );
+  }, [freeDrawNodes, freeDrawClosed, pushFreeDrawUndo]);
+
+  const handleFreeDrawUndoNode = useCallback(() => {
+    setFreeDrawUndoStack((hist) => {
+      if (hist.length === 0) return hist;
+      const last = hist[hist.length - 1];
+      setFreeDrawNodes(last.nodes);
+      setFreeDrawClosed(last.closed);
+      setFreeDrawSelectedNodeId(null);
+      setEditorStatusBanner('Ultima modifica al disegno annullata.');
+      return hist.slice(0, -1);
+    });
+  }, []);
+
+  const handleFreeDrawClear = useCallback(() => {
+    if (freeDrawNodes.length === 0) return;
+    pushFreeDrawUndo(freeDrawNodes, freeDrawClosed);
+    setFreeDrawNodes([]);
+    setFreeDrawClosed(false);
+    setFreeDrawSelectedNodeId(null);
+    setEditorStatusBanner('Disegno vettoriale svuotato.');
+  }, [freeDrawNodes, freeDrawClosed, pushFreeDrawUndo]);
+
+  const handleFreeDrawCommitStroke = useCallback(
+    (points: Array<{ x: number; y: number; z: number }>) => {
+      const simplified = simplifyAndSmoothFreehandStroke(points);
+      if (simplified.nodes.length < 2) {
+        setEditorStatusBanner(
+          'Tratto troppo corto: disegna un percorso più ampio sul terreno.'
+        );
+        return;
+      }
+      const isManual = !editorFollowTerrain || freeDrawDefaultY !== 0;
+      const stampedNodes = simplified.nodes.map((n) => ({
+        ...n,
+        manualY: isManual,
+      }));
+      pushFreeDrawUndo(freeDrawNodes, freeDrawClosed);
+      setFreeDrawNodes(stampedNodes);
+      setFreeDrawClosed(simplified.closed);
+      setFreeDrawSelectedNodeId(stampedNodes[0]?.id ?? null);
+      setEditorStatusBanner(
+        `Mano libera lisciata in ${stampedNodes.length} nodi${
+          simplified.closed ? ' (anello chiuso automaticamente)' : ''
+        }. Trascina i nodi o premi "Genera Tracciato".`
+      );
+    },
+    [editorFollowTerrain, freeDrawDefaultY, freeDrawNodes, freeDrawClosed, pushFreeDrawUndo]
+  );
+
+  const handleFreeDrawGenerateTrack = useCallback(() => {
+    const blocks = convertSplineToTrackBlocks({
+      nodes: freeDrawNodes,
+      closed: freeDrawClosed,
+      surfaceType: brushSurface,
+      surfaceLevel: brushLevel,
+      roadWidthM: editorBlockWidth,
+      barrierOverride: editorBarrierOverride,
+      followTerrain: editorFollowTerrain
+        ? {
+            enabled: true,
+            sampleNaturalY: (x, z) => getNaturalTrackTerrainHeightAt(customTrack, x, z),
+            smoothRadiusM: 10,
+          }
+        : undefined,
+    });
+    if (blocks.length === 0) {
+      setEditorStatusBanner(
+        'Servono almeno 2 nodi (o 3 per anello chiuso) ben distanziati per generare il tracciato.'
+      );
+      return;
+    }
+    setCustomTrack((prev) => {
+      pushHistory(prev);
+      return {
+        ...prev,
+        roadWidthM: editorBlockWidth,
+        updatedAt: Date.now(),
+        blocks,
+      };
+    });
+    setEditorTab('blocks');
+    setEditorTool('paint');
+    setEditorPitchSignal((p) => ({ nonce: p.nonce + 1, pitch: 0.9 }));
+    setEditorStatusBanner(
+      `Tracciato generato (${blocks.length} segmenti liberi)! Clicca qualsiasi segmento col Pennello per modificarne superficie, larghezza o barriere.`
+    );
+  }, [
+    customTrack,
+    editorFollowTerrain,
+    freeDrawNodes,
+    freeDrawClosed,
+    brushSurface,
+    brushLevel,
+    editorBlockWidth,
+    editorBarrierOverride,
+    pushHistory,
+  ]);
+
+  const handleEditorUndo = useCallback(() => {
+    if (editorTab === 'freedraw' && freeDrawUndoStack.length > 0) {
+      handleFreeDrawUndoNode();
+      return;
+    }
+    setTrackHistory((hist) => {
+      if (hist.length === 0) return hist;
+      const previous = hist[hist.length - 1];
+      setCustomTrack(cloneTrack(previous));
+      setEditorStatusBanner('Ultima modifica annullata.');
+      return hist.slice(0, -1);
+    });
+  }, [editorTab, freeDrawUndoStack.length, handleFreeDrawUndoNode]);
+
+  const handleEditorDeleteLast = useCallback(() => {
+    setCustomTrack((prev) => {
+      if (prev.blocks.length === 0) return prev;
+      pushHistory(prev);
+      const nextBlocks = reconcileTrackPortConnections(prev.blocks.slice(0, -1));
+      setEditorStatusBanner('Ultimo blocco eliminato.');
+      return {
+        ...prev,
+        updatedAt: Date.now(),
+        blocks: nextBlocks,
+      };
+    });
+  }, [pushHistory]);
+
+  const handleSelectBiome = useCallback(
+    (biome: TrackBiome) => {
+      setCustomTrack((prev) => {
+        if ((prev.biome ?? 'green_plains') === biome) return prev;
+        pushHistory(prev);
+        return {
+          ...prev,
+          biome,
+          updatedAt: Date.now(),
+        };
+      });
+      setEditorStatusBanner(`Scenario bioma impostato: ${BIOME_CATALOG[biome].label}.`);
+    },
+    [pushHistory]
+  );
+
+  const handleSelectTerrainProfile = useCallback(
+    (profile: TrackTerrainProfile) => {
+      const nextTrackPreview: CustomTrack = {
+        ...customTrack,
+        terrainProfile: profile,
+        terrainSeed: sanitizeTerrainSeed(customTrack.terrainSeed),
+      };
+      setCustomTrack((prev) => {
+        if ((prev.terrainProfile ?? 'flat') === profile) return prev;
+        pushHistory(prev);
+        return {
+          ...prev,
+          terrainProfile: profile,
+          terrainSeed: sanitizeTerrainSeed(prev.terrainSeed),
+          updatedAt: Date.now(),
+        };
+      });
+      if (profile !== 'flat') {
+        setEditorFollowTerrain(true);
+      }
+      setFreeDrawNodes((prev) =>
+        prev.map((n) =>
+          n.manualY
+            ? n
+            : {
+                ...n,
+                y: clampTrackElevationM(
+                  Math.round(getNaturalTrackTerrainHeightAt(nextTrackPreview, n.x, n.z) * 10) /
+                    10
+                ),
+              }
+        )
+      );
+      setEditorStatusBanner(
+        `Profilo terreno impostato: ${TRACK_TERRAIN_PROFILE_CATALOG[profile].label}.`
+      );
+    },
+    [customTrack, pushHistory]
+  );
+
+  const handleChangeTerrainSeed = useCallback(
+    (seed: number) => {
+      const safeSeed = sanitizeTerrainSeed(seed);
+      const nextTrackPreview: CustomTrack = {
+        ...customTrack,
+        terrainSeed: safeSeed,
+      };
+      setCustomTrack((prev) => {
+        if (sanitizeTerrainSeed(prev.terrainSeed) === safeSeed) return prev;
+        return {
+          ...prev,
+          terrainSeed: safeSeed,
+          updatedAt: Date.now(),
+        };
+      });
+      setFreeDrawNodes((prev) =>
+        prev.map((n) =>
+          n.manualY
+            ? n
+            : {
+                ...n,
+                y: clampTrackElevationM(
+                  Math.round(getNaturalTrackTerrainHeightAt(nextTrackPreview, n.x, n.z) * 10) /
+                    10
+                ),
+              }
+        )
+      );
+    },
+    [customTrack]
+  );
+
+  const handleSelectSceneryType = useCallback((type: SceneryItemType) => {
+    const spec = SCENERY_CATALOG[type];
+    setEditorSceneryType(type);
+    setEditorSceneryScale((prev) =>
+      Math.max(spec.minScale, Math.min(spec.maxScale, prev))
+    );
+  }, []);
+
+  const handleDeleteLastScenery = useCallback(() => {
+    setCustomTrack((prev) => {
+      const current = prev.scenery ?? [];
+      if (current.length === 0) return prev;
+      pushHistory(prev);
+      setEditorStatusBanner('Ultimo oggetto paesaggio rimosso.');
+      return {
+        ...prev,
+        updatedAt: Date.now(),
+        scenery: current.slice(0, -1),
+      };
+    });
+  }, [pushHistory]);
+
+  const handleEditorCloseLoop = useCallback(() => {
+    setCustomTrack((prev) => {
+      const res = autoCloseTrackLoop(prev.blocks);
+      setEditorStatusBanner(res.message);
+      if (!res.ok || res.newBlocks.length === 0) {
+        return prev;
+      }
+      pushHistory(prev);
+      const nextBlocks = reconcileTrackPortConnections([
+        ...prev.blocks,
+        ...res.newBlocks,
+      ]);
+      return {
+        ...prev,
+        updatedAt: Date.now(),
+        blocks: nextBlocks,
+      };
+    });
+  }, [pushHistory]);
+
+  const handleSelectBarrierMode = useCallback(
+    (mode: TrackBarrierMode) => {
+      setCustomTrack((prev) => {
+        if ((prev.barrierMode ?? 'circuit') === mode) return prev;
+        pushHistory(prev);
+        return {
+          ...prev,
+          barrierMode: mode,
+          updatedAt: Date.now(),
+        };
+      });
+      setEditorStatusBanner(
+        `Protezioni impostate: ${BARRIER_MODE_CATALOG[mode].label}.`
+      );
+    },
+    [pushHistory]
+  );
+
+  const handleResetAllBlockBarriersAuto = useCallback(() => {
+    setCustomTrack((prev) => {
+      pushHistory(prev);
+      return {
+        ...prev,
+        updatedAt: Date.now(),
+        blocks: prev.blocks.map((b) => ({
+          ...b,
+          hasCurbs: true,
+          barrierOverride: 'auto',
+        })),
+      };
+    });
+    setEditorBarrierOverride('auto');
+    setEditorStatusBanner(
+      'Tutti i blocchi impostati su protezioni automatiche del tracciato.'
+    );
+  }, [pushHistory]);
+
+  const handleApplyWidthToAll = useCallback(
+    (width: RoadWidthOption) => {
+      setCustomTrack((prev) => {
+        pushHistory(prev);
+        const updated = prev.blocks.map((b) => ({
+          ...b,
+          roadWidthM: width,
+          entryWidthM: width,
+        }));
+        return {
+          ...prev,
+          roadWidthM: width,
+          updatedAt: Date.now(),
+          blocks: reconcileTrackPortConnections(updated),
+        };
+      });
+      setEditorStatusBanner(`Tutta la pista impostata a larghezza ${width}m.`);
+    },
+    [pushHistory]
+  );
+
+  const commitPlacedBlock = useCallback(
+    (
+      prev: CustomTrack,
+      entryX: number,
+      entryY: number,
+      entryZ: number,
+      entryYawRad: number,
+      entryWidthM: RoadWidthOption
+    ): CustomTrack => {
+      pushHistory(prev);
+      const newBlock: TrackBlock = {
+        id: `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        type: editorBlockType,
+        entryX,
+        entryY: clampTrackElevationM(entryY),
+        entryZ,
+        entryYawRad,
+        mirror: editorMirror,
+        roadWidthM: editorBlockWidth,
+        entryWidthM,
+        surfaceType: brushSurface,
+        surfaceLevel: brushLevel,
+        hasCurbs: editorBarrierOverride !== 'off',
+        ...(editorBarrierOverride !== 'auto'
+          ? { barrierOverride: editorBarrierOverride }
+          : {}),
+      };
+
+      const normalizedBlocks =
+        editorBlockType === 'start'
+          ? prev.blocks.map((b) =>
+              b.type === 'start' ? { ...b, type: 'straight' as const } : b
+            )
+          : prev.blocks;
+
+      const reconciled = reconcileTrackPortConnections([...normalizedBlocks, newBlock]);
+      return {
+        ...prev,
+        updatedAt: Date.now(),
+        blocks: reconciled,
+      };
+    },
+    [
+      pushHistory,
+      editorBlockType,
+      editorMirror,
+      editorBlockWidth,
+      brushSurface,
+      brushLevel,
+      editorBarrierOverride,
+    ]
+  );
+
+  const handleEditorQuickAttach = useCallback(() => {
+    setCustomTrack((prev) => {
+      if (prev.blocks.length === 0) {
+        const yawRad = (editorFreeYawDeg * Math.PI) / 180;
+        const baseY = editorFollowTerrain ? getNaturalTrackTerrainHeightAt(prev, 0, 0) : 0;
+        const elevM = clampTrackElevationM(baseY + editorElevation * ELEVATION_STEP_M);
+        setEditorStatusBanner(
+          editorBlockType === 'start'
+            ? 'Blocco Partenza posizionato! Ora seleziona rettilinei, curve o salite per continuare.'
+            : 'Primo blocco posizionato.'
+        );
+        return commitPlacedBlock(prev, 0, elevM, 0, yawRad, editorBlockWidth);
+      }
+
+      const open = getOpenTrackPorts(prev.blocks);
+      const lastBlock = prev.blocks[prev.blocks.length - 1];
+      const targetPort =
+        (lastBlock && open.openExits.find((p) => p.blockId === lastBlock.id)) ||
+        open.openExits[open.openExits.length - 1];
+
+      if (!targetPort) {
+        setEditorStatusBanner('Nessun giunto di uscita aperto (il circuito è già chiuso).');
+        return prev;
+      }
+
+      const snap = computeSnappedPlacement(targetPort, {
+        type: editorBlockType,
+        mirror: editorMirror,
+        roadWidthM: editorBlockWidth,
+      });
+      const yStr = snap.entryY > 0 ? `+${snap.entryY.toFixed(1)}m` : `${snap.entryY.toFixed(1)}m`;
+      setEditorStatusBanner(
+        `Agganciato a quota ${yStr} (${editorBlockWidth}m).`
+      );
+      return commitPlacedBlock(
+        prev,
+        snap.entryX,
+        snap.entryY,
+        snap.entryZ,
+        snap.entryYawRad,
+        snap.entryWidthM
+      );
+    });
+  }, [
+    commitPlacedBlock,
+    editorBlockType,
+    editorFollowTerrain,
+    editorMirror,
+    editorBlockWidth,
+    editorFreeYawDeg,
+    editorElevation,
+  ]);
+
+  const handleEditorAction = useCallback(
+    (res: EditorPointerResolution, isRightClick: boolean) => {
+      setCustomTrack((prev) => {
+        if (editorTab === 'scenery') {
+          if (isRightClick || editorTool === 'erase') {
+            if (!res.hoveredSceneryId) return prev;
+            const current = prev.scenery ?? [];
+            const nextScenery = current.filter((s) => s.id !== res.hoveredSceneryId);
+            if (nextScenery.length === current.length) return prev;
+            pushHistory(prev);
+            setEditorStatusBanner('Oggetto paesaggio rimosso.');
+            return {
+              ...prev,
+              updatedAt: Date.now(),
+              scenery: nextScenery,
+            };
+          }
+
+          if (!res.placement || !res.placement.isValid) {
+            setEditorStatusBanner(
+              `Posiziona alberi, edifici e laghi fuori dalla carreggiata (entro ±${TRACK_WORLD_LIMIT_M}m).`
+            );
+            return prev;
+          }
+
+          pushHistory(prev);
+          const newItem: TrackSceneryItem = {
+            id: `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            type: editorSceneryType,
+            x: res.placement.entryX,
+            z: res.placement.entryZ,
+            yawRad: res.placement.entryYawRad,
+            scale: editorSceneryScale,
+          };
+          setEditorStatusBanner(
+            `Posizionato: ${SCENERY_CATALOG[editorSceneryType].label}.`
+          );
+          return {
+            ...prev,
+            updatedAt: Date.now(),
+            scenery: [...(prev.scenery ?? []), newItem],
+          };
+        }
+
+        if (isRightClick || editorTool === 'erase') {
+          if (!res.hoveredBlockId) return prev;
+          pushHistory(prev);
+          setEditorStatusBanner('Blocco rimosso.');
+          return {
+            ...prev,
+            updatedAt: Date.now(),
+            blocks: reconcileTrackPortConnections(
+              prev.blocks.filter((b) => b.id !== res.hoveredBlockId)
+            ),
+          };
+        }
+
+        if (editorTool === 'paint') {
+          if (!res.hoveredBlockId) {
+            setEditorStatusBanner('Clicca direttamente sopra un blocco per verniciarlo.');
+            return prev;
+          }
+          if (!paintAppliesSurface && !paintAppliesWidth && !paintAppliesBarrier) {
+            setEditorStatusBanner(
+              'Attiva almeno una proprietà nel Pennello (Superficie, Larghezza o Protezioni).'
+            );
+            return prev;
+          }
+          pushHistory(prev);
+          const updated = prev.blocks.map((b) =>
+            b.id === res.hoveredBlockId
+              ? {
+                  ...b,
+                  surfaceType: paintAppliesSurface ? brushSurface : b.surfaceType,
+                  surfaceLevel: paintAppliesSurface ? brushLevel : b.surfaceLevel,
+                  roadWidthM: paintAppliesWidth ? editorBlockWidth : b.roadWidthM,
+                  ...(paintAppliesBarrier
+                    ? {
+                        hasCurbs: editorBarrierOverride !== 'off',
+                        barrierOverride: editorBarrierOverride,
+                      }
+                    : {}),
+                }
+              : b
+          );
+          const barrierLabel =
+            editorBarrierOverride === 'circuit'
+              ? 'Pista'
+              : editorBarrierOverride === 'road'
+                ? 'Strada'
+                : editorBarrierOverride === 'off'
+                  ? 'Aperta'
+                  : 'Auto';
+          const parts: string[] = [];
+          if (paintAppliesSurface) {
+            parts.push(`${SURFACE_CATALOG[brushSurface].label} Lv.${brushLevel}`);
+          }
+          if (paintAppliesWidth) {
+            parts.push(`${editorBlockWidth}m`);
+          }
+          if (paintAppliesBarrier) {
+            parts.push(`Tipo: ${barrierLabel}`);
+          }
+          setEditorStatusBanner(`Pennello applicato: ${parts.join(' · ')}`);
+          return {
+            ...prev,
+            updatedAt: Date.now(),
+            blocks: reconcileTrackPortConnections(updated),
+          };
+        }
+
+        // Place tool
+        if (!res.placement || !res.placement.isValid) {
+          setEditorStatusBanner(
+            `Posizione fuori dai limiti della mappa (±${TRACK_WORLD_LIMIT_M}m).`
+          );
+          return prev;
+        }
+
+        const p = res.placement;
+        const yStr = p.entryY > 0 ? `+${p.entryY.toFixed(1)}m` : `${p.entryY.toFixed(1)}m`;
+        setEditorStatusBanner(
+          p.snappedPort
+            ? `Aggancio magnetico a quota ${yStr}!`
+            : `Blocco posizionato a quota ${yStr}.`
+        );
+        return commitPlacedBlock(
+          prev,
+          p.entryX,
+          p.entryY,
+          p.entryZ,
+          p.entryYawRad,
+          p.entryWidthM
+        );
+      });
+    },
+    [
+      editorTab,
+      editorTool,
+      editorSceneryType,
+      editorSceneryScale,
+      pushHistory,
+      paintAppliesSurface,
+      brushSurface,
+      brushLevel,
+      paintAppliesWidth,
+      paintAppliesBarrier,
+      editorBarrierOverride,
+      editorBlockWidth,
+      commitPlacedBlock,
+    ]
+  );
+
+  // Track Storage, Presets, Anti-Overwrite Smart Saves & JSON Import/Export
+  const commitSaveTrack = useCallback(
+    (forceNewCopy = false, overrideName?: string): CustomTrack => {
+      const { trackToSave, reason } = resolveTrackSaveTarget({
+        currentTrack: customTrack,
+        baselineTrackId: savedBaseline.trackId,
+        baselineName: savedBaseline.name,
+        forceNewCopy,
+        overrideName,
+      });
+      const updated = saveTrackToStorage(trackToSave);
+      const savedCopy = updated.find((t) => t.id === trackToSave.id) ?? trackToSave;
+      setCustomTrack(savedCopy);
+      setSavedTracks(updated);
+      setSavedBaseline({
+        trackId: savedCopy.id,
+        name: savedCopy.name,
+        signature: computeTrackContentSignature(savedCopy),
+      });
+
+      if (reason === 'new_from_name_change') {
+        setEditorStatusBanner(
+          `Creato nuovo salvataggio "${savedCopy.name}" (l'originale "${savedBaseline.name}" è rimasto intatto).`
+        );
+      } else if (reason === 'save_as_copy') {
+        setEditorStatusBanner(`Salvata nuova copia "${savedCopy.name}".`);
+      } else {
+        setEditorStatusBanner(
+          `Pista "${savedCopy.name}" salvata (${savedCopy.blocks.length} blocchi).`
+        );
+      }
+      return savedCopy;
+    },
+    [customTrack, savedBaseline]
+  );
+
+  const handleSaveTrack = useCallback(() => {
+    commitSaveTrack(false);
+  }, [commitSaveTrack]);
+
+  const handleSaveTrackAs = useCallback(
+    (newName: string) => {
+      commitSaveTrack(true, newName);
+    },
+    [commitSaveTrack]
+  );
+
+  const handleRenameSavedTrack = useCallback(
+    (id: string, newName: string) => {
+      const { list, renamedTrack } = renameTrackInStorage(id, newName);
+      setSavedTracks(list);
+      if (!renamedTrack) return;
+
+      if (customTrack.id === id) {
+        const updatedCurrent: CustomTrack = {
+          ...customTrack,
+          name: renamedTrack.name,
+          updatedAt: renamedTrack.updatedAt,
+        };
+        setCustomTrack(updatedCurrent);
+        setSavedBaseline((prev) => ({
+          ...prev,
+          name: renamedTrack.name,
+          signature: hasUnsavedChanges
+            ? prev.signature
+            : computeTrackContentSignature(updatedCurrent),
+        }));
+      }
+      setEditorStatusBanner(`Pista rinominata in "${renamedTrack.name}" senza duplicati.`);
+    },
+    [customTrack, hasUnsavedChanges]
+  );
+
+  const guardEditorAction = useCallback(
+    (label: string, action: () => void) => {
+      if (appMode === 'track_editor' && simActive && hasUnsavedChanges) {
+        setPendingEditorLeaveAction({ label, run: action });
+        return;
+      }
+      action();
+    },
+    [appMode, simActive, hasUnsavedChanges]
+  );
+
+  const handleReturnToProvingGround = useCallback(() => {
+    guardEditorAction('Tornare al Piazzale di Prova', executeReturnToProvingGround);
+  }, [guardEditorAction, executeReturnToProvingGround]);
+
+  const executeLoadTrack = useCallback(
+    (track: CustomTrack) => {
+      const cloned = cloneTrack(track);
+      const isSaved = savedTracks.some((s) => s.id === cloned.id);
+      setCustomTrack(cloned);
+      setSavedBaseline({
+        trackId: isSaved ? cloned.id : null,
+        name: cloned.name,
+        signature: computeTrackContentSignature(cloned),
+      });
+      setTrackHistory([]);
+      setFreeDrawNodes([]);
+      setFreeDrawClosed(false);
+      setFreeDrawSelectedNodeId(null);
+      setFreeDrawUndoStack([]);
+      setEditorElevation(0);
+      setGhostMode('absolute');
+      setLapBanner(null);
+      setEditorStatusBanner(`Caricata: ${cloned.name} (${cloned.blocks.length} blocchi).`);
+    },
+    [savedTracks]
+  );
+
+  const handleLoadTrack = useCallback(
+    (track: CustomTrack) => {
+      guardEditorAction(`Caricare "${track.name}"`, () => executeLoadTrack(track));
+    },
+    [guardEditorAction, executeLoadTrack]
+  );
+
+  const handleDeleteSavedTrack = useCallback(
+    (id: string) => {
+      const updated = deleteTrackFromStorage(id);
+      setSavedTracks(updated);
+      if (savedBaseline.trackId === id) {
+        setSavedBaseline((prev) => ({ ...prev, trackId: null }));
+      }
+      setEditorStatusBanner('Pista eliminata dalla memoria del browser.');
+    },
+    [savedBaseline.trackId]
+  );
+
+  const executeNewEmptyTrack = useCallback(() => {
+    const emptyTrack: CustomTrack = {
+      id: `custom_${Date.now().toString(36)}`,
+      name: 'Nuova Pista',
+      updatedAt: Date.now(),
+      roadWidthM: 13,
+      biome: 'green_plains',
+      terrainProfile: 'flat',
+      terrainSeed: 1,
+      barrierMode: 'circuit',
+      blocks: [],
+      scenery: [],
+    };
+    setCustomTrack(emptyTrack);
+    setSavedBaseline({
+      trackId: null,
+      name: emptyTrack.name,
+      signature: computeTrackContentSignature(emptyTrack),
+    });
+    setTrackHistory([]);
+    setFreeDrawNodes([]);
+    setFreeDrawClosed(false);
+    setFreeDrawSelectedNodeId(null);
+    setFreeDrawUndoStack([]);
+    setEditorElevation(0);
+    setEditorFreeYawDeg(0);
+    setEditorMirror(false);
+    setEditorBarrierOverride('auto');
+    setEditorTool('place');
+    setEditorBlockType('start');
+    setEditorContinueFromLast(true);
+    setGhostMode('absolute');
+    setLapBanner(null);
+    setEditorStatusBanner(
+      'Nuova Base Pulita pronta (terreno Piatto): posa la Partenza o passa a "Disegno Libero".'
+    );
+  }, []);
+
+  const handleNewEmptyTrack = useCallback(() => {
+    guardEditorAction(
+      'Svuotare tutto e ripartire da una Nuova Base Pulita',
+      executeNewEmptyTrack
+    );
+  }, [guardEditorAction, executeNewEmptyTrack]);
+
+  const handleExportTrack = useCallback(() => {
+    const json = exportTrackToJson(customTrack);
+    const slug = (customTrack.name || 'pista')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'pista';
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slug}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setEditorStatusBanner(`Esportato file ${slug}.json`);
+  }, [customTrack]);
+
+  const handleImportJsonText = useCallback(
+    (
+      json: string,
+      options?: { fromMenu?: boolean }
+    ): { ok: boolean; track?: CustomTrack; error?: string } => {
+      const res = parseTrackFromJson(json);
+      if (!res.ok || !res.track) {
+        const errMsg = res.error ?? "Errore durante l'importazione del file JSON.";
+        setEditorStatusBanner(errMsg);
+        return { ok: false, error: errMsg };
+      }
+      const imported = res.track;
+      const suggestedWeather = res.weatherSuggestion ?? imported.weatherSuggestion ?? null;
+
+      const applyImport = () => {
+        const updatedList = saveTrackToStorage(imported);
+        const savedCopy = updatedList.find((t) => t.id === imported.id) ?? imported;
+        const stats = computeTrackStats(savedCopy);
+        setSavedTracks(updatedList);
+        setCustomTrack(savedCopy);
+        setSavedBaseline({
+          trackId: savedCopy.id,
+          name: savedCopy.name,
+          signature: computeTrackContentSignature(savedCopy),
+        });
+        setTrackHistory([]);
+        setFreeDrawNodes([]);
+        setFreeDrawClosed(false);
+        setFreeDrawSelectedNodeId(null);
+        setFreeDrawUndoStack([]);
+        setEditorElevation(0);
+        setGhostMode('absolute');
+        setLapBanner(null);
+        setEditorStatusBanner(
+          `Importata e salvata "${savedCopy.name}" (${savedCopy.blocks.length} segmenti · ${stats.totalLengthKm.toFixed(2)} km).`
+        );
+        if (suggestedWeather) {
+          setPendingWeatherSuggestion(suggestedWeather);
+        }
+      };
+
+      if (options?.fromMenu) {
+        applyImport();
+      } else {
+        guardEditorAction(`Importare "${imported.name}"`, applyImport);
+      }
+      return { ok: true, track: imported };
+    },
+    [guardEditorAction]
+  );
+
+  const isEditorMode = appMode === 'track_editor';
+  const isCustomDriveMode = appMode === 'track_drive';
+  const isTimeAttackMode = appMode === 'time_attack';
+  const isAcademyMode = appMode === 'academy';
+  const isRealWorldDriveMode = appMode === 'real_world_drive';
+  const currentStreetName = useMemo(() => {
+    if (!simActive || (appMode !== 'track_drive' && appMode !== 'time_attack')) {
+      return null;
+    }
+    return findTrackStreetNameAt(customTrack, telemetry.posX, telemetry.posZ);
+  }, [simActive, appMode, customTrack, telemetry.posX, telemetry.posZ]);
+  const bestLapSecForTrack =
+    currentTrackDualRecords.absoluteRecord?.bestLapSec ??
+    findRecordForTrackLayout(timeAttackRecords, customTrack.id, currentTrackLayoutHash)
+      ?.bestLapSec ??
+    null;
+  const bestSetupLapSecForTrack = currentTrackDualRecords.setupRecord?.bestLapSec ?? null;
+  const activeAcademyLesson = getLessonById(academyLessonId);
+
+  const leaderboardModalTrack = leaderboardTrackTarget;
+  const leaderboardModalHash = leaderboardModalTrack
+    ? computeTrackLayoutHash(leaderboardModalTrack)
+    : '';
+  const leaderboardModalDual = leaderboardModalTrack
+    ? getTrackDualRecords(
+        leaderboardEntries,
+        leaderboardModalTrack.id,
+        leaderboardModalHash,
+        activeSetupSignature
+      )
+    : null;
+  const leaderboardModalAbGhostId = leaderboardModalTrack
+    ? abGhostPointers[getTrackTimingKey(leaderboardModalTrack.id, leaderboardModalHash)] ?? null
+    : null;
+  const leaderboardModalArchivedCount = leaderboardModalTrack
+    ? countArchivedRecordsForTrack(
+        timeAttackRecords,
+        leaderboardModalTrack.id,
+        leaderboardModalHash
+      )
+    : 0;
+
+  return (
+    <main className="relative w-full h-full overflow-hidden bg-[#0b0e14]">
+      <SimulationCanvas
+        simActive={simActive}
+        suspendLoop={activeStudioView !== 'none' || realMapOpen}
+        paused={pauseMenuOpen || simPaused}
+        appMode={appMode}
+        graphicStyle={graphicStyle}
+        showroomOrbit={false}
+        cameraMode={cameraMode}
+        audioMuted={audioMuted}
+        surfaceConfig={surfaceConfig}
+        vehicleSetup={vehicleSetup}
+        environmentConfig={environmentConfig}
+        customTrack={customTrack}
+        editorState={{
+          editorTab,
+          tool: editorTool,
+          blockType: editorBlockType,
+          sceneryType: editorSceneryType,
+          sceneryScale: editorSceneryScale,
+          mirror: editorMirror,
+          freeYawRad: (editorFreeYawDeg * Math.PI) / 180,
+          freeElevationM: editorElevation * ELEVATION_STEP_M,
+          followTerrain: editorFollowTerrain,
+          blockWidthM: editorBlockWidth,
+          hasCurbs: editorBarrierOverride !== 'off',
+          barrierOverride: editorBarrierOverride,
+          continueFromLast: editorContinueFromLast,
+        }}
+        freeDrawState={{
+          subTool: freeDrawSubTool,
+          nodes: freeDrawNodes,
+          closed: freeDrawClosed,
+          selectedNodeId: freeDrawSelectedNodeId,
+          defaultNodeY: freeDrawDefaultY,
+          previewWidthM: editorBlockWidth,
+        }}
+        wiperMode={wiperMode}
+        headlightsOn={headlightsOn}
+        damageEnabled={damageEnabled}
+        resetSignal={resetSignal}
+        rightSignal={rightSignal}
+        refuelSignal={refuelSignal}
+        repairSignal={repairSignal}
+        editorZoomSignal={editorZoomSignal}
+        editorPitchSignal={editorPitchSignal}
+        timeAttackLaunchState={timeAttackLaunchState}
+        raceSessionNonce={raceSessionNonce}
+        activeGhost={resolvedTrackGhosts.activeGhost}
+        absoluteGhost={resolvedTrackGhosts.absoluteGhost}
+        setupGhost={resolvedTrackGhosts.setupGhost}
+        ghostVisible={ghostMode !== 'off'}
+        bestLapSecForTrack={bestLapSecForTrack}
+        saveGhostSignal={saveGhostSignal}
+        academyConfig={academyConfig}
+        academyFinishSignal={academyFinishSignal}
+        realWorldTrack={activeRealWorldTrack}
+        onTelemetry={setTelemetry}
+        onAvgConsumption={setAvgConsumptionPer100Km}
+        onRaceLiveState={setRaceLiveState}
+        onLapCompleted={handleLapCompleted}
+        onManualGhostSaved={handleManualGhostSaved}
+        onAcademyState={setAcademyRuntime}
+        onAcademyCompleted={handleAcademyCompleted}
+        onToggleCamera={handleToggleCamera}
+        onResetVehicle={handleResetVehicle}
+        onRightVehicle={handleRightVehicle}
+        onToggleHud={handleToggleHud}
+        onToggleMute={handleToggleMute}
+        onToggleGarage={handleToggleGarage}
+        onToggleEnvironment={handleToggleEnvironment}
+        onCycleWipers={handleCycleWipers}
+        onToggleHeadlights={handleToggleHeadlights}
+        onToggleAbs={handleToggleAbs}
+        onToggleTcs={handleToggleTcs}
+        onToggleEsp={handleToggleEsp}
+        onEditorAction={handleEditorAction}
+        onEditorRotate={handleEditorRotate}
+        onEditorMirror={handleEditorMirror}
+        onEditorUndo={handleEditorUndo}
+        onEditorDeleteLast={handleEditorDeleteLast}
+        onEditorQuickAttach={handleEditorQuickAttach}
+        onEditorElevationDelta={handleEditorElevationDelta}
+        onEditorHoverChange={setHoverStatus}
+        onFreeDrawAddNode={handleFreeDrawAddNode}
+        onFreeDrawSelectNode={setFreeDrawSelectedNodeId}
+        onFreeDrawMoveNode={handleFreeDrawMoveNode}
+        onFreeDrawDeleteNode={handleFreeDrawDeleteNode}
+        onFreeDrawCommitStroke={handleFreeDrawCommitStroke}
+      />
+
+      {!simActive ? (
+        <MainMenuOverlay
+          initialView={menuInitialView}
+          customTrack={customTrack}
+          savedTracks={savedTracks}
+          vehicleSetup={vehicleSetup}
+          savedVehicles={savedVehicles}
+          activeSetupSignature={activeSetupSignature}
+          timeAttackRecords={timeAttackRecords}
+          storedGhosts={storedGhosts}
+          leaderboardEntries={leaderboardEntries}
+          ghostsById={ghostsById}
+          academyProgress={academyProgress}
+          externalOverlayOpen={activeStudioView !== 'none' || realMapOpen}
+          realWorldDraftCount={realWorldDraftCount}
+          onEnterFreeLab={handleEnterFreeLab}
+          onOpenGarage={() => handleOpenStudioFromMenu('garage')}
+          onOpenWorkshop={() => handleOpenStudioFromMenu('workshop')}
+          onOpenRealMapCreator={() => {
+            setActiveRealWorldTrack(null);
+            setRealMapOpen(true);
+          }}
+          onLaunchTimeAttack={handleLaunchTimeAttack}
+          onLaunchTrackDrive={handleLaunchTrackDriveFromMenu}
+          onImportJsonText={handleImportJsonText}
+          onOpenLeaderboard={(track) => setLeaderboardTrackTarget(cloneTrack(track))}
+          onLaunchAcademyLesson={handleLaunchAcademyLesson}
+        />
+      ) : isEditorMode ? (
+        <TrackEditorPanel
+          track={customTrack}
+          savedTracks={savedTracks}
+          editorTab={editorTab}
+          tool={editorTool}
+          blockType={editorBlockType}
+          sceneryType={editorSceneryType}
+          sceneryScale={editorSceneryScale}
+          mirror={editorMirror}
+          freeYawDeg={editorFreeYawDeg}
+          freeElevationSteps={editorElevation}
+          blockWidthM={editorBlockWidth}
+          barrierOverride={editorBarrierOverride}
+          continueFromLast={editorContinueFromLast}
+          brushSurface={brushSurface}
+          brushLevel={brushLevel}
+          paintAppliesSurface={paintAppliesSurface}
+          paintAppliesWidth={paintAppliesWidth}
+          paintAppliesBarrier={paintAppliesBarrier}
+          canUndo={trackHistory.length > 0}
+          hasUnsavedChanges={hasUnsavedChanges}
+          savedBaselineName={savedBaseline.trackId ? savedBaseline.name : null}
+          hoverStatus={hoverStatus}
+          statusBanner={editorStatusBanner}
+          onChangeEditorTab={handleChangeEditorTab}
+          onSelectBiome={handleSelectBiome}
+          onSelectTerrainProfile={handleSelectTerrainProfile}
+          onChangeTerrainSeed={handleChangeTerrainSeed}
+          onSelectBarrierMode={handleSelectBarrierMode}
+          onSelectSceneryType={handleSelectSceneryType}
+          onChangeSceneryScale={setEditorSceneryScale}
+          onDeleteLastScenery={handleDeleteLastScenery}
+          onChangeTrackName={(name) =>
+            setCustomTrack((prev) => ({ ...prev, name, updatedAt: Date.now() }))
+          }
+          onChangeBlockWidth={setEditorBlockWidth}
+          onApplyWidthToAll={handleApplyWidthToAll}
+          onSelectTool={setEditorTool}
+          onSelectBlockType={setEditorBlockType}
+          onMirrorToggle={handleEditorMirror}
+          onToggleContinueMode={() => setEditorContinueFromLast((v) => !v)}
+          onQuickAttachNext={handleEditorQuickAttach}
+          onUndo={handleEditorUndo}
+          onDeleteLast={handleEditorDeleteLast}
+          onCloseLoop={handleEditorCloseLoop}
+          onRotate={handleEditorRotate}
+          onElevationDelta={handleEditorElevationDelta}
+          followTerrain={editorFollowTerrain}
+          onToggleFollowTerrain={handleToggleFollowTerrain}
+          onChangeBarrierOverride={setEditorBarrierOverride}
+          onResetAllBlockBarriersAuto={handleResetAllBlockBarriersAuto}
+          onChangeBrushSurface={setBrushSurface}
+          onChangeBrushLevel={setBrushLevel}
+          onTogglePaintAppliesSurface={() => setPaintAppliesSurface((v) => !v)}
+          onTogglePaintAppliesWidth={() => setPaintAppliesWidth((v) => !v)}
+          onTogglePaintAppliesBarrier={() => setPaintAppliesBarrier((v) => !v)}
+          onZoomDelta={handleEditorZoomDelta}
+          onDriveTrack={handleDriveCustomTrack}
+          onReturnToProvingGround={handleReturnToProvingGround}
+          onSaveTrack={handleSaveTrack}
+          onSaveTrackAs={handleSaveTrackAs}
+          onRenameSavedTrack={handleRenameSavedTrack}
+          onLoadTrack={handleLoadTrack}
+          onDeleteSavedTrack={handleDeleteSavedTrack}
+          onNewEmptyTrack={handleNewEmptyTrack}
+          onExportTrack={handleExportTrack}
+          onImportJsonText={handleImportJsonText}
+          freeDrawSubTool={freeDrawSubTool}
+          freeDrawNodes={freeDrawNodes}
+          freeDrawClosed={freeDrawClosed}
+          freeDrawSelectedNodeId={freeDrawSelectedNodeId}
+          freeDrawDefaultY={freeDrawDefaultY}
+          freeDrawIsTopView={freeDrawIsTopView}
+          onChangeFreeDrawSubTool={setFreeDrawSubTool}
+          onToggleFreeDrawTopView={handleToggleFreeDrawTopView}
+          onFreeDrawCloseLoop={handleFreeDrawCloseLoop}
+          onFreeDrawUndoNode={handleFreeDrawUndoNode}
+          onFreeDrawClear={handleFreeDrawClear}
+          onFreeDrawNodeElevationDelta={handleFreeDrawNodeElevationDelta}
+          onFreeDrawResetNodeToGround={handleFreeDrawResetNodeToGround}
+          onFreeDrawDefaultElevationDelta={handleFreeDrawDefaultElevationDelta}
+          onFreeDrawDeleteNode={handleFreeDrawDeleteNode}
+          onFreeDrawGenerateTrack={handleFreeDrawGenerateTrack}
+          onOpenRealMapCreator={() => {
+            setActiveRealWorldTrack(null);
+            setRealMapOpen(true);
+          }}
+        />
+      ) : (
+        <>
+          {/* Compact Top-Left Corner Bar: Always accessible in Proving Ground, Custom Track Drive & Time Attack */}
+          <div
+            className={`fixed top-3 left-3 z-30 flex flex-nowrap items-center gap-1 pointer-events-auto overflow-x-auto ${
+              hudMode === 'extended'
+                ? 'max-w-[calc(100vw-468px)]'
+                : hudMode === 'essential' && (isCustomDriveMode || isTimeAttackMode)
+                  ? 'max-w-[calc(100vw-280px)]'
+                  : 'max-w-[calc(100vw-24px)]'
+            }`}
+          >
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-open-menu"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleOpenPauseMenu();
+              }}
+              title="Apri Menu Pausa e Opzioni (Esc)"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-bold bg-slate-800/95 hover:bg-slate-700 border border-sky-400/40 text-sky-200 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
+              <span>Menu [Esc]</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-pause"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleToggleSimPause();
+              }}
+              title="Metti in pausa / riprendi la guida (P)"
+              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                simPaused
+                  ? 'bg-amber-400 text-slate-950 border-amber-300'
+                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+              }`}
+            >
+              {simPaused ? (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Riprendi [P]</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Pausa [P]</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-hud"
+              data-hud-mode={hudMode}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleToggleHud();
+              }}
+              title="Cicla layout HUD (H): Esteso -> Snello -> Essenziale"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+            >
+              {hudMode === 'essential' ? (
+                <EyeOff className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Eye className="w-3.5 h-3.5 text-sky-400" />
+              )}
+              <span>{getHudButtonLabel(hudMode)}</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-audio"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleToggleMute();
+              }}
+              className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+            >
+              {audioMuted ? (
+                <>
+                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Muto [V]</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Audio [V]</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-workshop"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleToggleGarage();
+              }}
+              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                activeStudioView !== 'none'
+                  ? 'bg-sky-500 text-slate-950 border-sky-400'
+                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+              }`}
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>Officina [G]</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-environment"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleToggleEnvironment();
+              }}
+              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                envOpen
+                  ? 'bg-sky-500 text-slate-950 border-sky-400'
+                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+              }`}
+            >
+              <CloudSun className="w-3.5 h-3.5" />
+              <span>Ambiente [M]</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-cycle-wipers"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleCycleWipers();
+              }}
+              title="Cicla velocità tergicristalli (T)"
+              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                wiperMode !== 'off'
+                  ? 'bg-sky-500/28 border-sky-400 text-white'
+                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+              }`}
+            >
+              <CloudRain className="w-3.5 h-3.5 text-sky-300" />
+              <span>
+                Tergi [T]{wiperMode === 'low' ? ' · 1' : wiperMode === 'high' ? ' · 2' : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-headlights"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleToggleHeadlights();
+              }}
+              title="Accendi / spegni fari (L)"
+              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                headlightsOn
+                  ? 'bg-amber-400/25 border-amber-300 text-amber-100'
+                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+              }`}
+            >
+              <Lightbulb className={`w-3.5 h-3.5 ${headlightsOn ? 'text-amber-300' : 'text-slate-400'}`} />
+              <span>Fari [L]</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-graphic-style"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setGraphicStyle((prev) =>
+                  prev === 'motorsport_pro' ? 'minimal_classic' : 'motorsport_pro'
+                );
+              }}
+              title="Cambia stile grafico dal vivo (Motorsport Pro / Minimal Classico)"
+              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                graphicStyle === 'motorsport_pro'
+                  ? 'bg-amber-500/22 border-amber-400/60 text-amber-100'
+                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-200'
+              }`}
+            >
+              <Sparkles
+                className={`w-3.5 h-3.5 ${
+                  graphicStyle === 'motorsport_pro' ? 'text-amber-300' : 'text-slate-400'
+                }`}
+              />
+              <span>
+                {graphicStyle === 'motorsport_pro' ? 'Stile: Pro' : 'Stile: Minimal'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-damage"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleToggleDamage();
+              }}
+              title="Attiva / disattiva Danni Meccanici reali da impatto"
+              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                damageEnabled
+                  ? 'bg-rose-500/25 border-rose-400/70 text-rose-100'
+                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-200'
+              }`}
+            >
+              <ShieldAlert
+                className={`w-3.5 h-3.5 ${
+                  damageEnabled ? 'text-rose-400' : 'text-slate-400'
+                }`}
+              />
+              <span>Danni: {damageEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+
+            {isAcademyMode ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-open-academy-curriculum"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleOpenMainMenu('academy_curriculum');
+                }}
+                title="Torna alla scelta delle 12 Lezioni Accademia"
+                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>Lezioni Accademia</span>
+              </button>
+            ) : isTimeAttackMode ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-change-time-attack-track"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleOpenMainMenu('time_attack_setup');
+                }}
+                title="Scegli un'altra pista per la Corsa contro il Tempo"
+                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                <span>Cambia Pista</span>
+              </button>
+            ) : isRealWorldDriveMode ? (
+              <>
+                <div
+                  data-testid="real-world-scenario-switcher"
+                  role="group"
+                  aria-label="Scenario pista reale"
+                  className="inline-flex items-center rounded-lg bg-[#0b0f17]/90 border border-slate-500/40 p-0.5 shadow-md shrink-0"
+                >
+                  {(
+                    [
+                      { id: 'circuit', label: 'Circuito' },
+                      { id: 'track', label: 'Pista' },
+                      { id: 'rally', label: 'Rally' },
+                    ] as Array<{ id: RealMapScenario; label: string }>
+                  ).map((opt) => {
+                    const active = activeRealWorldTrack?.config.scenario === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        tabIndex={-1}
+                        data-testid={`btn-real-world-scenario-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setActiveRealWorldTrack((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  config: { ...prev.config, scenario: opt.id },
+                                }
+                              : prev
+                          );
+                        }}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-amber-400 text-slate-950 shadow-sm'
+                            : 'text-slate-200 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-real-world-back-to-map"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setRealMapOpen(true);
+                  }}
+                  title="Torna alla Mappa 2D per modificare percorso o scenario"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  <span>Torna alla Mappa 2D</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-back-to-proving-ground"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    handleReturnToProvingGround();
+                  }}
+                  title="Torna al Piazzale di Prova"
+                  className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                >
+                  <Compass className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Piazzale</span>
+                </button>
+              </>
+            ) : isCustomDriveMode ? (
+              <>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-back-to-editor"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    handleOpenEditor();
+                  }}
+                  title="Torna all'Editor Piste"
+                  className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                >
+                  <Hammer className="w-3.5 h-3.5" />
+                  <span>Editor Piste</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-back-to-proving-ground"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    handleReturnToProvingGround();
+                  }}
+                  title="Torna al Piazzale di Prova"
+                  className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                >
+                  <Compass className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Piazzale</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-open-track-editor"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleOpenEditor();
+                }}
+                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500/90 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+              >
+                <Hammer className="w-3.5 h-3.5" />
+                <span>Editor Piste</span>
+              </button>
+            )}
+          </div>
+
+          {envOpen && (
+            <EnvironmentPanel
+              config={environmentConfig}
+              airDensityKgM3={telemetry.airDensityKgM3}
+              surfaceWetness={telemetry.surfaceWetness}
+              isAnyBlackIce={telemetry.allWheels.some((w) => w.isBlackIce)}
+              wiperMode={wiperMode}
+              headlightsOn={headlightsOn}
+              hudVisible={hudMode === 'extended'}
+              onChangeConfig={setEnvironmentConfig}
+              onCycleWipers={handleCycleWipers}
+              onToggleHeadlights={handleToggleHeadlights}
+              onClose={() => setEnvOpen(false)}
+            />
+          )}
+
+          {(isCustomDriveMode || isTimeAttackMode) && (
+            <TimeAttackHUD
+              appMode={appMode}
+              trackName={customTrack.name}
+              raceLiveState={raceLiveState}
+              activeGhost={resolvedTrackGhosts.activeGhost}
+              ghostMode={ghostMode}
+              hasAbsoluteGhost={resolvedTrackGhosts.absoluteGhost !== null}
+              hasSetupGhost={resolvedTrackGhosts.setupGhost !== null}
+              hasAbGhost={resolvedTrackGhosts.abGhost !== null}
+              bestAbsoluteLapSec={bestLapSecForTrack}
+              bestSetupLapSec={bestSetupLapSecForTrack}
+              abGhostLabel={resolvedTrackGhosts.abGhost?.setupLabel ?? null}
+              garageOpen={activeStudioView !== 'none'}
+              envOpen={envOpen}
+              hudMode={hudMode}
+              lapBanner={lapBanner}
+              onChangeGhostMode={setGhostMode}
+              onSaveGhostNow={handleSaveGhostNow}
+              onStartCountdown={handleStartCountdownFromStaging}
+              onRetrySession={handleRetryRaceSession}
+              onOpenLeaderboard={() => setLeaderboardTrackTarget(cloneTrack(customTrack))}
+            />
+          )}
+
+          {isAcademyMode && (
+            <AcademyHUD
+              lessonId={academyLessonId}
+              variant={academyVariant}
+              phase={academyPhase}
+              runtime={academyRuntime}
+              vehicleSetup={vehicleSetup}
+              hudMode={hudMode}
+              garageOpen={activeStudioView !== 'none'}
+              envOpen={envOpen}
+              onStartDrive={handleStartAcademyDrive}
+              onRetryLesson={handleRetryAcademyLesson}
+              onNextLesson={handleLaunchAcademyLesson}
+              onOpenCurriculum={() => handleOpenMainMenu('academy_curriculum')}
+              onOpenWorkshop={() => {
+                setStudioReturnTarget('sim');
+                setActiveStudioView('workshop');
+                setRepairSignal((n) => n + 1);
+              }}
+              onChangeVariant={handleChangeAcademyVariant}
+              onQuickDrivetrain={handleQuickDrivetrain}
+              onQuickTire={handleQuickTire}
+              onToggleAbs={handleToggleAbs}
+              onToggleTcs={handleToggleTcs}
+              onToggleEsp={handleToggleEsp}
+              onFinishSkidpadEarly={() => setAcademyFinishSignal((n) => n + 1)}
+            />
+          )}
+
+          {simPaused && !pauseMenuOpen && activeStudioView === 'none' && (
+            <div
+              data-testid="sim-pause-banner"
+              className={`fixed left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex items-center gap-3 rounded-xl bg-[#0b0f17]/94 border border-amber-400/70 px-4 py-2 text-slate-100 shadow-2xl whitespace-nowrap ${
+                appMode === 'time_attack' || appMode === 'track_drive' ? 'top-36' : 'top-24'
+              }`}
+            >
+              <Pause className="w-4 h-4 text-amber-300 shrink-0" />
+              <span className="font-display text-xs sm:text-sm font-bold tracking-wide text-amber-200">
+                IN PAUSA — Premi P o Riprendi
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-resume-pause"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setSimPaused(false);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Riprendi [P]</span>
+              </button>
+            </div>
+          )}
+
+          <TelemetryHUD
+            hudMode={hudMode}
+            telemetry={telemetry}
+            avgConsumptionPer100Km={avgConsumptionPer100Km}
+            tireCompound={vehicleSetup.tireCompound}
+            shiftMode={vehicleSetup.shiftMode ?? 'standard'}
+            cameraMode={cameraMode}
+            wiperMode={wiperMode}
+            headlightsOn={headlightsOn}
+            onToggleCamera={handleToggleCamera}
+            onResetVehicle={handleResetVehicle}
+            onRightVehicle={handleRightVehicle}
+            onChangeShiftMode={handleChangeShiftMode}
+            onRefuelVehicle={handleRefuelVehicle}
+            onRepairVehicle={handleRepairVehicle}
+            onToggleAbs={handleToggleAbs}
+            onToggleTcs={handleToggleTcs}
+            onToggleEsp={handleToggleEsp}
+          />
+
+          {!isAcademyMode && activeStudioView === 'none' && (
+            <TrackMinimap
+              appMode={appMode}
+              hudMode={hudMode}
+              customTrack={customTrack}
+              telemetry={telemetry}
+              raceLiveState={raceLiveState}
+              ghostVisible={ghostMode !== 'off'}
+              envOpen={envOpen}
+              streetName={currentStreetName}
+            />
+          )}
+
+          {hudMode !== 'essential' &&
+            !isCustomDriveMode &&
+            !isTimeAttackMode &&
+            !isAcademyMode &&
+            !isRealWorldDriveMode && (
+              <SurfaceControlDock
+                config={surfaceConfig}
+                selectedSurface={selectedSurface}
+                bottomOffsetClass={hudMode === 'slim' ? 'bottom-[92px]' : 'bottom-2'}
+                onSelectSurface={setSelectedSurface}
+                onChangeLevel={handleChangeLevel}
+                onToggleGlobalOverride={handleToggleGlobalOverride}
+              />
+            )}
+        </>
+      )}
+
+      {activeStudioView === 'garage' && (
+        <GarageShowroomView
+          activeSetup={vehicleSetup}
+          savedVehicles={savedVehicles}
+          onClose={() => setActiveStudioView('none')}
+          onSelectAndDrive={handleGarageSelectAndDrive}
+          onEditInWorkshop={handleGarageEditInWorkshop}
+          onCreateFromScratch={handleCreateVehicleFromScratch}
+          onDeleteSavedVehicle={handleDeleteCustomVehicle}
+        />
+      )}
+
+      {activeStudioView === 'workshop' && (
+        <FullScreenWorkshop
+          setup={vehicleSetup}
+          savedVehicles={savedVehicles}
+          liveMassKg={telemetry.totalMassKg}
+          fuelLevelPct={telemetry.fuelLevelPct}
+          fuelRemainingUnits={telemetry.fuelRemainingUnits}
+          fuelMassKg={telemetry.fuelMassKg}
+          engineStalled={telemetry.engineStalled}
+          onChangeSetup={handleChangeVehicleSetup}
+          onSaveVehicle={handleSaveCustomVehicle}
+          onLoadVehicle={handleLoadCustomVehicle}
+          onDeleteVehicle={handleDeleteCustomVehicle}
+          onCreateFromScratch={handleCreateVehicleFromScratch}
+          onRefuelVehicle={handleRefuelVehicle}
+          onOpenGarage={() => setActiveStudioView('garage')}
+          onApplyAndDrive={handleWorkshopApplyAndDrive}
+          onClose={() => setActiveStudioView('none')}
+        />
+      )}
+
+      {realMapOpen && (
+        <RealMapPicker
+          initialDraft={activeRealWorldTrack}
+          onClose={() => {
+            setRealWorldDraftCount(loadSavedRealWorldTracks().length);
+            setRealMapOpen(false);
+          }}
+          onSavedDraft={(draft) => {
+            setActiveRealWorldTrack(draft);
+            setRealWorldDraftCount(loadSavedRealWorldTracks().length);
+          }}
+          onDriveTrack={handleDriveRealWorldTrack}
+        />
+      )}
+
+      {simActive && pauseMenuOpen && (
+        <PauseMenuModal
+          appMode={appMode}
+          trackName={
+            isRealWorldDriveMode
+              ? activeRealWorldTrack?.config.name ?? customTrack.name
+              : customTrack.name
+          }
+          academyLessonTitle={activeAcademyLesson.title}
+          vehicleLabel={formatSetupGhostLabel(vehicleSetup)}
+          onResume={() => {
+            setPauseMenuOpen(false);
+            setSimPaused(false);
+          }}
+          onOpenWorkshop={() => {
+            setPauseMenuOpen(false);
+            setStudioReturnTarget('sim');
+            setActiveStudioView('workshop');
+            setRepairSignal((n) => n + 1);
+          }}
+          onRetrySession={
+            isAcademyMode ? handleRetryAcademyLesson : handleRetryRaceSession
+          }
+          onChangeTrack={() => handleOpenMainMenu('time_attack_setup')}
+          onChangeAcademyLesson={() => handleOpenMainMenu('academy_curriculum')}
+          onOpenEditor={() => {
+            setPauseMenuOpen(false);
+            handleOpenEditor();
+          }}
+          onOpenLeaderboard={() => {
+            setPauseMenuOpen(false);
+            setLeaderboardTrackTarget(cloneTrack(customTrack));
+          }}
+          onBackToRealMap={
+            isRealWorldDriveMode
+              ? () => {
+                  setPauseMenuOpen(false);
+                  setRealMapOpen(true);
+                }
+              : undefined
+          }
+          onReturnToMainMenu={() => {
+            setPauseMenuOpen(false);
+            guardEditorAction('Tornare al Menu Principale', () =>
+              handleOpenMainMenu('overview')
+            );
+          }}
+        />
+      )}
+
+      {leaderboardModalTrack && leaderboardModalDual && (
+        <LeaderboardModal
+          open
+          track={leaderboardModalTrack}
+          localEntries={leaderboardModalDual.entries}
+          ghostsById={ghostsById}
+          activeSetupSignature={activeSetupSignature}
+          activeAbGhostId={leaderboardModalAbGhostId}
+          archivedRecordCount={leaderboardModalArchivedCount}
+          driverName={driverName}
+          onChangeDriverName={handleChangeDriverName}
+          onLoadVehicleFromEntry={handleLoadVehicleFromLeaderboardEntry}
+          onChallengeGhostFromEntry={handleChallengeGhostFromLeaderboardEntry}
+          onLaunchTrack={
+            !simActive
+              ? (track) => handleLaunchTimeAttack(track, false, ghostMode)
+              : undefined
+          }
+          onClose={() => setLeaderboardTrackTarget(null)}
+        />
+      )}
+
+      {pendingEditorLeaveAction && (
+        <div
+          data-testid="unsaved-changes-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 pointer-events-auto"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#0b0f17] border border-amber-400/50 p-5 shadow-2xl space-y-4 text-slate-100">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-bold text-white">
+                  Salvare le modifiche prima di uscire?
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Hai modifiche non ancora salvate sulla pista{' '}
+                  <strong className="text-white">&ldquo;{customTrack.name}&rdquo;</strong>.
+                  Azione richiesta: <span className="text-sky-300">{pendingEditorLeaveAction.label}</span>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="btn-unsaved-cancel"
+                onClick={() => setPendingEditorLeaveAction(null)}
+                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                data-testid="btn-unsaved-discard"
+                onClick={() => {
+                  const action = pendingEditorLeaveAction.run;
+                  setPendingEditorLeaveAction(null);
+                  action();
+                }}
+                className="px-3 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/55 text-xs font-semibold text-rose-200 cursor-pointer"
+              >
+                Scarta modifiche
+              </button>
+              <button
+                type="button"
+                data-testid="btn-unsaved-save-continue"
+                onClick={() => {
+                  const action = pendingEditorLeaveAction.run;
+                  commitSaveTrack(false);
+                  setPendingEditorLeaveAction(null);
+                  action();
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold cursor-pointer shadow"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Salva e procedi</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {pendingWeatherSuggestion && (
+        <div
+          data-testid="weather-suggestion-banner"
+          className={`fixed z-50 pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl bg-[#0b0f17] border border-sky-400/70 px-4 py-2.5 text-slate-100 shadow-2xl max-w-[92vw] ${
+            !simActive
+              ? 'bottom-4 right-5'
+              : 'top-[92px] left-1/2 -translate-x-1/2'
+          }`}
+        >
+          <CloudSun className="w-4 h-4 text-sky-400 shrink-0" />
+          <span className="text-xs sm:text-sm font-medium">
+            Applica meteo reale rilevato (
+            <strong className="text-sky-300">{pendingWeatherSuggestion.summaryLabel}</strong>
+            )?
+          </span>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              data-testid="btn-apply-weather-suggestion"
+              onClick={() => {
+                setEnvironmentConfig((prev) => ({
+                  ...prev,
+                  weather: pendingWeatherSuggestion.weather,
+                  temperatureC: pendingWeatherSuggestion.temperatureC,
+                  windSpeedKmh:
+                    pendingWeatherSuggestion.windSpeedKmh ?? prev.windSpeedKmh,
+                  windDirectionDeg:
+                    pendingWeatherSuggestion.windDirectionDeg ?? prev.windDirectionDeg,
+                }));
+                setEditorStatusBanner(
+                  `Meteo applicato: ${pendingWeatherSuggestion.summaryLabel}`
+                );
+                setPendingWeatherSuggestion(null);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold cursor-pointer transition-colors"
+            >
+              Sì, applica
+            </button>
+            <button
+              type="button"
+              data-testid="btn-dismiss-weather-suggestion"
+              onClick={() => setPendingWeatherSuggestion(null)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-xs font-semibold text-slate-200 cursor-pointer transition-colors"
+            >
+              Mantieni attuale
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

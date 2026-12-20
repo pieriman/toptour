@@ -1,0 +1,6 @@
+{
+  "name": "Laboratorio Dinamica Veicolo 3D",
+  "description": "Simulatore fisico 3D di dinamica del veicolo con sospensioni indipendenti, trasferimento di carico e modelli di aderenza multi-superficie.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

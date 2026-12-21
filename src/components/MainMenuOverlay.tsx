@@ -50,6 +50,11 @@ import {
   type CustomTrack,
 } from '../tracks/trackModel';
 import { BUILTIN_TRACKS } from '../tracks/trackPresets';
+import {
+  computeRealTrackLayoutHash,
+  createRealTrackMetadataProxy,
+} from '../realMaps/realTrackNavModel';
+import type { RealWorldTrackData } from '../realMaps/types';
 
 export type MenuInitialView = 'overview' | 'time_attack_setup' | 'academy_curriculum';
 
@@ -67,12 +72,16 @@ interface MainMenuOverlayProps {
   academyProgress: Record<string, AcademyLessonProgressRecord>;
   externalOverlayOpen?: boolean;
   realWorldDraftCount?: number;
+  realWorldTracks?: RealWorldTrackData[];
   onEnterFreeLab: (targetMode?: 'proving_ground' | 'track_editor') => void;
   onOpenGarage: () => void;
   onOpenWorkshop: () => void;
   onOpenRealMapCreator: () => void;
   onLaunchTimeAttack: (track: CustomTrack, openWorkshopFirst: boolean) => void;
   onLaunchTrackDrive?: (track: CustomTrack) => void;
+  onLaunchRealWorldTimeAttack?: (track: RealWorldTrackData, openWorkshopFirst: boolean) => void;
+  onLaunchRealWorldDrive?: (track: RealWorldTrackData) => void;
+  onDeleteRealWorldTrack?: (id: string) => void;
   onImportJsonText?: (
     jsonText: string,
     options?: { fromMenu?: boolean }
@@ -95,12 +104,16 @@ export function MainMenuOverlay({
   academyProgress,
   externalOverlayOpen = false,
   realWorldDraftCount = 0,
+  realWorldTracks = [],
   onEnterFreeLab,
   onOpenGarage,
   onOpenWorkshop,
   onOpenRealMapCreator,
   onLaunchTimeAttack,
   onLaunchTrackDrive,
+  onLaunchRealWorldTimeAttack,
+  onLaunchRealWorldDrive,
+  onDeleteRealWorldTrack,
   onImportJsonText,
   onOpenLeaderboard,
   onLaunchAcademyLesson,
@@ -161,9 +174,24 @@ export function MainMenuOverlay({
     return Array.from(map.values());
   })();
 
+  const realWorldById = new Map<string, RealWorldTrackData>();
+  for (const rt of realWorldTracks) {
+    realWorldById.set(rt.id, rt);
+  }
+  const realTrackEntries = realWorldTracks.map((rt) => ({
+    raw: rt,
+    proxy: createRealTrackMetadataProxy(rt),
+  }));
+
+  const selectedRealWorld = realWorldById.get(selectedTrackId) ?? null;
   const selectedTrack =
-    availableTracks.find((t) => t.id === selectedTrackId) ?? availableTracks[0];
-  const selectedTrackHash = computeTrackLayoutHash(selectedTrack);
+    (selectedRealWorld ? createRealTrackMetadataProxy(selectedRealWorld) : null) ??
+    availableTracks.find((t) => t.id === selectedTrackId) ??
+    realTrackEntries[0]?.proxy ??
+    availableTracks[0];
+  const selectedTrackHash = selectedRealWorld
+    ? selectedRealWorld.layoutHash ?? computeRealTrackLayoutHash(selectedRealWorld)
+    : computeTrackLayoutHash(selectedTrack);
   const selectedTrackStats = computeTrackStats(selectedTrack);
   const selectedDualRecords = getTrackDualRecords(
     leaderboardEntries,
@@ -331,6 +359,23 @@ export function MainMenuOverlay({
                   <Hammer className="w-3.5 h-3.5" />
                   <span>Apri Editor Piste</span>
                 </button>
+                {realWorldTracks.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="menu-btn-free-lab-real-tracks"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setSelectedTrackId(realWorldTracks[0].id);
+                      setView('time_attack_setup');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/45 text-sky-200 font-semibold text-xs transition-colors cursor-pointer"
+                  >
+                    <span>
+                      🗺️ {realWorldTracks.length}{' '}
+                      {realWorldTracks.length === 1 ? 'Pista Reale' : 'Piste Reali'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -369,7 +414,7 @@ export function MainMenuOverlay({
                   <span>Scegli Pista &amp; Gareggia</span>
                 </button>
                 <span className="text-[11px] text-slate-400 tabular-nums">
-                  {availableTracks.length} piste disponibili
+                  {availableTracks.length + realWorldTracks.length} piste disponibili
                 </span>
               </div>
             </div>
@@ -756,6 +801,125 @@ export function MainMenuOverlay({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 my-3 max-h-[305px] overflow-y-auto pr-1">
+            {realWorldTracks.map((rt) => {
+              const isSelected = rt.id === selectedTrack.id;
+              const layoutHash = rt.layoutHash ?? computeRealTrackLayoutHash(rt);
+              const dual = getTrackDualRecords(
+                leaderboardEntries,
+                rt.id,
+                layoutHash,
+                activeSetupSignature
+              );
+              const legacyRec = findRecordForTrackLayout(
+                timeAttackRecords,
+                rt.id,
+                layoutHash
+              );
+              const absBestSec = dual.absoluteRecord?.bestLapSec ?? legacyRec?.bestLapSec ?? null;
+              const setupBestSec = dual.setupRecord?.bestLapSec ?? null;
+              const ghost =
+                (dual.absoluteRecord?.ghostId
+                  ? ghostsById[dual.absoluteRecord.ghostId]
+                  : null) ??
+                findGhostForTrackLayout(ghostsById, rt.id, layoutHash) ??
+                findGhostForTrackLayout(storedGhosts, rt.id, layoutHash);
+              const scenarioLabel =
+                rt.config.scenario === 'rally'
+                  ? 'Rally'
+                  : rt.config.scenario === 'track'
+                    ? 'Pista'
+                    : 'Circuito';
+              const topoLabel = rt.stats.isClosedLoop ? 'Chiuso' : 'Tappa';
+
+              return (
+                <div
+                  key={rt.id}
+                  role="button"
+                  tabIndex={0}
+                  data-testid={`track-option-${rt.id}`}
+                  onClick={() => setSelectedTrackId(rt.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedTrackId(rt.id);
+                    }
+                  }}
+                  className={`text-left rounded-xl p-3 border transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                    isSelected
+                      ? 'bg-sky-500/18 border-sky-400 shadow-lg'
+                      : 'bg-slate-900/85 hover:bg-slate-800/90 border-sky-500/35'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-sky-500/25 text-sky-200 border border-sky-400/35">
+                        🗺️ Reale
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-mono text-slate-300 tabular-nums">
+                          {rt.stats.totalLengthKm >= 1
+                            ? `${rt.stats.totalLengthKm.toFixed(2)} km`
+                            : `${Math.round(rt.stats.totalLengthM)} m`}
+                          {' · '}
+                          +{Math.round(rt.stats.elevationGainM)}m
+                        </span>
+                        {onDeleteRealWorldTrack && (
+                          <button
+                            type="button"
+                            data-testid={`delete-real-track-${rt.id}`}
+                            title="Elimina pista reale salvata"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.blur();
+                              onDeleteRealWorldTrack(rt.id);
+                            }}
+                            className="px-1 py-0.2 rounded text-[10px] text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="font-display font-bold text-sm text-white leading-snug">
+                      {rt.config.name}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {scenarioLabel} · {topoLabel} · {rt.stats.buildingCount} edifici
+                      {rt.weather
+                        ? ` · ${Math.round(rt.weather.temperatureC)}°C ${rt.weather.weatherLabel}`
+                        : ''}
+                    </div>
+                  </div>
+
+                  <div className="pt-1.5 border-t border-slate-700/50 space-y-1 text-[11px]">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1 text-slate-400">
+                        <Trophy className="w-3 h-3 text-amber-400" />
+                        Record Assoluto:
+                      </span>
+                      <span className="font-mono font-bold text-amber-300 tabular-nums">
+                        {formatLapTimeSec(absBestSec)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Auto Attuale:</span>
+                      <span className="font-mono font-bold text-sky-300 tabular-nums">
+                        {formatLapTimeSec(setupBestSec)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-slate-400 shrink-0">
+                        <Ghost className="w-3 h-3 text-cyan-300" />
+                        Ghost:
+                      </span>
+                      <span className="text-cyan-200 truncate text-right">
+                        {ghost ? ghost.setupLabel : 'Nessuno'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
             {availableTracks.map((track) => {
               const isSelected = track.id === selectedTrack.id;
               const layoutHash = computeTrackLayoutHash(track);
@@ -857,13 +1021,46 @@ export function MainMenuOverlay({
           </div>
 
           <div className="mb-3">
-            <TrackSpecSheet
-              stats={selectedTrackStats}
-              trackName={selectedTrack.name}
-              compact
-              testId="menu-selected-track-spec-sheet"
-              archivedRecordCount={selectedArchivedCount}
-            />
+            {selectedRealWorld ? (
+              <div
+                data-testid="menu-selected-track-spec-sheet"
+                className="rounded-xl bg-sky-950/35 border border-sky-400/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200"
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-bold text-sky-200">
+                    🗺️ {selectedRealWorld.config.name}
+                  </span>
+                  <span className="font-mono text-slate-300">
+                    {selectedRealWorld.stats.totalLengthKm.toFixed(2)} km
+                  </span>
+                  <span className="font-mono text-slate-300">
+                    +{Math.round(selectedRealWorld.stats.elevationGainM)} / -
+                    {Math.round(selectedRealWorld.stats.elevationLossM)} m
+                  </span>
+                  <span className="text-slate-300">
+                    {selectedRealWorld.stats.buildingCount} edifici · Asfalto{' '}
+                    {selectedRealWorld.stats.asphaltPct}%
+                  </span>
+                  {selectedRealWorld.weather && (
+                    <span className="text-sky-300">
+                      Meteo locale: {Math.round(selectedRealWorld.weather.temperatureC)}°C ·{' '}
+                      {selectedRealWorld.weather.weatherLabel}
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono text-[10.5px] text-slate-400">
+                  Hash {selectedTrackHash}
+                </span>
+              </div>
+            ) : (
+              <TrackSpecSheet
+                stats={selectedTrackStats}
+                trackName={selectedTrack.name}
+                compact
+                testId="menu-selected-track-spec-sheet"
+                archivedRecordCount={selectedArchivedCount}
+              />
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-700/60">
@@ -911,13 +1108,17 @@ export function MainMenuOverlay({
                 <span>Classifica &amp; Specifiche</span>
               </button>
 
-              {onLaunchTrackDrive && (
+              {(selectedRealWorld ? onLaunchRealWorldDrive : onLaunchTrackDrive) && (
                 <button
                   type="button"
                   data-testid="time-attack-free-drive-btn"
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    onLaunchTrackDrive(selectedTrack);
+                    if (selectedRealWorld && onLaunchRealWorldDrive) {
+                      onLaunchRealWorldDrive(selectedRealWorld);
+                    } else if (onLaunchTrackDrive) {
+                      onLaunchTrackDrive(selectedTrack);
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/16 hover:bg-emerald-500/26 border border-emerald-400/50 text-emerald-200 font-semibold text-xs sm:text-sm cursor-pointer"
                 >
@@ -931,7 +1132,11 @@ export function MainMenuOverlay({
                 data-testid="time-attack-open-workshop-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  onLaunchTimeAttack(selectedTrack, true);
+                  if (selectedRealWorld && onLaunchRealWorldTimeAttack) {
+                    onLaunchRealWorldTimeAttack(selectedRealWorld, true);
+                  } else {
+                    onLaunchTimeAttack(selectedTrack, true);
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-sky-400/45 text-sky-200 font-semibold text-xs sm:text-sm cursor-pointer"
               >
@@ -944,7 +1149,11 @@ export function MainMenuOverlay({
                 data-testid="time-attack-start-race-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  onLaunchTimeAttack(selectedTrack, false);
+                  if (selectedRealWorld && onLaunchRealWorldTimeAttack) {
+                    onLaunchRealWorldTimeAttack(selectedRealWorld, false);
+                  } else {
+                    onLaunchTimeAttack(selectedTrack, false);
+                  }
                 }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-display font-bold text-sm tracking-wide cursor-pointer shadow-lg"
               >

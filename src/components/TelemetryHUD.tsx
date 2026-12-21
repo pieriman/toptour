@@ -33,6 +33,7 @@ interface TelemetryHUDProps {
   onToggleAbs: () => void;
   onToggleTcs: () => void;
   onToggleEsp: () => void;
+  hasExtraTopRow?: boolean;
 }
 
 const WHEEL_ORDER: WheelId[] = ['FL', 'FR', 'RL', 'RR'];
@@ -118,6 +119,7 @@ export function TelemetryHUD({
   onToggleAbs,
   onToggleTcs,
   onToggleEsp,
+  hasExtraTopRow = false,
 }: TelemetryHUDProps) {
   const speedRounded = Math.round(telemetry.speedKmh);
   const isElectric = telemetry.engineType === 'electric';
@@ -850,7 +852,9 @@ export function TelemetryHUD({
     <div
       data-testid="telemetry-hud"
       data-hud-mode="extended"
-      className="fixed inset-0 pointer-events-none z-10 p-3 pt-12 flex items-start justify-between gap-3"
+      className={`fixed inset-0 pointer-events-none z-10 p-3 flex items-start justify-between gap-3 ${
+        hasExtraTopRow ? 'pt-[78px]' : 'pt-12'
+      }`}
       aria-label="Telemetria veicolo in tempo reale"
     >
       {overturnBanner}

@@ -139,6 +139,7 @@ export interface RealWorldTrackData {
   sideStreets?: RealWorldSideStreet[];
   weather: RealWorldWeatherData | null;
   stats: RealWorldTrackStats;
+  layoutHash?: string;
   readyForStep2?: boolean;
 }
 

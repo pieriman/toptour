@@ -27,9 +27,11 @@ import {
 import { REAL_MAP_PRESETS } from './realMapPresets';
 import {
   deleteSavedRealWorldTrack,
+  hydrateRealWorldTracksFromIndexedDB,
   loadSavedRealWorldTracks,
-  saveRealWorldTrackToStorage,
+  saveRealWorldTrackAsync,
 } from './realMapStorage';
+import { computeRealTrackLayoutHash } from './realTrackNavModel';
 import {
   DEFAULT_ROAD_IMPERFECTION_SETTINGS,
   type RealMapExtractionProgress,
@@ -154,6 +156,16 @@ export function RealMapPicker({
   const [savedDrafts, setSavedDrafts] = useState<RealWorldTrackData[]>(() =>
     loadSavedRealWorldTracks()
   );
+
+  useEffect(() => {
+    let active = true;
+    void hydrateRealWorldTracksFromIndexedDB().then((rows) => {
+      if (active) setSavedDrafts(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [draftsDrawerOpen, setDraftsDrawerOpen] = useState<boolean>(false);
 
   const [trackName, setTrackName] = useState<string>(
@@ -461,11 +473,17 @@ export function RealMapPicker({
         },
         onProgress: (p) => setProgress(p),
       });
-      setExtractedTrack(data);
-      const updated = saveRealWorldTrackToStorage(data);
+      const stamped: RealWorldTrackData = {
+        ...data,
+        layoutHash: data.layoutHash ?? computeRealTrackLayoutHash(data),
+      };
+      setExtractedTrack(stamped);
+      const updated = await saveRealWorldTrackAsync(stamped);
       setSavedDrafts(updated);
-      onSavedDraft?.(data);
-      setSaveFeedback('Dati reali estratti e salvati automaticamente in archivio.');
+      onSavedDraft?.(stamped);
+      setSaveFeedback(
+        `Dati reali estratti e salvati (IndexedDB completo) · Hash ${stamped.layoutHash}`
+      );
     } catch (err) {
       setExtractError(
         err instanceof Error
@@ -481,7 +499,7 @@ export function RealMapPicker({
   const handleSaveDraft = useCallback(
     (markStep2Ready: boolean): RealWorldTrackData | null => {
       if (!extractedTrack) return null;
-      const toSave: RealWorldTrackData = {
+      const base: RealWorldTrackData = {
         ...extractedTrack,
         config: {
           ...extractedTrack.config,
@@ -490,14 +508,19 @@ export function RealMapPicker({
         },
         readyForStep2: markStep2Ready || Boolean(extractedTrack.readyForStep2),
       };
+      const toSave: RealWorldTrackData = {
+        ...base,
+        layoutHash: computeRealTrackLayoutHash(base),
+      };
       setExtractedTrack(toSave);
-      const next = saveRealWorldTrackToStorage(toSave);
-      setSavedDrafts(next);
+      void saveRealWorldTrackAsync(toSave).then((next) => {
+        setSavedDrafts(next);
+      });
       onSavedDraft?.(toSave);
       setSaveFeedback(
         markStep2Ready
           ? `Pista "${toSave.config.name}" pronta per la guida 3D!`
-          : `Bozza "${toSave.config.name}" salvata in archivio locale.`
+          : `Pista "${toSave.config.name}" salvata (IndexedDB completo) · Hash ${toSave.layoutHash}`
       );
       return toSave;
     },
@@ -1251,7 +1274,7 @@ export function RealMapPicker({
                   className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-100 cursor-pointer whitespace-nowrap"
                 >
                   <Save className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Salva Bozza</span>
+                  <span>Salva Pista Reale</span>
                 </button>
                 <button
                   type="button"

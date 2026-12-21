@@ -33,6 +33,8 @@ import {
   type FreeDrawNode,
   type FreeDrawSubTool,
 } from '../tracks/freeDrawSpline';
+import type { ConnectorSpec } from '../tracks/trackModel';
+import { conformBlockToTerrain } from '../tracks/trackRoadFeatures';
 import { createGhostBlockGeometryGroup } from './trackRenderer';
 import { createGhostSceneryGroup } from './trackSceneryRenderer';
 
@@ -416,12 +418,12 @@ export function buildTrackEditorOverlayRig(): TrackEditorOverlayRig {
       const px = ox + dx * t;
       const pz = oz + dz * t;
       const py = oy + dy * t;
-      return py - evaluateConformedTrackTerrainAt(track, px, pz).height;
+      return py - getNaturalTrackTerrainHeightAt(track, px, pz);
     };
 
     const tStart = 4;
     const tEnd = Math.max(1800, worldLimit * 3);
-    const step = 6;
+    const step = 12;
     let prevT = tStart;
     let prevDiff = evalDiff(prevT);
     for (let t = tStart + step; t <= tEnd; t += step) {
@@ -755,7 +757,8 @@ export function buildTrackEditorOverlayRig(): TrackEditorOverlayRig {
     barrierOverride: BlockBarrierOverride,
     entryY: number,
     entrySlopeRatio = 0,
-    exitSlopeRatio = 0
+    exitSlopeRatio = 0,
+    connector?: ConnectorSpec
   ) {
     while (ghostHolder.children.length > 0) {
       ghostHolder.remove(ghostHolder.children[0]);
@@ -765,7 +768,7 @@ export function buildTrackEditorOverlayRig(): TrackEditorOverlayRig {
     }
     const res = createGhostBlockGeometryGroup(
       {
-        type: blockType,
+        type: connector ? 'connector' : blockType,
         mirror,
         roadWidthM,
         entryWidthM,
@@ -775,6 +778,7 @@ export function buildTrackEditorOverlayRig(): TrackEditorOverlayRig {
         barrierMode,
         barrierOverride,
         entryY,
+        connector,
       },
       ghostMat,
       ghostCurbMat
@@ -1203,9 +1207,36 @@ export function buildTrackEditorOverlayRig(): TrackEditorOverlayRig {
         ? 0.5 * (neighborSlope + candSlope)
         : 0;
 
+    let ghostConnector: ConnectorSpec | undefined;
+    if (state.followTerrain && state.freeElevationM === 0) {
+      const previewBlock: TrackBlock = {
+        id: '_ghost',
+        type: state.blockType,
+        entryX: placement.entryX,
+        entryY: placement.entryY,
+        entryZ: placement.entryZ,
+        entryYawRad: placement.entryYawRad,
+        mirror: state.mirror,
+        roadWidthM: state.blockWidthM,
+        entryWidthM: placement.entryWidthM,
+        surfaceType: 'dry_asphalt',
+        surfaceLevel: 2,
+        hasCurbs: state.hasCurbs,
+      };
+      const conformed = conformBlockToTerrain(state.track, previewBlock, {
+        preserveEntryY: Boolean(placement.snappedPort),
+      });
+      if (conformed.type === 'connector' && conformed.connector) {
+        ghostConnector = conformed.connector;
+      }
+    }
+
     const activeBarrierMode: TrackBarrierMode = state.track.barrierMode ?? 'circuit';
     const ghostElevatedFlag = placement.entryY > 0.25 ? 1 : 0;
-    const gKey = `${state.blockType}|${state.mirror ? 1 : 0}|${state.blockWidthM}|${placement.entryWidthM}|${activeBarrierMode}|${state.barrierOverride}|${ghostElevatedFlag}|${ghostEntrySlope.toFixed(3)}|${ghostExitSlope.toFixed(3)}`;
+    const gcSig = ghostConnector
+      ? `${ghostConnector.endLocalY.toFixed(1)},${(ghostConnector.entrySlopeRatio ?? 0).toFixed(2)},${(ghostConnector.exitSlopeRatio ?? 0).toFixed(2)}`
+      : '';
+    const gKey = `${state.blockType}|${state.mirror ? 1 : 0}|${state.blockWidthM}|${placement.entryWidthM}|${activeBarrierMode}|${state.barrierOverride}|${ghostElevatedFlag}|${ghostEntrySlope.toFixed(3)}|${ghostExitSlope.toFixed(3)}|${gcSig}`;
     if (gKey !== ghostKey) {
       ghostKey = gKey;
       rebuildGhost(
@@ -1218,7 +1249,8 @@ export function buildTrackEditorOverlayRig(): TrackEditorOverlayRig {
         state.barrierOverride,
         placement.entryY,
         ghostEntrySlope,
-        ghostExitSlope
+        ghostExitSlope,
+        ghostConnector
       );
     }
 

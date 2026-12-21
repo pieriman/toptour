@@ -1430,7 +1430,24 @@ interface CachedSplineNode {
 }
 
 interface BlockEvalCache {
-  key: string;
+  type: BlockType;
+  entryX: number;
+  entryY: number;
+  entryZ: number;
+  entryYawRad: number;
+  mirror: boolean;
+  roadWidthM: number;
+  entryWidthM: number;
+  entrySlopeRatio: number;
+  exitSlopeRatio: number;
+  cEndLocalX: number;
+  cEndLocalY: number;
+  cEndLocalZ: number;
+  cEndYawDeltaRad: number;
+  cHandleInM: number;
+  cHandleOutM: number;
+  cEntrySlopeRatio: number;
+  cExitSlopeRatio: number;
   minX: number;
   maxX: number;
   minY: number;
@@ -1442,22 +1459,44 @@ interface BlockEvalCache {
 
 const evalCacheMap = new WeakMap<TrackBlock, BlockEvalCache>();
 
-function getBlockCacheKey(b: TrackBlock): string {
-  const c = b.connector;
-  const cSlope =
-    c && (c.entrySlopeRatio || c.exitSlopeRatio)
-      ? `,${(c.entrySlopeRatio ?? 0).toFixed(4)},${(c.exitSlopeRatio ?? 0).toFixed(4)}`
-      : '';
-  const cStr = c
-    ? `${c.endLocalX.toFixed(2)},${c.endLocalY.toFixed(2)},${c.endLocalZ.toFixed(2)},${c.endYawDeltaRad.toFixed(3)},${c.handleInM.toFixed(1)},${c.handleOutM.toFixed(1)}${cSlope}`
-    : '';
-  return `${b.type}|${b.entryX.toFixed(3)}|${b.entryY.toFixed(3)}|${b.entryZ.toFixed(3)}|${b.entryYawRad.toFixed(4)}|${b.mirror ? 1 : 0}|${b.roadWidthM}|${b.entryWidthM ?? b.roadWidthM}|${(b.entrySlopeRatio ?? 0).toFixed(4)}|${(b.exitSlopeRatio ?? 0).toFixed(4)}|${cStr}`;
-}
-
 function getOrBuildBlockCache(block: TrackBlock): BlockEvalCache {
-  const key = getBlockCacheKey(block);
+  const c = block.connector;
+  const entryWidthM = block.entryWidthM ?? block.roadWidthM;
+  const entrySlopeRatio = block.entrySlopeRatio ?? 0;
+  const exitSlopeRatio = block.exitSlopeRatio ?? 0;
+  const cEndLocalX = c ? c.endLocalX : 0;
+  const cEndLocalY = c ? c.endLocalY : 0;
+  const cEndLocalZ = c ? c.endLocalZ : 0;
+  const cEndYawDeltaRad = c ? c.endYawDeltaRad : 0;
+  const cHandleInM = c ? c.handleInM : 0;
+  const cHandleOutM = c ? c.handleOutM : 0;
+  const cEntrySlopeRatio = c ? (c.entrySlopeRatio ?? 0) : 0;
+  const cExitSlopeRatio = c ? (c.exitSlopeRatio ?? 0) : 0;
+
   const existing = evalCacheMap.get(block);
-  if (existing && existing.key === key) return existing;
+  if (
+    existing &&
+    existing.type === block.type &&
+    existing.entryX === block.entryX &&
+    existing.entryY === block.entryY &&
+    existing.entryZ === block.entryZ &&
+    existing.entryYawRad === block.entryYawRad &&
+    existing.mirror === block.mirror &&
+    existing.roadWidthM === block.roadWidthM &&
+    existing.entryWidthM === entryWidthM &&
+    existing.entrySlopeRatio === entrySlopeRatio &&
+    existing.exitSlopeRatio === exitSlopeRatio &&
+    existing.cEndLocalX === cEndLocalX &&
+    existing.cEndLocalY === cEndLocalY &&
+    existing.cEndLocalZ === cEndLocalZ &&
+    existing.cEndYawDeltaRad === cEndYawDeltaRad &&
+    existing.cHandleInM === cHandleInM &&
+    existing.cHandleOutM === cHandleOutM &&
+    existing.cEntrySlopeRatio === cEntrySlopeRatio &&
+    existing.cExitSlopeRatio === cExitSlopeRatio
+  ) {
+    return existing;
+  }
 
   const samplesCount =
     block.type === 'connector' ? 36 : block.type === 'chicane_s' ? 28 : 16;
@@ -1501,9 +1540,124 @@ function getOrBuildBlockCache(block: TrackBlock): BlockEvalCache {
     maxY = Math.max(maxY, wCenter.wy + bankLift + 2.0);
   }
 
-  const cache: BlockEvalCache = { key, minX, maxX, minY, maxY, minZ, maxZ, nodes };
+  const cache: BlockEvalCache = {
+    type: block.type,
+    entryX: block.entryX,
+    entryY: block.entryY,
+    entryZ: block.entryZ,
+    entryYawRad: block.entryYawRad,
+    mirror: block.mirror,
+    roadWidthM: block.roadWidthM,
+    entryWidthM,
+    entrySlopeRatio,
+    exitSlopeRatio,
+    cEndLocalX,
+    cEndLocalY,
+    cEndLocalZ,
+    cEndYawDeltaRad,
+    cHandleInM,
+    cHandleOutM,
+    cEntrySlopeRatio,
+    cExitSlopeRatio,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    minZ,
+    maxZ,
+    nodes,
+  };
   evalCacheMap.set(block, cache);
   return cache;
+}
+
+const BLOCK_GRID_CELL_M = 32;
+const BLOCK_GRID_PAD_M = 14; // covers ROAD_ANTI_CLIP_MARGIN_M (13.5m)
+
+interface TrackBlockSpatialGrid {
+  length: number;
+  firstRef: TrackBlock | undefined;
+  lastRef: TrackBlock | undefined;
+  cells: Map<number, number[]>;
+}
+
+const trackBlockGridCache = new WeakMap<TrackBlock[], TrackBlockSpatialGrid>();
+
+function blockGridCellKey(cx: number, cz: number): number {
+  return (cx + 2048) * 4096 + (cz + 2048);
+}
+
+function getTrackBlockSpatialGrid(blocks: TrackBlock[]): TrackBlockSpatialGrid {
+  const cached = trackBlockGridCache.get(blocks);
+  if (
+    cached &&
+    cached.length === blocks.length &&
+    cached.firstRef === blocks[0] &&
+    cached.lastRef === blocks[blocks.length - 1]
+  ) {
+    return cached;
+  }
+
+  const cells = new Map<number, number[]>();
+  for (let i = 0; i < blocks.length; i++) {
+    const bc = getOrBuildBlockCache(blocks[i]);
+    const minCx = Math.floor((bc.minX - BLOCK_GRID_PAD_M) / BLOCK_GRID_CELL_M);
+    const maxCx = Math.floor((bc.maxX + BLOCK_GRID_PAD_M) / BLOCK_GRID_CELL_M);
+    const minCz = Math.floor((bc.minZ - BLOCK_GRID_PAD_M) / BLOCK_GRID_CELL_M);
+    const maxCz = Math.floor((bc.maxZ + BLOCK_GRID_PAD_M) / BLOCK_GRID_CELL_M);
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const key = blockGridCellKey(cx, cz);
+        let list = cells.get(key);
+        if (!list) {
+          list = [];
+          cells.set(key, list);
+        }
+        list.push(i);
+      }
+    }
+  }
+
+  const grid: TrackBlockSpatialGrid = {
+    length: blocks.length,
+    firstRef: blocks[0],
+    lastRef: blocks[blocks.length - 1],
+    cells,
+  };
+  trackBlockGridCache.set(blocks, grid);
+  return grid;
+}
+
+interface SceneryReliefIndex {
+  length: number;
+  allReliefs: TrackSceneryItem[];
+  mountainRocks: TrackSceneryItem[];
+}
+
+const sceneryReliefCache = new WeakMap<TrackSceneryItem[], SceneryReliefIndex>();
+
+function getSceneryReliefIndex(scenery: TrackSceneryItem[] | undefined): SceneryReliefIndex | null {
+  if (!scenery || scenery.length === 0) return null;
+  const cached = sceneryReliefCache.get(scenery);
+  if (cached && cached.length === scenery.length) return cached;
+  const allReliefs: TrackSceneryItem[] = [];
+  const mountainRocks: TrackSceneryItem[] = [];
+  for (let i = 0; i < scenery.length; i++) {
+    const item = scenery[i];
+    if (item.type === 'hill_gentle') {
+      allReliefs.push(item);
+    } else if (item.type === 'mountain_rock') {
+      allReliefs.push(item);
+      mountainRocks.push(item);
+    }
+  }
+  const idx: SceneryReliefIndex = {
+    length: scenery.length,
+    allReliefs,
+    mountainRocks,
+  };
+  sceneryReliefCache.set(scenery, idx);
+  return idx;
 }
 
 export interface LocalBlockSample {
@@ -2000,12 +2154,12 @@ export function getNaturalTrackTerrainHeightAt(
     wz
   );
 
-  const scenery = track.scenery;
-  if (scenery && scenery.length > 0) {
+  const reliefIdx = getSceneryReliefIndex(track.scenery);
+  if (reliefIdx && reliefIdx.allReliefs.length > 0) {
     let reliefAdditive = 0;
-    for (let i = 0; i < scenery.length; i++) {
-      const item = scenery[i];
-      if (item.type !== 'hill_gentle' && item.type !== 'mountain_rock') continue;
+    const reliefs = reliefIdx.allReliefs;
+    for (let i = 0; i < reliefs.length; i++) {
+      const item = reliefs[i];
       const rMax = (item.type === 'mountain_rock' ? 22 : 18) * Math.max(0.5, item.scale);
       const dx = wx - item.x;
       const dz = wz - item.z;
@@ -2033,14 +2187,12 @@ export function computeRoadCarvedTerrainHeightAt(
 
   let isMountainRock = false;
   let mountainRelFrac = 0;
-  let hasSceneryReliefs = false;
-  const scenery = track.scenery;
-  if (scenery && scenery.length > 0) {
-    for (let i = 0; i < scenery.length; i++) {
-      const item = scenery[i];
-      if (item.type !== 'hill_gentle' && item.type !== 'mountain_rock') continue;
-      hasSceneryReliefs = true;
-      if (item.type !== 'mountain_rock') continue;
+  const reliefIdx = getSceneryReliefIndex(track.scenery);
+  const hasSceneryReliefs = Boolean(reliefIdx && reliefIdx.allReliefs.length > 0);
+  if (reliefIdx && reliefIdx.mountainRocks.length > 0) {
+    const mRocks = reliefIdx.mountainRocks;
+    for (let i = 0; i < mRocks.length; i++) {
+      const item = mRocks[i];
       const { maxRadiusM, maxH } = getReliefDimensions('mountain_rock', item.scale);
       const dx = wx - item.x;
       const dz = wz - item.z;
@@ -2059,6 +2211,18 @@ export function computeRoadCarvedTerrainHeightAt(
     return { height: natY, isMountainRock, mountainRelFrac, hasSlopedTerrain: hasReliefs };
   }
 
+  // Query 2D spatial grid so terrain builds and 240Hz wheel checks only inspect nearby blocks
+  const grid = getTrackBlockSpatialGrid(track.blocks);
+  const candidates = grid.cells.get(
+    blockGridCellKey(
+      Math.floor(wx / BLOCK_GRID_CELL_M),
+      Math.floor(wz / BLOCK_GRID_CELL_M)
+    )
+  );
+  if (!candidates || candidates.length === 0) {
+    return { height: natY, isMountainRock, mountainRelFrac, hasSlopedTerrain: hasReliefs };
+  }
+
   // Smoothly carve/conform terrain around every road block:
   // - Keeps a wide flat plateau (alpha = 1 up to 6.2m outside road edge) and 0.36m deck recess
   //   so coarse 3D terrain triangles NEVER poke through curved or concave asphalt decks.
@@ -2069,8 +2233,8 @@ export function computeRoadCarvedTerrainHeightAt(
   let maxFillAlpha = 0;
   const boxPad = ROAD_ANTI_CLIP_MARGIN_M;
 
-  for (let bi = 0; bi < track.blocks.length; bi++) {
-    const block = track.blocks[bi];
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const block = track.blocks[candidates[ci]];
     const cache = getOrBuildBlockCache(block);
     if (
       wx < cache.minX - boxPad ||
@@ -2954,25 +3118,34 @@ export function getTrackTerrainSampleAt(
   let bestCurbMargin: ReturnType<typeof evaluateCurbOrShoulderAtBlock> = null;
 
   const refMaxY = wheelCenterY + 1.35;
+  const grid = getTrackBlockSpatialGrid(track.blocks);
+  const candidates = grid.cells.get(
+    blockGridCellKey(
+      Math.floor(wx / BLOCK_GRID_CELL_M),
+      Math.floor(wz / BLOCK_GRID_CELL_M)
+    )
+  );
 
-  for (let i = 0; i < track.blocks.length; i++) {
-    const block = track.blocks[i];
-    const sample = evaluateTrackBlockAtWorld(block, wx, wz);
-    if (!sample.insideCell) continue;
-    if (sample.onRoad) {
-      if (sample.height <= refMaxY && sample.height > bestHeight) {
-        bestHeight = sample.height;
-        bestBlock = block;
-        bestSample = sample;
-        bestCurbMargin = null;
-      }
-    } else if (sample.signedRoadMargin >= -0.95 && sample.height <= refMaxY) {
-      const margin = evaluateCurbOrShoulderAtBlock(track, block, wx, wz);
-      if (margin && margin.height <= refMaxY && margin.height > bestHeight) {
-        bestHeight = margin.height;
-        bestBlock = block;
-        bestSample = null;
-        bestCurbMargin = margin;
+  if (candidates) {
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const block = track.blocks[candidates[ci]];
+      const sample = evaluateTrackBlockAtWorld(block, wx, wz);
+      if (!sample.insideCell) continue;
+      if (sample.onRoad) {
+        if (sample.height <= refMaxY && sample.height > bestHeight) {
+          bestHeight = sample.height;
+          bestBlock = block;
+          bestSample = sample;
+          bestCurbMargin = null;
+        }
+      } else if (sample.signedRoadMargin >= -0.95 && sample.height <= refMaxY) {
+        const margin = evaluateCurbOrShoulderAtBlock(track, block, wx, wz);
+        if (margin && margin.height <= refMaxY && margin.height > bestHeight) {
+          bestHeight = margin.height;
+          bestBlock = block;
+          bestSample = null;
+          bestCurbMargin = margin;
+        }
       }
     }
   }
@@ -3342,7 +3515,7 @@ export function autoCloseTrackLoop(blocks: TrackBlock[]): {
     };
   }
 
-  const startBlock = blocks.find((b) => b.type === 'start') ?? blocks[0];
+  const startBlock = blocks.find((b) => b.type === 'start' || b.isStart) ?? blocks[0];
   const open = getOpenTrackPorts(blocks);
   if (open.openExits.length === 0) {
     return {

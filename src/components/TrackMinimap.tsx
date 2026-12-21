@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Map as MapIcon, EyeOff, Navigation } from 'lucide-react';
+import { Map as MapIcon, EyeOff, Navigation, Compass } from 'lucide-react';
 import type { VehicleTelemetry } from '../physics/vehiclePhysics';
 import type { RaceLiveState } from '../race/timeAttackModel';
+import {
+  buildRealTrackMinimapGeometry,
+  type RallyPaceNote,
+} from '../realMaps/realTrackNavModel';
+import type { RealWorldTrackData } from '../realMaps/types';
 import type { AppMode } from '../scene/SimulationCanvas';
 import type { CustomTrack } from '../tracks/trackModel';
 import type { HudLayoutMode } from './hudLayoutModel';
@@ -16,11 +21,13 @@ interface TrackMinimapProps {
   appMode: AppMode;
   hudMode: HudLayoutMode;
   customTrack: CustomTrack;
+  realWorldTrack?: RealWorldTrackData | null;
   telemetry: VehicleTelemetry;
   raceLiveState: RaceLiveState;
   ghostVisible: boolean;
   envOpen: boolean;
   streetName?: string | null;
+  rallyPaceNote?: RallyPaceNote | null;
 }
 
 const MAP_SIZE_PX = 148;
@@ -30,22 +37,30 @@ export function TrackMinimap({
   appMode,
   hudMode,
   customTrack,
+  realWorldTrack = null,
   telemetry,
   raceLiveState,
   ghostVisible,
   envOpen,
   streetName = null,
+  rallyPaceNote = null,
 }: TrackMinimapProps) {
   const [collapsed, setCollapsed] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const isTrackMode = appMode === 'track_drive' || appMode === 'time_attack';
+  const isRealWorld =
+    appMode === 'real_world_drive' ||
+    ((appMode === 'track_drive' || appMode === 'time_attack') && Boolean(realWorldTrack));
+  const isTrackMode = appMode === 'track_drive' || appMode === 'time_attack' || appMode === 'real_world_drive';
   const isProvingGround = appMode === 'proving_ground';
 
-  const trackGeom = useMemo(
-    () => (isTrackMode ? buildTrackMinimapGeometry(customTrack) : null),
-    [isTrackMode, customTrack]
-  );
+  const trackGeom = useMemo(() => {
+    if (!isTrackMode) return null;
+    if (isRealWorld && realWorldTrack) {
+      return buildRealTrackMinimapGeometry(realWorldTrack);
+    }
+    return buildTrackMinimapGeometry(customTrack);
+  }, [isTrackMode, isRealWorld, realWorldTrack, customTrack]);
 
   const provingData = useMemo(() => getProvingGroundMinimapData(), []);
 
@@ -240,6 +255,34 @@ export function TrackMinimap({
           ? 'top-12 right-3'
           : 'top-3 right-3';
 
+  const paceNoteBadgeClass =
+    rallyPaceNote?.urgency === 'danger'
+      ? 'bg-rose-950/92 border-rose-400/80 text-rose-100'
+      : rallyPaceNote?.urgency === 'warn'
+        ? 'bg-amber-950/92 border-amber-400/75 text-amber-100'
+        : rallyPaceNote?.urgency === 'info'
+          ? 'bg-sky-950/90 border-sky-400/65 text-sky-100'
+          : 'bg-[#0b0f17]/88 border-slate-400/30 text-slate-100';
+
+  const paceNoteNode =
+    isRealWorld && rallyPaceNote ? (
+      <div
+        data-testid="hud-rally-pacenote"
+        data-urgency={rallyPaceNote.urgency}
+        title={rallyPaceNote.fullText}
+        className={`flex items-center gap-1.5 rounded-lg border shadow-lg ${paceNoteBadgeClass} ${
+          hudMode === 'essential'
+            ? 'px-1.5 py-0.5 text-[10px] font-bold max-w-[162px]'
+            : 'px-2.5 py-1.5 text-[11px] font-bold max-w-[232px]'
+        }`}
+      >
+        <Compass className="w-3.5 h-3.5 shrink-0 opacity-90" />
+        <span className={hudMode === 'essential' ? 'truncate' : 'leading-tight'}>
+          {hudMode === 'essential' ? rallyPaceNote.compactText : rallyPaceNote.fullText}
+        </span>
+      </div>
+    ) : null;
+
   if (collapsed) {
     return (
       <div
@@ -274,52 +317,62 @@ export function TrackMinimap({
     );
   }
 
-  const titleLabel = isProvingGround ? 'Piazzale' : customTrack.name;
+  const titleLabel = isProvingGround
+    ? 'Piazzale'
+    : isRealWorld && realWorldTrack
+      ? realWorldTrack.config.name
+      : customTrack.name;
 
   return (
     <div
       data-testid="track-minimap"
       data-collapsed="false"
-      className={`fixed ${positionClass} z-20 pointer-events-auto rounded-xl bg-[#0b0f17]/88 border border-slate-400/25 shadow-xl overflow-hidden`}
+      className={`fixed ${positionClass} z-20 pointer-events-auto flex flex-col ${
+        hudMode === 'extended' ? 'items-start' : 'items-end'
+      } gap-1.5`}
     >
-      <div className="flex items-center justify-between gap-2 px-2 py-1 border-b border-slate-700/60 bg-[#0d1321]/95">
-        <div className="flex items-center gap-1 min-w-0">
-          <MapIcon className="w-3 h-3 text-sky-400 shrink-0" />
-          <span className="text-[10px] font-semibold text-slate-200 truncate max-w-[104px]">
-            {titleLabel}
-          </span>
+      {hudMode === 'extended' && paceNoteNode}
+      <div className="rounded-xl bg-[#0b0f17]/88 border border-slate-400/25 shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between gap-2 px-2 py-1 border-b border-slate-700/60 bg-[#0d1321]/95">
+          <div className="flex items-center gap-1 min-w-0">
+            <MapIcon className="w-3 h-3 text-sky-400 shrink-0" />
+            <span className="text-[10px] font-semibold text-slate-200 truncate max-w-[104px]">
+              {titleLabel}
+            </span>
+          </div>
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="btn-toggle-minimap"
+            title="Nascondi minimappa"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setCollapsed(true);
+            }}
+            className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+          >
+            <EyeOff className="w-3 h-3" />
+          </button>
         </div>
-        <button
-          type="button"
-          tabIndex={-1}
-          data-testid="btn-toggle-minimap"
-          title="Nascondi minimappa"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setCollapsed(true);
-          }}
-          className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-        >
-          <EyeOff className="w-3 h-3" />
-        </button>
+        <canvas
+          ref={canvasRef}
+          width={MAP_SIZE_PX * MAP_DPR}
+          height={MAP_SIZE_PX * MAP_DPR}
+          style={{ width: `${MAP_SIZE_PX}px`, height: `${MAP_SIZE_PX}px` }}
+          className="block"
+        />
+        {streetName && (
+          <div
+            data-testid="hud-street-name"
+            title={streetName}
+            className="flex items-center gap-1.5 px-2 py-1 border-t border-slate-700/60 bg-[#0d1321]/95 text-[10px] font-semibold text-sky-200 max-w-[148px]"
+          >
+            <Navigation className="w-2.5 h-2.5 text-sky-400 shrink-0" />
+            <span className="truncate">{streetName}</span>
+          </div>
+        )}
       </div>
-      <canvas
-        ref={canvasRef}
-        width={MAP_SIZE_PX * MAP_DPR}
-        height={MAP_SIZE_PX * MAP_DPR}
-        style={{ width: `${MAP_SIZE_PX}px`, height: `${MAP_SIZE_PX}px` }}
-        className="block"
-      />
-      {streetName && (
-        <div
-          data-testid="hud-street-name"
-          title={streetName}
-          className="flex items-center gap-1.5 px-2 py-1 border-t border-slate-700/60 bg-[#0d1321]/95 text-[10px] font-semibold text-sky-200 max-w-[148px]"
-        >
-          <Navigation className="w-2.5 h-2.5 text-sky-400 shrink-0" />
-          <span className="truncate">{streetName}</span>
-        </div>
-      )}
+      {hudMode !== 'extended' && paceNoteNode}
     </div>
   );
 }

@@ -52,6 +52,7 @@ interface TimeAttackHUDProps {
   onStartCountdown: () => void;
   onRetrySession: () => void;
   onOpenLeaderboard?: () => void;
+  hasExtraTopRow?: boolean;
 }
 
 export function TimeAttackHUD({
@@ -75,6 +76,7 @@ export function TimeAttackHUD({
   onStartCountdown,
   onRetrySession,
   onOpenLeaderboard,
+  hasExtraTopRow = false,
 }: TimeAttackHUDProps) {
   const [saveFlash, setSaveFlash] = useState(false);
 
@@ -458,7 +460,9 @@ export function TimeAttackHUD({
         <div
           data-testid="time-attack-hud-bar"
           data-hud-mode="extended"
-          className="fixed top-12 left-[298px] right-[462px] z-20 pointer-events-none flex flex-col items-center gap-2"
+          className={`fixed left-[298px] right-[462px] z-20 pointer-events-none flex flex-col items-center gap-2 ${
+            hasExtraTopRow ? 'top-[78px]' : 'top-12'
+          }`}
         >
           <div className="pointer-events-auto w-fit max-w-full rounded-xl bg-[#0b0f17]/92 border border-slate-500/35 px-3 py-1.5 shadow-xl flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px]">
             <div className="flex items-center gap-1.5">

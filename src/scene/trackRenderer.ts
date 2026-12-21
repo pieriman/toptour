@@ -19,7 +19,9 @@ import {
   getBlockTotalLengthM,
   getNaturalTrackTerrainHeightAt,
   getTrackExtentM,
+  isTrackClosedLoop,
   localPointToWorld,
+  orderTrackBlocks,
   sanitizeTerrainProfile,
   sanitizeTerrainSeed,
   type BlockBarrierOverride,
@@ -30,6 +32,12 @@ import {
   type TrackBarrierMode,
   type TrackBlock,
 } from '../tracks/trackModel';
+import {
+  computeBrakeMarkerPlacements,
+  getBlockCurbCoverage,
+  hasNonFlatTrackTerrain,
+  type BlockCurbCoverage,
+} from '../tracks/trackRoadFeatures';
 import {
   getCachedCurbStripeTexture,
   getCachedRacingCurbTexture,
@@ -42,7 +50,7 @@ import type { GraphicStyle } from './graphicStyle';
 import { buildHorizonLandscape } from './horizonLandscape';
 import { buildTrackSceneryRenderer } from './trackSceneryRenderer';
 
-const DECK_Y_OFFSET = 0.035;
+export const DECK_Y_OFFSET = 0.035;
 
 export interface TrackRendererRig {
   group: THREE.Group;
@@ -182,18 +190,24 @@ function buildCurbStripGeometry(
   block: LocalTrackShape,
   sideSign: -1 | 1,
   segments: number,
-  yOffset = DECK_Y_OFFSET
+  yOffset = DECK_Y_OFFSET,
+  uStart = 0,
+  uEnd = 1
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
+  const u0 = Math.max(0, Math.min(1, uStart));
+  const u1 = Math.max(u0, Math.min(1, uEnd));
+  const subSegs = Math.max(2, Math.round(segments * (u1 - u0)));
+
   let cumLen = 0;
   let prevX = 0;
   let prevZ = 0;
 
-  for (let i = 0; i <= segments; i++) {
-    const u = i / segments;
+  for (let i = 0; i <= subSegs; i++) {
+    const u = u0 + (u1 - u0) * (i / subSegs);
     const c = evalLocalCenterline(block, u);
     if (i > 0) {
       cumLen += Math.hypot(c.x - prevX, c.z - prevZ);
@@ -224,7 +238,7 @@ function buildCurbStripGeometry(
       uvs.push(pt.uvU, cumLen / 3.2);
     }
 
-    if (i < segments) {
+    if (i < subSegs) {
       for (let j = 0; j < 2; j++) {
         const a = i * 3 + j;
         const b = a + 1;
@@ -242,6 +256,86 @@ function buildCurbStripGeometry(
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
+}
+
+/**
+ * Crisp white outer roadway edge line painted just inside the asphalt boundary.
+ */
+function buildEdgeLineStripGeometry(
+  block: LocalTrackShape,
+  sideSign: -1 | 1,
+  segments: number,
+  uStart = 0,
+  uEnd = 1,
+  yOffset = DECK_Y_OFFSET + 0.011
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  const u0 = Math.max(0, Math.min(1, uStart));
+  const u1 = Math.max(u0, Math.min(1, uEnd));
+  const subSegs = Math.max(2, Math.round(segments * (u1 - u0)));
+  const lineWidthM = 0.2;
+  const edgeInsetM = 0.12;
+
+  for (let i = 0; i <= subSegs; i++) {
+    const u = u0 + (u1 - u0) * (i / subSegs);
+    const c = evalLocalCenterline(block, u);
+    const tanBank = Math.abs(c.bankRad) > 1e-5 ? Math.tan(c.bankRad) : 0;
+
+    const wA = sideSign < 0 ? -c.halfW + edgeInsetM : c.halfW - edgeInsetM - lineWidthM;
+    const wB = sideSign < 0 ? -c.halfW + edgeInsetM + lineWidthM : c.halfW - edgeInsetM;
+
+    positions.push(c.x + c.rx * wA, c.y + wA * tanBank + yOffset, c.z + c.rz * wA);
+    positions.push(c.x + c.rx * wB, c.y + wB * tanBank + yOffset, c.z + c.rz * wB);
+
+    if (i < subSegs) {
+      const a = i * 2;
+      const b = a + 1;
+      const cIdx = a + 2;
+      const d = a + 3;
+      indices.push(a, b, cIdx);
+      indices.push(b, d, cIdx);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createBrakeMarkerTexture(distanceM: number, maxAnisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 320;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 512, 320);
+
+  // Outer motorsport border
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 18;
+  ctx.strokeRect(9, 9, 494, 302);
+
+  // Top & bottom thin red FIA accent strips
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(18, 18, 476, 20);
+  ctx.fillRect(18, 282, 476, 20);
+
+  // Bold high-contrast distance numeral
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '800 186px "Chakra Petch", "Arial Narrow", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(distanceM), 256, 168);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
 }
 
 /**
@@ -867,6 +961,44 @@ export function buildTrackRenderer(
       metalness: 0.04,
     })
   );
+  const edgeLineMat = trackBase(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.65,
+      metalness: 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      side: THREE.DoubleSide,
+    })
+  );
+  const brakeBoardBackMat = trackBase(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.65,
+      metalness: 0.35,
+    })
+  );
+  const brakeBoardPostMat = trackBase(
+    new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      roughness: 0.4,
+      metalness: 0.72,
+    })
+  );
+  const brakeBoardFrontMats = new Map<number, THREE.MeshStandardMaterial>();
+  for (const distM of [200, 150, 100, 50] as const) {
+    const tex = trackBase(createBrakeMarkerTexture(distM, maxAnisotropy));
+    const mat = trackBase(
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.52,
+        metalness: 0.04,
+      })
+    );
+    brakeBoardFrontMats.set(distM, mat);
+  }
+  const brakeBoardGeo = trackBase(new THREE.BoxGeometry(1.45, 0.92, 0.07));
   const postUnitGeo = trackBase(new THREE.BoxGeometry(0.11, 1.0, 0.12));
 
   interface BlockPostTransform {
@@ -888,6 +1020,10 @@ export function buildTrackRenderer(
 
   const blocksContainer = new THREE.Group();
   group.add(blocksContainer);
+  const brakeMarkersGroup = new THREE.Group();
+  group.add(brakeMarkersGroup);
+  let lastBrakeMarkersKey = '';
+  let brakeMarkersDisposables: Array<{ dispose: () => void }> = [];
   const blockEntries = new Map<string, BlockRenderEntry>();
   let guardrailPostsInst: THREE.InstancedMesh | null = null;
   let lastPostsKey = '';
@@ -950,10 +1086,11 @@ export function buildTrackRenderer(
     if (maxClearanceY <= 0.45) return;
 
     const entry = BLOCK_CATALOG[block.type];
+    const isUndulating = hasNonFlatTrackTerrain(track);
     const entryGroundWorldY = getNaturalTrackTerrainHeightAt(track, block.entryX, block.entryZ);
     const entryClearance = Math.abs(block.entryY - entryGroundWorldY);
-    const isGroundBanking = block.type === 'curve_banked' && entryClearance <= 0.45;
-    const isGroundUpRamp = entryClearance <= 0.45 && entry.elevationGainM > 0;
+    const isGroundBanking = block.type === 'curve_banked' && entryClearance <= 0.6;
+    const isGroundUpRamp = entryClearance <= 0.6 && entry.elevationGainM > 0;
 
     if (isGroundBanking) {
       // Solid concrete outer retaining wedge & underside for 12-deg banked curves on ground
@@ -977,7 +1114,19 @@ export function buildTrackRenderer(
       return;
     }
 
-    // Elevated viaduct deck: swept concrete soffit + girder edge beams + cylindrical piers down to valley floor
+    // Gentle undulating roadbed slightly above carved ground (0.45m..1.35m): solid concrete/embankment skirt, no awkward thin floating bridge slab
+    if (isUndulating && entry.elevationGainM === 0 && maxClearanceY <= 1.35) {
+      const skirtL = trackTmp(
+        buildEdgeSkirtGeometry(block, -1, segs, (lx, lz) => getGroundLocalY(lx, lz) - 0.55)
+      );
+      const skirtR = trackTmp(
+        buildEdgeSkirtGeometry(block, 1, segs, (lx, lz) => getGroundLocalY(lx, lz) - 0.55)
+      );
+      blockGroup.add(new THREE.Mesh(skirtL, concreteMat), new THREE.Mesh(skirtR, concreteMat));
+      return;
+    }
+
+    // Elevated viaduct deck: swept concrete soffit + girder edge beams + cylindrical piers anchored into soffit and valley floor
     const soffitGeo = trackTmp(
       buildParametricDeckGeometry(block, segs, 2, -0.24)
     );
@@ -995,8 +1144,7 @@ export function buildTrackRenderer(
       pz: number,
       deckLocalY: number,
       capYawRad: number,
-      capWidthM: number,
-      slopeRatioAbs: number
+      capWidthM: number
     ) => {
       const worldDeckY = block.entryY + deckLocalY;
       const wPt = localPointToWorld(block, px, 0, pz);
@@ -1004,33 +1152,34 @@ export function buildTrackRenderer(
       const pierClearance = worldDeckY - pierGroundWorldY;
       if (pierClearance <= 0.75) return;
 
-      const capSlopeDrop = Math.min(0.75, slopeRatioAbs * 0.8);
       const pierGroundLocalY = pierGroundWorldY - block.entryY;
-      const topClearanceDrop = 0.24 + capSlopeDrop;
-      const totalH = Math.max(0.4, pierClearance - topClearanceDrop);
+      // Tuck pillar top cleanly inside concrete soffit (-0.18m) and base firmly below sloped ground (-0.45m) so there is never a gap
+      const pierTopLocalY = deckLocalY - 0.18;
+      const pierBottomLocalY = pierGroundLocalY - 0.45;
+      const totalH = Math.max(0.5, pierTopLocalY - pierBottomLocalY);
       const pillar = new THREE.Mesh(
-        trackTmp(new THREE.CylinderGeometry(0.56, 0.72, totalH, 10)),
+        trackTmp(new THREE.CylinderGeometry(0.56, 0.74, totalH, 10)),
         concreteMat
       );
-      pillar.position.set(px, deckLocalY - topClearanceDrop - totalH * 0.5, pz);
+      pillar.position.set(px, pierBottomLocalY + totalH * 0.5, pz);
       pillar.castShadow = !isSoftwareGl;
       blockGroup.add(pillar);
 
-      // Ground footing plinth anchored squarely onto valley terrain underneath
+      // Ground footing plinth embedded cleanly onto valley terrain underneath
       const plinth = new THREE.Mesh(
-        trackTmp(new THREE.BoxGeometry(2.1, 0.36, 2.1)),
+        trackTmp(new THREE.BoxGeometry(2.2, 0.65, 2.2)),
         concretePlinthMat
       );
-      plinth.position.set(px, pierGroundLocalY + 0.12, pz);
+      plinth.position.set(px, pierGroundLocalY - 0.05, pz);
       plinth.rotation.y = capYawRad;
       blockGroup.add(plinth);
 
-      // Pier capital / crosshead beam recessed below soffit even on steep grades
+      // Pier capital / crosshead beam seated flush against underside of soffit
       const cap = new THREE.Mesh(
-        trackTmp(new THREE.BoxGeometry(capWidthM, 0.38, 1.3)),
+        trackTmp(new THREE.BoxGeometry(capWidthM, 0.42, 1.35)),
         concretePlinthMat
       );
-      cap.position.set(px, deckLocalY - topClearanceDrop - 0.19, pz);
+      cap.position.set(px, deckLocalY - 0.43, pz);
       cap.rotation.y = capYawRad;
       blockGroup.add(cap);
     };
@@ -1043,7 +1192,6 @@ export function buildTrackRenderer(
       const tanBank = Math.abs(c.bankRad) > 1e-5 ? Math.tan(c.bankRad) : 0;
       const roadW = c.halfW * 2;
       const capYaw = Math.atan2(-c.tx, -c.tz);
-      const slopeAbs = Math.abs(c.dydu) / Math.max(1, c.totalLenM);
 
       if (roadW >= 13) {
         const halfSpan = Math.min(c.halfW - 1.5, 4.2);
@@ -1055,13 +1203,12 @@ export function buildTrackRenderer(
             c.z + c.rz * w,
             c.y + w * tanBank,
             capYaw,
-            capW,
-            slopeAbs
+            capW
           );
         }
       } else {
         const capW = Math.min(roadW - 0.4, Math.max(4.0, roadW * 0.72));
-        placeViaductPierAt(c.x, c.z, c.y, capYaw, capW, slopeAbs);
+        placeViaductPierAt(c.x, c.z, c.y, capYaw, capW);
       }
     }
   }
@@ -1273,7 +1420,8 @@ export function buildTrackRenderer(
     track: CustomTrack,
     block: TrackBlock,
     bSpec: ReturnType<typeof getBlockBarrierSpec>,
-    terrainSigForSupports: string
+    terrainSigForSupports: string,
+    curbCoverage: BlockCurbCoverage
   ): string {
     const cSig = block.connector
       ? `${block.connector.endLocalX.toFixed(2)},${block.connector.endLocalY.toFixed(2)},${block.connector.endLocalZ.toFixed(2)},${block.connector.endYawDeltaRad.toFixed(3)},${block.connector.handleInM.toFixed(1)},${block.connector.handleOutM.toFixed(1)},${(block.connector.entrySlopeRatio ?? 0).toFixed(3)},${(block.connector.exitSlopeRatio ?? 0).toFixed(3)}`
@@ -1281,6 +1429,12 @@ export function buildTrackRenderer(
     const entry = BLOCK_CATALOG[block.type];
     const needsTerrainSupportsSig =
       bSpec.isElevated || entry.elevationGainM !== 0 || block.type === 'curve_banked' || Boolean(block.connector);
+    const covL = curbCoverage.left
+      ? `${curbCoverage.left.uStart.toFixed(2)}-${curbCoverage.left.uEnd.toFixed(2)}`
+      : 'n';
+    const covR = curbCoverage.right
+      ? `${curbCoverage.right.uStart.toFixed(2)}-${curbCoverage.right.uEnd.toFixed(2)}`
+      : 'n';
     return [
       block.type,
       block.isStart ? '1' : '0',
@@ -1300,6 +1454,8 @@ export function buildTrackRenderer(
       bSpec.rightBarrier ? '1' : '0',
       bSpec.isElevated ? '1' : '0',
       bSpec.barrierStyle,
+      covL,
+      covR,
       needsTerrainSupportsSig ? terrainSigForSupports : 'flat',
     ].join('|');
   }
@@ -1309,7 +1465,8 @@ export function buildTrackRenderer(
     block: TrackBlock,
     bSpec: ReturnType<typeof getBlockBarrierSpec>,
     structuralKey: string,
-    materialKey: string
+    materialKey: string,
+    curbCoverage: BlockCurbCoverage
   ): BlockRenderEntry {
     const entryDisposables: Array<{ dispose: () => void }> = [];
     const trackTmp = <T extends { dispose: () => void }>(item: T): T => {
@@ -1341,14 +1498,34 @@ export function buildTrackRenderer(
 
     for (const side of [-1, 1] as const) {
       const hasSideBarrier = side === -1 ? bSpec.leftBarrier : bSpec.rightBarrier;
+      const curbSpan = side === -1 ? curbCoverage.left : curbCoverage.right;
 
-      if (bSpec.hasCurbs) {
-        const curbGeo = trackTmp(buildCurbStripGeometry(block, side, segs));
+      if (curbSpan && curbSpan.uEnd - curbSpan.uStart > 0.01) {
+        const curbGeo = trackTmp(
+          buildCurbStripGeometry(block, side, segs, DECK_Y_OFFSET, curbSpan.uStart, curbSpan.uEnd)
+        );
         bg.add(new THREE.Mesh(curbGeo, curbMat));
+        // Resume crisp white outer edge line outside any partial exit curb runout
+        if (curbSpan.uStart > 0.02) {
+          const lineGeo = trackTmp(
+            buildEdgeLineStripGeometry(block, side, segs, 0, curbSpan.uStart)
+          );
+          bg.add(new THREE.Mesh(lineGeo, edgeLineMat));
+        }
+        if (curbSpan.uEnd < 0.98) {
+          const lineGeo = trackTmp(
+            buildEdgeLineStripGeometry(block, side, segs, curbSpan.uEnd, 1)
+          );
+          bg.add(new THREE.Mesh(lineGeo, edgeLineMat));
+        }
+      } else {
+        // White outer roadway edge line delineating the lane boundary
+        const lineGeo = trackTmp(buildEdgeLineStripGeometry(block, side, segs, 0, 1));
+        bg.add(new THREE.Mesh(lineGeo, edgeLineMat));
       }
 
       if (hasSideBarrier || bSpec.isElevated) {
-        const innerShoulder = bSpec.hasCurbs ? 0.36 : -0.04;
+        const innerShoulder = curbSpan && curbSpan.uStart === 0 && curbSpan.uEnd === 1 ? 0.36 : -0.04;
         const outerShoulder = hasSideBarrier ? bSpec.barrierOffsetM + 0.16 : 0.18;
         const shoulderGeo = trackTmp(
           buildShoulderStripGeometry(block, side, segs, innerShoulder, outerShoulder)
@@ -1461,12 +1638,31 @@ export function buildTrackRenderer(
       }
     }
 
+    const orderedBlocks = orderTrackBlocks(track.blocks);
+    const closedLoop = isTrackClosedLoop(track.blocks);
+    const trackBarrierMode: TrackBarrierMode = track.barrierMode ?? 'circuit';
+    const curbCoverageById = new Map<string, BlockCurbCoverage>();
+    for (let oi = 0; oi < orderedBlocks.length; oi++) {
+      const ob = orderedBlocks[oi];
+      curbCoverageById.set(
+        ob.id,
+        getBlockCurbCoverage(orderedBlocks, oi, closedLoop, trackBarrierMode, ob)
+      );
+    }
+
     const nextPickable: THREE.Object3D[] = [];
     const postKeyParts: string[] = [];
 
     for (const block of track.blocks) {
       const bSpec = getBlockBarrierSpec(track, block);
-      const structuralKey = buildBlockStructuralKey(track, block, bSpec, terrainSigForSupports);
+      const curbCoverage = curbCoverageById.get(block.id) ?? { left: null, right: null };
+      const structuralKey = buildBlockStructuralKey(
+        track,
+        block,
+        bSpec,
+        terrainSigForSupports,
+        curbCoverage
+      );
       const matKey = `${block.surfaceType}_${block.surfaceLevel}`;
 
       let entry = blockEntries.get(block.id);
@@ -1480,7 +1676,7 @@ export function buildTrackRenderer(
         if (entry) {
           disposeEntry(entry);
         }
-        entry = buildSingleBlockEntry(track, block, bSpec, structuralKey, matKey);
+        entry = buildSingleBlockEntry(track, block, bSpec, structuralKey, matKey, curbCoverage);
         blockEntries.set(block.id, entry);
       }
 
@@ -1538,6 +1734,58 @@ export function buildTrackRenderer(
     horizonLandscape.setBiome(biome);
     horizonLandscape.setTrackExtent(trackExtent);
     sceneryRig.setTrack(track);
+
+    // F1-style braking distance boards (200, 150, 100, 50m) strictly on straights > 200m
+    const brakeMarkers = computeBrakeMarkerPlacements(track);
+    const brakeKey = brakeMarkers
+      .map((m) => `${m.distanceM}:${m.x.toFixed(1)},${m.y.toFixed(1)},${m.z.toFixed(1)},${m.yawRad.toFixed(2)},${m.groundY.toFixed(1)}`)
+      .join('|');
+    if (brakeKey !== lastBrakeMarkersKey) {
+      lastBrakeMarkersKey = brakeKey;
+      while (brakeMarkersGroup.children.length > 0) {
+        brakeMarkersGroup.remove(brakeMarkersGroup.children[0]);
+      }
+      for (const d of brakeMarkersDisposables) {
+        d.dispose();
+      }
+      brakeMarkersDisposables = [];
+
+      for (const m of brakeMarkers) {
+        const markerGroup = new THREE.Group();
+        markerGroup.position.set(m.x, m.y, m.z);
+        markerGroup.rotation.y = m.yawRad;
+
+        const boardBottomY = 1.05;
+        const boardCenterY = boardBottomY + 0.46;
+        const frontMat = brakeBoardFrontMats.get(m.distanceM) ?? brakeBoardBackMat;
+        // BoxGeometry material order: +X, -X, +Y, -Y, +Z (front facing oncoming driver), -Z
+        const board = new THREE.Mesh(brakeBoardGeo, [
+          brakeBoardBackMat,
+          brakeBoardBackMat,
+          brakeBoardBackMat,
+          brakeBoardBackMat,
+          frontMat,
+          brakeBoardBackMat,
+        ]);
+        board.position.set(0, boardCenterY, 0);
+        board.castShadow = !isSoftwareGl;
+        markerGroup.add(board);
+
+        // Twin galvanized steel posts anchored solidly down into ground/shoulder
+        const postBottomLocal = Math.min(-0.35, m.groundY - m.y - 0.35);
+        const postTopLocal = boardBottomY + 0.85;
+        const postH = Math.max(1.2, postTopLocal - postBottomLocal);
+        const postGeo = new THREE.CylinderGeometry(0.045, 0.055, postH, 8);
+        brakeMarkersDisposables.push(postGeo);
+        for (const px of [-0.52, 0.52]) {
+          const post = new THREE.Mesh(postGeo, brakeBoardPostMat);
+          post.position.set(px, postBottomLocal + postH * 0.5, -0.04);
+          markerGroup.add(post);
+        }
+
+        brakeMarkersGroup.add(markerGroup);
+      }
+    }
   }
 
   const _baseColor = new THREE.Color();
@@ -1680,6 +1928,13 @@ export function buildTrackRenderer(
     }
     pendingTerrainTrack = null;
     clearBlocks();
+    while (brakeMarkersGroup.children.length > 0) {
+      brakeMarkersGroup.remove(brakeMarkersGroup.children[0]);
+    }
+    for (const d of brakeMarkersDisposables) {
+      d.dispose();
+    }
+    brakeMarkersDisposables = [];
     if (terrainGeoDisposable) {
       terrainGeoDisposable.dispose();
       terrainGeoDisposable = null;

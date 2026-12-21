@@ -90,6 +90,10 @@ import {
 } from './academy/academyStorage';
 import type { EditorPointerResolution } from './scene/trackEditorScene';
 import {
+  conformBlockToTerrain,
+  liftTrackAboveFlatGround,
+} from './tracks/trackRoadFeatures';
+import {
   migrateLegacyLocalStorageGhosts,
   putGhostInIndexedDb,
 } from './race/ghostIndexedDb';
@@ -174,7 +178,18 @@ import {
   saveTrackToStorage,
 } from './tracks/trackStorage';
 import { RealMapPicker } from './realMaps/RealMapPicker';
-import { loadSavedRealWorldTracks } from './realMaps/realMapStorage';
+import {
+  deleteSavedRealWorldTrack,
+  hydrateRealWorldTracksFromIndexedDB,
+  loadSavedRealWorldTracks,
+  saveRealWorldTrackAsync,
+} from './realMaps/realMapStorage';
+import {
+  computeRealTrackLayoutHash,
+  createRealTrackMetadataProxy,
+  realWeatherToEnvironmentConfig,
+  type RealTrackNavSnapshot,
+} from './realMaps/realTrackNavModel';
 import {
   DEFAULT_ROAD_IMPERFECTION_SETTINGS,
   type RealMapScenario,
@@ -217,10 +232,14 @@ export default function App() {
   const [activeStudioView, setActiveStudioView] = useState<'none' | 'garage' | 'workshop'>('none');
   const [studioReturnTarget, setStudioReturnTarget] = useState<'menu' | 'sim'>('menu');
   const [realMapOpen, setRealMapOpen] = useState<boolean>(false);
-  const [realWorldDraftCount, setRealWorldDraftCount] = useState<number>(
-    () => loadSavedRealWorldTracks().length
+  const [savedRealWorldTracks, setSavedRealWorldTracks] = useState<RealWorldTrackData[]>(() =>
+    loadSavedRealWorldTracks()
   );
+  const realWorldDraftCount = savedRealWorldTracks.length;
   const [activeRealWorldTrack, setActiveRealWorldTrack] = useState<RealWorldTrackData | null>(null);
+  const [realWeatherSyncEnabled, setRealWeatherSyncEnabled] = useState<boolean>(true);
+  const [realTrackNav, setRealTrackNav] = useState<RealTrackNavSnapshot | null>(null);
+  const [realTrackSaveFlash, setRealTrackSaveFlash] = useState<string | null>(null);
   const [roadImperfections, setRoadImperfections] = useState<RoadImperfectionSettings>(
     DEFAULT_ROAD_IMPERFECTION_SETTINGS
   );
@@ -366,9 +385,24 @@ export default function App() {
     () => computeTrackContentSignature(customTrack),
     [customTrack]
   );
+  const isUsingRealWorldTrack = Boolean(
+    activeRealWorldTrack &&
+      (appMode === 'real_world_drive' || appMode === 'track_drive' || appMode === 'time_attack')
+  );
+  const activeTimingTrackId =
+    isUsingRealWorldTrack && activeRealWorldTrack
+      ? activeRealWorldTrack.id
+      : customTrack.id;
+  const activeTimingTrackName =
+    isUsingRealWorldTrack && activeRealWorldTrack
+      ? activeRealWorldTrack.config.name
+      : customTrack.name;
   const currentTrackLayoutHash = useMemo(
-    () => computeTrackLayoutHash(customTrack),
-    [customTrack]
+    () =>
+      isUsingRealWorldTrack && activeRealWorldTrack
+        ? activeRealWorldTrack.layoutHash ?? computeRealTrackLayoutHash(activeRealWorldTrack)
+        : computeTrackLayoutHash(customTrack),
+    [isUsingRealWorldTrack, activeRealWorldTrack, customTrack]
   );
   const hasUnsavedChanges = currentTrackSignature !== savedBaseline.signature;
 
@@ -377,13 +411,22 @@ export default function App() {
     [vehicleSetup]
   );
 
-  // Hydrate 20Hz ghost recordings from IndexedDB & migrate legacy localStorage ghosts once
+  // Hydrate 20Hz ghost recordings and full real-world tracks from IndexedDB once
   useEffect(() => {
     let cancelled = false;
     migrateLegacyLocalStorageGhosts()
       .then((loaded) => {
         if (!cancelled) {
           setGhostsById(loaded);
+        }
+      })
+      .catch(() => {
+        // Ignore IDB errors in restricted environments
+      });
+    hydrateRealWorldTracksFromIndexedDB()
+      .then((rows) => {
+        if (!cancelled) {
+          setSavedRealWorldTracks(rows);
         }
       })
       .catch(() => {
@@ -398,15 +441,15 @@ export default function App() {
     () =>
       getTrackDualRecords(
         leaderboardEntries,
-        customTrack.id,
+        activeTimingTrackId,
         currentTrackLayoutHash,
         activeSetupSignature
       ),
-    [leaderboardEntries, customTrack.id, currentTrackLayoutHash, activeSetupSignature]
+    [leaderboardEntries, activeTimingTrackId, currentTrackLayoutHash, activeSetupSignature]
   );
 
   const currentAbGhostId =
-    abGhostPointers[getTrackTimingKey(customTrack.id, currentTrackLayoutHash)] ?? null;
+    abGhostPointers[getTrackTimingKey(activeTimingTrackId, currentTrackLayoutHash)] ?? null;
 
   const resolvedTrackGhosts = useMemo(
     () =>
@@ -414,7 +457,7 @@ export default function App() {
         mode: ghostMode,
         ghostsById,
         entries: currentTrackDualRecords.entries,
-        trackId: customTrack.id,
+        trackId: activeTimingTrackId,
         trackLayoutHash: currentTrackLayoutHash,
         setupSignature: activeSetupSignature,
         abGhostId: currentAbGhostId,
@@ -423,7 +466,7 @@ export default function App() {
       ghostMode,
       ghostsById,
       currentTrackDualRecords.entries,
-      customTrack.id,
+      activeTimingTrackId,
       currentTrackLayoutHash,
       activeSetupSignature,
       currentAbGhostId,
@@ -644,6 +687,8 @@ export default function App() {
       if (appMode === 'academy') {
         setEnvironmentConfig(DEFAULT_ENVIRONMENT_CONFIG);
       }
+      setActiveRealWorldTrack(null);
+      setRealTrackNav(null);
       const cloned = cloneTrack(track);
       const isSaved = savedTracks.some((s) => s.id === cloned.id);
       setCustomTrack(cloned);
@@ -677,6 +722,8 @@ export default function App() {
       if (appMode === 'academy') {
         setEnvironmentConfig(DEFAULT_ENVIRONMENT_CONFIG);
       }
+      setActiveRealWorldTrack(null);
+      setRealTrackNav(null);
       const cloned = cloneTrack(track);
       const isSaved = savedTracks.some((s) => s.id === cloned.id);
       setCustomTrack(cloned);
@@ -700,30 +747,107 @@ export default function App() {
     [appMode, savedTracks]
   );
 
-  const handleDriveRealWorldTrack = useCallback((track: RealWorldTrackData) => {
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    setActiveRealWorldTrack(track);
-    setRealWorldDraftCount(loadSavedRealWorldTracks().length);
-    setRealMapOpen(false);
-    setPauseMenuOpen(false);
-    setSimPaused(false);
-    setActiveStudioView('none');
-    setEnvOpen(false);
-    setLapBanner(null);
-    setAppMode('real_world_drive');
-    setSimActive(true);
-    if (track.weather) {
-      setPendingWeatherSuggestion({
-        weather: track.weather.weather,
-        temperatureC: track.weather.temperatureC,
-        windSpeedKmh: track.weather.windSpeedKmh,
-        windDirectionDeg: track.weather.windDirectionDeg,
-        summaryLabel: `${track.weather.temperatureC}°C · ${track.weather.weatherLabel}`,
-      });
-    }
+  const handleChangeEnvironmentManual = useCallback((next: EnvironmentConfig) => {
+    setEnvironmentConfig(next);
+    setRealWeatherSyncEnabled(false);
   }, []);
+
+  const handleToggleRealWeatherSync = useCallback(() => {
+    setRealWeatherSyncEnabled((prev) => {
+      const next = !prev;
+      if (next && activeRealWorldTrack?.weather) {
+        const patch = realWeatherToEnvironmentConfig(activeRealWorldTrack.weather);
+        setEnvironmentConfig((cur) => ({ ...cur, ...patch }));
+      }
+      return next;
+    });
+  }, [activeRealWorldTrack]);
+
+  const handleSaveActiveRealWorldTrack = useCallback(() => {
+    if (!activeRealWorldTrack) return;
+    const stamped: RealWorldTrackData = {
+      ...activeRealWorldTrack,
+      layoutHash:
+        activeRealWorldTrack.layoutHash ?? computeRealTrackLayoutHash(activeRealWorldTrack),
+    };
+    setActiveRealWorldTrack(stamped);
+    setRealTrackSaveFlash('Salvata (IDB)!');
+    window.setTimeout(() => setRealTrackSaveFlash(null), 2200);
+    void saveRealWorldTrackAsync(stamped).then((rows) => {
+      setSavedRealWorldTracks(rows);
+    });
+  }, [activeRealWorldTrack]);
+
+  const handleDeleteRealWorldTrack = useCallback((id: string) => {
+    const next = deleteSavedRealWorldTrack(id);
+    setSavedRealWorldTracks(next);
+    setActiveRealWorldTrack((prev) => (prev?.id === id ? null : prev));
+  }, []);
+
+  const handleLaunchRealWorldTimeAttack = useCallback(
+    (
+      track: RealWorldTrackData,
+      openWorkshopFirst: boolean,
+      preferredGhostMode: GhostSelectionMode = 'absolute'
+    ) => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      const stamped: RealWorldTrackData = {
+        ...track,
+        layoutHash: track.layoutHash ?? computeRealTrackLayoutHash(track),
+      };
+      setActiveRealWorldTrack(stamped);
+      if (stamped.weather && realWeatherSyncEnabled) {
+        const patch = realWeatherToEnvironmentConfig(stamped.weather);
+        setEnvironmentConfig((cur) => ({ ...cur, ...patch }));
+      }
+      setPendingWeatherSuggestion(null);
+      setGhostMode(preferredGhostMode);
+      setCameraMode('cockpit');
+      setPauseMenuOpen(false);
+      setSimPaused(false);
+      setEnvOpen(false);
+      setStudioReturnTarget('sim');
+      setActiveStudioView(openWorkshopFirst ? 'workshop' : 'none');
+      setLapBanner(null);
+      setTimeAttackLaunchState(openWorkshopFirst ? 'staging' : 'countdown_and_race');
+      setAppMode('time_attack');
+      setRaceSessionNonce((n) => n + 1);
+      setSimActive(true);
+    },
+    [realWeatherSyncEnabled]
+  );
+
+  const handleDriveRealWorldTrack = useCallback(
+    (track: RealWorldTrackData) => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      const stamped: RealWorldTrackData = {
+        ...track,
+        layoutHash: track.layoutHash ?? computeRealTrackLayoutHash(track),
+      };
+      setActiveRealWorldTrack(stamped);
+      setSavedRealWorldTracks(loadSavedRealWorldTracks());
+      setRealMapOpen(false);
+      setPauseMenuOpen(false);
+      setSimPaused(false);
+      setActiveStudioView('none');
+      setEnvOpen(false);
+      setLapBanner(null);
+      setAppMode('real_world_drive');
+      setSimActive(true);
+      if (stamped.weather && realWeatherSyncEnabled) {
+        const patch = realWeatherToEnvironmentConfig(stamped.weather);
+        setEnvironmentConfig((cur) => ({ ...cur, ...patch }));
+        setPendingWeatherSuggestion(null);
+      } else {
+        setPendingWeatherSuggestion(null);
+      }
+    },
+    [realWeatherSyncEnabled]
+  );
 
   const handleStartCountdownFromStaging = useCallback(() => {
     setPauseMenuOpen(false);
@@ -1427,23 +1551,37 @@ export default function App() {
         terrainProfile: profile,
         terrainSeed: sanitizeTerrainSeed(customTrack.terrainSeed),
       };
+      let liftedTrackM = 0;
       setCustomTrack((prev) => {
         if ((prev.terrainProfile ?? 'flat') === profile) return prev;
         pushHistory(prev);
-        return {
+        let nextTrack: CustomTrack = {
           ...prev,
           terrainProfile: profile,
           terrainSeed: sanitizeTerrainSeed(prev.terrainSeed),
           updatedAt: Date.now(),
         };
+        if (profile === 'flat') {
+          const lifted = liftTrackAboveFlatGround(nextTrack);
+          nextTrack = lifted.track;
+          liftedTrackM = lifted.shiftedY;
+        }
+        return nextTrack;
       });
       if (profile !== 'flat') {
         setEditorFollowTerrain(true);
       }
-      setFreeDrawNodes((prev) =>
-        prev.map((n) =>
+      setFreeDrawNodes((prev) => {
+        const minManualY = prev.reduce(
+          (minY, n) => (n.manualY ? Math.min(minY, n.y) : minY),
+          0
+        );
+        const manualLift = profile === 'flat' && minManualY < 0 ? -minManualY : 0;
+        return prev.map((n) =>
           n.manualY
-            ? n
+            ? manualLift > 0
+              ? { ...n, y: clampTrackElevationM(n.y + manualLift) }
+              : n
             : {
                 ...n,
                 y: clampTrackElevationM(
@@ -1451,10 +1589,12 @@ export default function App() {
                     10
                 ),
               }
-        )
-      );
+        );
+      });
       setEditorStatusBanner(
-        `Profilo terreno impostato: ${TRACK_TERRAIN_PROFILE_CATALOG[profile].label}.`
+        profile === 'flat' && liftedTrackM > 0.05
+          ? `Profilo terreno impostato: ${TRACK_TERRAIN_PROFILE_CATALOG[profile].label} (tracciato sollevato di +${liftedTrackM.toFixed(1)}m per evitare tratti sotto terra).`
+          : `Profilo terreno impostato: ${TRACK_TERRAIN_PROFILE_CATALOG[profile].label}.`
       );
     },
     [customTrack, pushHistory]
@@ -1599,10 +1739,11 @@ export default function App() {
       entryY: number,
       entryZ: number,
       entryYawRad: number,
-      entryWidthM: RoadWidthOption
+      entryWidthM: RoadWidthOption,
+      preserveEntryY = false
     ): CustomTrack => {
       pushHistory(prev);
-      const newBlock: TrackBlock = {
+      const rawBlock: TrackBlock = {
         id: `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         type: editorBlockType,
         entryX,
@@ -1620,10 +1761,21 @@ export default function App() {
           : {}),
       };
 
+      const newBlock =
+        editorFollowTerrain && editorElevation === 0
+          ? conformBlockToTerrain(prev, rawBlock, { preserveEntryY })
+          : rawBlock;
+
       const normalizedBlocks =
         editorBlockType === 'start'
           ? prev.blocks.map((b) =>
-              b.type === 'start' ? { ...b, type: 'straight' as const } : b
+              b.type === 'start' || b.isStart
+                ? {
+                    ...b,
+                    type: b.type === 'start' ? ('straight' as const) : b.type,
+                    isStart: undefined,
+                  }
+                : b
             )
           : prev.blocks;
 
@@ -1642,6 +1794,8 @@ export default function App() {
       brushSurface,
       brushLevel,
       editorBarrierOverride,
+      editorFollowTerrain,
+      editorElevation,
     ]
   );
 
@@ -1685,7 +1839,8 @@ export default function App() {
         snap.entryY,
         snap.entryZ,
         snap.entryYawRad,
-        snap.entryWidthM
+        snap.entryWidthM,
+        true
       );
     });
   }, [
@@ -1830,7 +1985,8 @@ export default function App() {
           p.entryY,
           p.entryZ,
           p.entryYawRad,
-          p.entryWidthM
+          p.entryWidthM,
+          Boolean(p.snappedPort)
         );
       });
     },
@@ -2101,14 +2257,18 @@ export default function App() {
   const isAcademyMode = appMode === 'academy';
   const isRealWorldDriveMode = appMode === 'real_world_drive';
   const currentStreetName = useMemo(() => {
-    if (!simActive || (appMode !== 'track_drive' && appMode !== 'time_attack')) {
+    if (!simActive) return null;
+    if (isUsingRealWorldTrack) {
+      return realTrackNav?.streetName ?? null;
+    }
+    if (appMode !== 'track_drive' && appMode !== 'time_attack') {
       return null;
     }
     return findTrackStreetNameAt(customTrack, telemetry.posX, telemetry.posZ);
-  }, [simActive, appMode, customTrack, telemetry.posX, telemetry.posZ]);
+  }, [simActive, isUsingRealWorldTrack, realTrackNav, appMode, customTrack, telemetry.posX, telemetry.posZ]);
   const bestLapSecForTrack =
     currentTrackDualRecords.absoluteRecord?.bestLapSec ??
-    findRecordForTrackLayout(timeAttackRecords, customTrack.id, currentTrackLayoutHash)
+    findRecordForTrackLayout(timeAttackRecords, activeTimingTrackId, currentTrackLayoutHash)
       ?.bestLapSec ??
     null;
   const bestSetupLapSecForTrack = currentTrackDualRecords.setupRecord?.bestLapSec ?? null;
@@ -2116,7 +2276,10 @@ export default function App() {
 
   const leaderboardModalTrack = leaderboardTrackTarget;
   const leaderboardModalHash = leaderboardModalTrack
-    ? computeTrackLayoutHash(leaderboardModalTrack)
+    ? 'realWorldLayoutHash' in leaderboardModalTrack &&
+      typeof leaderboardModalTrack.realWorldLayoutHash === 'string'
+      ? leaderboardModalTrack.realWorldLayoutHash
+      : computeTrackLayoutHash(leaderboardModalTrack)
     : '';
   const leaderboardModalDual = leaderboardModalTrack
     ? getTrackDualRecords(
@@ -2203,6 +2366,7 @@ export default function App() {
         onManualGhostSaved={handleManualGhostSaved}
         onAcademyState={setAcademyRuntime}
         onAcademyCompleted={handleAcademyCompleted}
+        onRealTrackNavUpdate={setRealTrackNav}
         onToggleCamera={handleToggleCamera}
         onResetVehicle={handleResetVehicle}
         onRightVehicle={handleRightVehicle}
@@ -2245,6 +2409,7 @@ export default function App() {
           academyProgress={academyProgress}
           externalOverlayOpen={activeStudioView !== 'none' || realMapOpen}
           realWorldDraftCount={realWorldDraftCount}
+          realWorldTracks={savedRealWorldTracks}
           onEnterFreeLab={handleEnterFreeLab}
           onOpenGarage={() => handleOpenStudioFromMenu('garage')}
           onOpenWorkshop={() => handleOpenStudioFromMenu('workshop')}
@@ -2254,6 +2419,9 @@ export default function App() {
           }}
           onLaunchTimeAttack={handleLaunchTimeAttack}
           onLaunchTrackDrive={handleLaunchTrackDriveFromMenu}
+          onLaunchRealWorldTimeAttack={handleLaunchRealWorldTimeAttack}
+          onLaunchRealWorldDrive={handleDriveRealWorldTrack}
+          onDeleteRealWorldTrack={handleDeleteRealWorldTrack}
           onImportJsonText={handleImportJsonText}
           onOpenLeaderboard={(track) => setLeaderboardTrackTarget(cloneTrack(track))}
           onLaunchAcademyLesson={handleLaunchAcademyLesson}
@@ -2587,20 +2755,46 @@ export default function App() {
                 <span>Lezioni Accademia</span>
               </button>
             ) : isTimeAttackMode ? (
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="btn-change-time-attack-track"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  handleOpenMainMenu('time_attack_setup');
-                }}
-                title="Scegli un'altra pista per la Corsa contro il Tempo"
-                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-              >
-                <Flag className="w-3.5 h-3.5" />
-                <span>Cambia Pista</span>
-              </button>
+              <>
+                {isUsingRealWorldTrack && activeRealWorldTrack?.weather && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="btn-real-weather-sync-toggle"
+                    aria-pressed={realWeatherSyncEnabled}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      handleToggleRealWeatherSync();
+                    }}
+                    title={`Meteo reale rilevato da Open-Meteo: ${activeRealWorldTrack.weather.temperatureC}°C · ${activeRealWorldTrack.weather.weatherLabel} · Vento ${activeRealWorldTrack.weather.windSpeedKmh} km/h`}
+                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                      realWeatherSyncEnabled
+                        ? 'bg-sky-500/90 hover:bg-sky-400 text-slate-950 border-sky-300/70'
+                        : 'bg-[#0b0f17]/88 hover:bg-slate-800 text-slate-200 border-slate-400/30'
+                    }`}
+                  >
+                    <CloudSun className="w-3.5 h-3.5" />
+                    <span>
+                      Meteo Reale: {realWeatherSyncEnabled ? 'ON' : 'OFF'}
+                      {realWeatherSyncEnabled ? ` (${activeRealWorldTrack.weather.temperatureC}°C)` : ''}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-change-time-attack-track"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    handleOpenMainMenu('time_attack_setup');
+                  }}
+                  title="Scegli un'altra pista per la Corsa contro il Tempo"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                >
+                  <Flag className="w-3.5 h-3.5" />
+                  <span>Cambia Pista</span>
+                </button>
+              </>
             ) : isRealWorldDriveMode ? (
               <>
                 <div
@@ -2713,6 +2907,44 @@ export default function App() {
                       : `${roadImperfections.roughnessPct}%`}
                   </span>
                 </div>
+                {activeRealWorldTrack?.weather && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="btn-real-weather-sync-toggle"
+                    aria-pressed={realWeatherSyncEnabled}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      handleToggleRealWeatherSync();
+                    }}
+                    title={`Meteo reale rilevato da Open-Meteo: ${activeRealWorldTrack.weather.temperatureC}°C · ${activeRealWorldTrack.weather.weatherLabel} · Vento ${activeRealWorldTrack.weather.windSpeedKmh} km/h`}
+                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                      realWeatherSyncEnabled
+                        ? 'bg-sky-500/90 hover:bg-sky-400 text-slate-950 border-sky-300/70'
+                        : 'bg-[#0b0f17]/88 hover:bg-slate-800 text-slate-200 border-slate-400/30'
+                    }`}
+                  >
+                    <CloudSun className="w-3.5 h-3.5" />
+                    <span>
+                      Meteo Reale: {realWeatherSyncEnabled ? 'ON' : 'OFF'}
+                      {realWeatherSyncEnabled ? ` (${activeRealWorldTrack.weather.temperatureC}°C)` : ''}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-hud-save-real-track"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    handleSaveActiveRealWorldTrack();
+                  }}
+                  title="Salva questa pista reale in archivio locale (IndexedDB) per Time Attack e Ghost"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-sky-600/90 hover:bg-sky-500 text-white transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{realTrackSaveFlash ?? 'Salva Pista Reale'}</span>
+                </button>
                 <button
                   type="button"
                   tabIndex={-1}
@@ -2799,7 +3031,7 @@ export default function App() {
               wiperMode={wiperMode}
               headlightsOn={headlightsOn}
               hudVisible={hudMode === 'extended'}
-              onChangeConfig={setEnvironmentConfig}
+              onChangeConfig={handleChangeEnvironmentManual}
               onCycleWipers={handleCycleWipers}
               onToggleHeadlights={handleToggleHeadlights}
               onClose={() => setEnvOpen(false)}
@@ -2809,7 +3041,7 @@ export default function App() {
           {(isCustomDriveMode || isTimeAttackMode) && (
             <TimeAttackHUD
               appMode={appMode}
-              trackName={customTrack.name}
+              trackName={activeTimingTrackName}
               raceLiveState={raceLiveState}
               activeGhost={resolvedTrackGhosts.activeGhost}
               ghostMode={ghostMode}
@@ -2827,7 +3059,14 @@ export default function App() {
               onSaveGhostNow={handleSaveGhostNow}
               onStartCountdown={handleStartCountdownFromStaging}
               onRetrySession={handleRetryRaceSession}
-              onOpenLeaderboard={() => setLeaderboardTrackTarget(cloneTrack(customTrack))}
+              onOpenLeaderboard={() =>
+                setLeaderboardTrackTarget(
+                  isUsingRealWorldTrack && activeRealWorldTrack
+                    ? createRealTrackMetadataProxy(activeRealWorldTrack)
+                    : cloneTrack(customTrack)
+                )
+              }
+              hasExtraTopRow={isTimeAttackMode && isUsingRealWorldTrack}
             />
           )}
 
@@ -2905,6 +3144,9 @@ export default function App() {
             onToggleAbs={handleToggleAbs}
             onToggleTcs={handleToggleTcs}
             onToggleEsp={handleToggleEsp}
+            hasExtraTopRow={
+              isRealWorldDriveMode || (isTimeAttackMode && isUsingRealWorldTrack)
+            }
           />
 
           {!isAcademyMode && activeStudioView === 'none' && (
@@ -2912,11 +3154,13 @@ export default function App() {
               appMode={appMode}
               hudMode={hudMode}
               customTrack={customTrack}
+              realWorldTrack={isUsingRealWorldTrack ? activeRealWorldTrack : null}
               telemetry={telemetry}
               raceLiveState={raceLiveState}
               ghostVisible={ghostMode !== 'off'}
               envOpen={envOpen}
               streetName={currentStreetName}
+              rallyPaceNote={isUsingRealWorldTrack ? realTrackNav?.pacenote ?? null : null}
             />
           )}
 
@@ -2976,12 +3220,12 @@ export default function App() {
           roadImperfections={roadImperfections}
           onChangeRoadImperfections={setRoadImperfections}
           onClose={() => {
-            setRealWorldDraftCount(loadSavedRealWorldTracks().length);
+            setSavedRealWorldTracks(loadSavedRealWorldTracks());
             setRealMapOpen(false);
           }}
           onSavedDraft={(draft) => {
             setActiveRealWorldTrack(draft);
-            setRealWorldDraftCount(loadSavedRealWorldTracks().length);
+            setSavedRealWorldTracks(loadSavedRealWorldTracks());
           }}
           onDriveTrack={handleDriveRealWorldTrack}
         />

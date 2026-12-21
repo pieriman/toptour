@@ -231,18 +231,39 @@ export function sampleCatmullRomCurve(
     const smoothRadiusM = Math.max(4, followTerrain.smoothRadiusM ?? 10);
     for (let i = 0; i < total; i++) {
       const arcI = arcs[i];
-      let wSum = 0;
-      let ySum = 0;
-      for (let j = 0; j < total; j++) {
-        let dArc = Math.abs(arcs[j] - arcI);
-        if (effectiveClosed && totalArcM > 1) {
-          dArc = Math.min(dArc, totalArcM - dArc);
+      let wSum = 1.0; // center sample j = i has dArc = 0 -> w = 1
+      let ySum = rawGround[i];
+
+      // Walk backward within smoothRadiusM
+      for (let step = 1; step < total; step++) {
+        let j = i - step;
+        if (j < 0) {
+          if (!effectiveClosed) break;
+          j += total - 1;
         }
-        if (dArc > smoothRadiusM) continue;
+        let dArc = arcI - arcs[j];
+        if (dArc < 0) dArc += totalArcM;
+        if (dArc > smoothRadiusM) break;
         const w = 0.5 * (1 + Math.cos((Math.PI * dArc) / smoothRadiusM));
         wSum += w;
         ySum += rawGround[j] * w;
       }
+
+      // Walk forward within smoothRadiusM
+      for (let step = 1; step < total; step++) {
+        let j = i + step;
+        if (j >= total) {
+          if (!effectiveClosed) break;
+          j -= total - 1;
+        }
+        let dArc = arcs[j] - arcI;
+        if (dArc < 0) dArc += totalArcM;
+        if (dArc > smoothRadiusM) break;
+        const w = 0.5 * (1 + Math.cos((Math.PI * dArc) / smoothRadiusM));
+        wSum += w;
+        ySum += rawGround[j] * w;
+      }
+
       const smoothTerrainY = wSum > 1e-6 ? ySum / wSum : rawGround[i];
       raw[i].y = clampY(smoothTerrainY + raw[i].y);
     }

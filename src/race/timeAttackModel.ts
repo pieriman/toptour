@@ -736,6 +736,21 @@ export function findGhostForTrackLayout(
   return null;
 }
 
+/**
+ * Pure validator checking whether a GhostRecording is structurally playable
+ * and strictly belongs to the given track ID and layout hash (works identically
+ * for preset, editor, real-world, and exported/re-imported tracks).
+ */
+export function isGhostMatchingTrack(
+  ghost: GhostRecording | null | undefined,
+  trackId: string,
+  trackLayoutHash: string
+): ghost is GhostRecording {
+  if (!ghost || !trackId || !trackLayoutHash) return false;
+  if (!Array.isArray(ghost.samples) || ghost.samples.length < 2) return false;
+  return ghost.trackId === trackId && ghost.trackLayoutHash === trackLayoutHash;
+}
+
 export function countArchivedRecordsForTrack(
   records: Record<string, TimeAttackRecord>,
   trackId: string,

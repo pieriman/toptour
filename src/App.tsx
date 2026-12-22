@@ -611,6 +611,8 @@ export default function App() {
       temperatureC: lesson.recommendedEnv.temperatureC,
       windSpeedKmh: 0,
       windDirectionDeg: 0,
+      lightingMode: 'standard',
+      manualTimeMinutes: 720,
     });
     if (lesson.recommendedDrivetrain || lesson.recommendedAids || lesson.recommendedTire) {
       setVehicleSetup((prev) => ({
@@ -747,9 +749,25 @@ export default function App() {
     [appMode, savedTracks]
   );
 
-  const handleChangeEnvironmentManual = useCallback((next: EnvironmentConfig) => {
-    setEnvironmentConfig(next);
-    setRealWeatherSyncEnabled(false);
+  const handleChangeEnvironmentManual = useCallback(
+    (next: EnvironmentConfig) => {
+      const weatherChanged =
+        environmentConfig.weather !== next.weather ||
+        environmentConfig.temperatureC !== next.temperatureC ||
+        environmentConfig.windSpeedKmh !== next.windSpeedKmh ||
+        environmentConfig.windDirectionDeg !== next.windDirectionDeg;
+      setEnvironmentConfig(next);
+      if (weatherChanged) {
+        setRealWeatherSyncEnabled(false);
+      }
+    },
+    [environmentConfig]
+  );
+
+  const handleNightRecommendChange = useCallback((recommend: boolean) => {
+    if (recommend) {
+      setHeadlightsOn(true);
+    }
   }, []);
 
   const handleToggleRealWeatherSync = useCallback(() => {
@@ -931,7 +949,11 @@ export default function App() {
       setLeaderboardEntries(repoRes.allEntries);
       setTimeAttackRecords(loadTimeAttackRecords());
 
-      if (appMode === 'time_attack' || appMode === 'track_drive') {
+      if (
+        appMode === 'time_attack' ||
+        appMode === 'track_drive' ||
+        appMode === 'real_world_drive'
+      ) {
         setLapBanner({
           id: Date.now() + Math.random(),
           lapNumber: payload.lapNumber,
@@ -2367,6 +2389,7 @@ export default function App() {
         onAcademyState={setAcademyRuntime}
         onAcademyCompleted={handleAcademyCompleted}
         onRealTrackNavUpdate={setRealTrackNav}
+        onNightRecommendChange={handleNightRecommendChange}
         onToggleCamera={handleToggleCamera}
         onResetVehicle={handleResetVehicle}
         onRightVehicle={handleRightVehicle}
@@ -2820,14 +2843,17 @@ export default function App() {
                         aria-pressed={active}
                         onClick={(e) => {
                           e.currentTarget.blur();
-                          setActiveRealWorldTrack((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  config: { ...prev.config, scenario: opt.id },
-                                }
-                              : prev
-                          );
+                          setActiveRealWorldTrack((prev) => {
+                            if (!prev) return prev;
+                            const next: RealWorldTrackData = {
+                              ...prev,
+                              config: { ...prev.config, scenario: opt.id },
+                            };
+                            return {
+                              ...next,
+                              layoutHash: computeRealTrackLayoutHash(next),
+                            };
+                          });
                         }}
                         className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
                           active
@@ -3031,6 +3057,17 @@ export default function App() {
               wiperMode={wiperMode}
               headlightsOn={headlightsOn}
               hudVisible={hudMode === 'extended'}
+              solarLatDeg={
+                isUsingRealWorldTrack && activeRealWorldTrack
+                  ? activeRealWorldTrack.originLat
+                  : undefined
+              }
+              solarLonDeg={
+                isUsingRealWorldTrack && activeRealWorldTrack
+                  ? activeRealWorldTrack.originLon
+                  : undefined
+              }
+              isRealTrackGps={Boolean(isUsingRealWorldTrack && activeRealWorldTrack)}
               onChangeConfig={handleChangeEnvironmentManual}
               onCycleWipers={handleCycleWipers}
               onToggleHeadlights={handleToggleHeadlights}
@@ -3038,7 +3075,7 @@ export default function App() {
             />
           )}
 
-          {(isCustomDriveMode || isTimeAttackMode) && (
+          {(isCustomDriveMode || isTimeAttackMode || isRealWorldDriveMode) && (
             <TimeAttackHUD
               appMode={appMode}
               trackName={activeTimingTrackName}
@@ -3066,7 +3103,9 @@ export default function App() {
                     : cloneTrack(customTrack)
                 )
               }
-              hasExtraTopRow={isTimeAttackMode && isUsingRealWorldTrack}
+              hasExtraTopRow={
+                isRealWorldDriveMode || (isTimeAttackMode && isUsingRealWorldTrack)
+              }
             />
           )}
 
@@ -3219,6 +3258,8 @@ export default function App() {
           initialDraft={activeRealWorldTrack}
           roadImperfections={roadImperfections}
           onChangeRoadImperfections={setRoadImperfections}
+          environmentConfig={environmentConfig}
+          onChangeEnvironmentConfig={handleChangeEnvironmentManual}
           onClose={() => {
             setSavedRealWorldTracks(loadSavedRealWorldTracks());
             setRealMapOpen(false);

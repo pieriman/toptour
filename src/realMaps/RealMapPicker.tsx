@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Clock,
   CloudSun,
   Compass,
   FolderOpen,
@@ -20,6 +21,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_ENVIRONMENT_CONFIG,
+  type EnvironmentConfig,
+  type LightingMode,
+} from '../physics/environment';
+import {
+  computeSunriseSunsetMinutes,
+  formatMinutesHHMM,
+} from '../physics/solarLighting';
 import {
   extractRealWorldTrackData,
   searchRealMapPlaces,
@@ -49,6 +59,8 @@ interface RealMapPickerProps {
   initialDraft?: RealWorldTrackData | null;
   roadImperfections?: RoadImperfectionSettings;
   onChangeRoadImperfections?: (next: RoadImperfectionSettings) => void;
+  environmentConfig?: EnvironmentConfig;
+  onChangeEnvironmentConfig?: (next: EnvironmentConfig) => void;
   onClose: () => void;
   onSavedDraft?: (track: RealWorldTrackData) => void;
   onDriveTrack?: (track: RealWorldTrackData) => void;
@@ -130,6 +142,8 @@ export function RealMapPicker({
   initialDraft = null,
   roadImperfections = DEFAULT_ROAD_IMPERFECTION_SETTINGS,
   onChangeRoadImperfections,
+  environmentConfig,
+  onChangeEnvironmentConfig,
   onClose,
   onSavedDraft,
   onDriveTrack,
@@ -146,6 +160,21 @@ export function RealMapPicker({
       else setLocalImperfections(next);
     },
     [onChangeRoadImperfections]
+  );
+
+  const [localEnvConfig, setLocalEnvConfig] = useState<EnvironmentConfig>(
+    environmentConfig ?? DEFAULT_ENVIRONMENT_CONFIG
+  );
+  const effectiveEnvConfig = onChangeEnvironmentConfig
+    ? environmentConfig ?? DEFAULT_ENVIRONMENT_CONFIG
+    : localEnvConfig;
+  const updateEnvConfig = useCallback(
+    (partial: Partial<EnvironmentConfig>) => {
+      const next = { ...effectiveEnvConfig, ...partial };
+      if (onChangeEnvironmentConfig) onChangeEnvironmentConfig(next);
+      else setLocalEnvConfig(next);
+    },
+    [effectiveEnvConfig, onChangeEnvironmentConfig]
   );
   const mapHostRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -1256,6 +1285,103 @@ export function RealMapPicker({
                 ) : (
                   <span className="text-slate-400">Non disponibile</span>
                 )}
+              </div>
+
+              {/* Lighting / Real-Time Solar Position Selector */}
+              <div
+                data-testid="real-map-lighting-box"
+                className="rounded-xl bg-slate-900/90 border border-slate-800 px-3 py-2.5 space-y-2 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-amber-200">
+                    <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Illuminazione / Orario</span>
+                  </div>
+                  <span className="font-mono-num text-[11px] text-slate-400">
+                    {effectiveEnvConfig.lightingMode === 'live'
+                      ? `Live · ${extractedTrack.originLat.toFixed(1)}°N`
+                      : effectiveEnvConfig.lightingMode === 'manual'
+                        ? formatMinutesHHMM(effectiveEnvConfig.manualTimeMinutes ?? 720)
+                        : 'Giorno fisso'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'standard', label: 'Standard' },
+                      { id: 'live', label: 'Orario Reale' },
+                      { id: 'manual', label: 'Manuale' },
+                    ] as Array<{ id: LightingMode; label: string }>
+                  ).map((m) => {
+                    const active = (effectiveEnvConfig.lightingMode ?? 'standard') === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-testid={`real-map-lighting-${m.id}`}
+                        onClick={() => updateEnvConfig({ lightingMode: m.id })}
+                        className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-amber-400/25 border-amber-300 text-amber-100'
+                            : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {effectiveEnvConfig.lightingMode === 'manual' && (() => {
+                  const { sunriseMin, sunsetMin, noonMin } = computeSunriseSunsetMinutes(
+                    new Date(),
+                    extractedTrack.originLat,
+                    extractedTrack.originLon
+                  );
+                  return (
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="range"
+                          min={0}
+                          max={1439}
+                          step={5}
+                          data-testid="real-map-lighting-slider"
+                          aria-label="Orario manuale"
+                          value={effectiveEnvConfig.manualTimeMinutes ?? 720}
+                          onChange={(e) =>
+                            updateEnvConfig({
+                              lightingMode: 'manual',
+                              manualTimeMinutes: Number(e.target.value),
+                            })
+                          }
+                          className="flex-1 accent-amber-400 cursor-pointer h-1.5"
+                        />
+                        <span className="font-mono-num text-[11px] font-bold text-amber-200 w-10 text-right">
+                          {formatMinutesHHMM(effectiveEnvConfig.manualTimeMinutes ?? 720)}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {[
+                          { label: 'Alba', min: (sunriseMin + 20) % 1440 },
+                          { label: '12:00', min: noonMin },
+                          { label: 'Tramonto', min: (sunsetMin - 20 + 1440) % 1440 },
+                          { label: 'Notte', min: 22 * 60 + 30 },
+                        ].map((p) => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            onClick={() =>
+                              updateEnvConfig({ lightingMode: 'manual', manualTimeMinutes: p.min })
+                            }
+                            className="py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-slate-200 cursor-pointer"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {uniqueStreets.length > 0 && (

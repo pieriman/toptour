@@ -59,7 +59,8 @@ export interface TrackRendererRig {
   setGraphicStyle: (style: GraphicStyle) => void;
   updateEnvironmentVisuals: (
     env: EnvironmentConfig,
-    surfaceWetness: number
+    surfaceWetness: number,
+    lampsOnFactor?: number
   ) => void;
   updateAnimation: (
     dt: number,
@@ -1891,7 +1892,8 @@ export function buildTrackRenderer(
 
   function updateEnvironmentVisuals(
     env: EnvironmentConfig,
-    surfaceWetness: number
+    surfaceWetness: number,
+    lampsOnFactor: number = 0
   ): void {
     applyWeatherToMaterial(fieldMat, 'grass', 1, env, surfaceWetness);
     if (env.weather === 'snow') {
@@ -1916,7 +1918,7 @@ export function buildTrackRenderer(
       }
     }
     horizonLandscape.updateEnvironmentVisuals(env, surfaceWetness);
-    sceneryRig.updateEnvironmentVisuals(env, surfaceWetness);
+    sceneryRig.updateEnvironmentVisuals(env, surfaceWetness, lampsOnFactor);
   }
 
   updateEnvironmentVisuals(DEFAULT_ENVIRONMENT_CONFIG, 0);

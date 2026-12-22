@@ -4,6 +4,10 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { VehicleAudioEngine } from '../audio/vehicleAudio';
 import { VehicleInputManager } from '../input/vehicleControls';
 import type { EnvironmentConfig, WiperMode } from '../physics/environment';
+import {
+  DEFAULT_SOLAR_LAT_DEG,
+  DEFAULT_SOLAR_LON_DEG,
+} from '../physics/solarLighting';
 import type { ProvingGroundConfig } from '../physics/surfaces';
 import type { VehicleSetup } from '../physics/vehicleConfig';
 import {
@@ -56,6 +60,7 @@ import {
   extractGhostVehicleDims,
   formatSetupGhostLabel,
   interpolateGhostPose,
+  isGhostMatchingTrack,
   type GhostRecording,
   type GhostSample,
   type RaceLiveState,
@@ -95,6 +100,7 @@ import {
 } from '../realMaps/types';
 import {
   buildRealTrackCheckpoints,
+  computeRealTrackLayoutHash,
   queryRealTrackNavigationAt,
   type RealTrackNavSnapshot,
 } from '../realMaps/realTrackNavModel';
@@ -205,6 +211,7 @@ interface SimulationCanvasProps {
   onAcademyState?: (runtime: AcademySessionRuntime) => void;
   onAcademyCompleted?: (debrief: AcademyDebrief) => void;
   onRealTrackNavUpdate?: (nav: RealTrackNavSnapshot | null) => void;
+  onNightRecommendChange?: (recommend: boolean) => void;
   onToggleCamera: () => void;
   onResetVehicle: () => void;
   onRightVehicle?: () => void;
@@ -329,6 +336,7 @@ export function SimulationCanvas({
   onAcademyState,
   onAcademyCompleted,
   onRealTrackNavUpdate,
+  onNightRecommendChange,
   onToggleCamera,
   onResetVehicle,
   onRightVehicle,
@@ -380,6 +388,9 @@ export function SimulationCanvas({
   const activeGhostRef = useRef<GhostRecording | null>(activeGhost);
   const absoluteGhostRef = useRef<GhostRecording | null>(absoluteGhost);
   const setupGhostRef = useRef<GhostRecording | null>(setupGhost);
+  const activeGhostPropRef = useRef<GhostRecording | null>(activeGhost);
+  const absoluteGhostPropRef = useRef<GhostRecording | null>(absoluteGhost);
+  const setupGhostPropRef = useRef<GhostRecording | null>(setupGhost);
   const ghostVisibleRef = useRef(ghostVisible);
   const bestLapSecForTrackRef = useRef<number | null>(bestLapSecForTrack);
   const academyConfigRef = useRef<AcademyCanvasConfig | null>(academyConfig);
@@ -396,6 +407,10 @@ export function SimulationCanvas({
   const onAcademyStateRef = useRef(onAcademyState);
   const onAcademyCompletedRef = useRef(onAcademyCompleted);
   const onRealTrackNavUpdateRef = useRef(onRealTrackNavUpdate);
+  const onNightRecommendChangeRef = useRef(onNightRecommendChange);
+  const latestLampsOnFactorRef = useRef<number>(0);
+  const latestNightFactorRef = useRef<number>(0);
+  const lastRecommendedHeadlightsRef = useRef<boolean | null>(null);
   const onToggleCameraRef = useRef(onToggleCamera);
   const onResetVehicleRef = useRef(onResetVehicle);
   const onRightVehicleRef = useRef(onRightVehicle);
@@ -563,7 +578,7 @@ export function SimulationCanvas({
             : launchState === 'running_next_lap'
               ? 'running'
               : 'countdown';
-    } else if (mode === 'track_drive') {
+    } else if (mode === 'track_drive' || mode === 'real_world_drive') {
       rt.phase = 'running';
     } else {
       rt.phase = 'idle';
@@ -652,19 +667,40 @@ export function SimulationCanvas({
     }
   }, [timeAttackLaunchState]);
 
-  useEffect(() => {
-    const activeHash = computeTrackLayoutHash(customTrackRef.current);
-    const filterValid = (g: GhostRecording | null): GhostRecording | null =>
-      g && g.trackId === customTrackRef.current.id && g.trackLayoutHash === activeHash ? g : null;
+  const getActiveTrackIdentity = (): { trackId: string; layoutHash: string } => {
+    const rw = realWorldTrackRef.current;
+    if (isUsingRealWorldMode(appModeRef.current, rw) && rw) {
+      return {
+        trackId: rw.id,
+        layoutHash: rw.layoutHash ?? computeRealTrackLayoutHash(rw),
+      };
+    }
+    return {
+      trackId: customTrackRef.current.id,
+      layoutHash: computeTrackLayoutHash(customTrackRef.current),
+    };
+  };
 
-    const validGhost = filterValid(activeGhost);
+  const syncActiveGhostRefs = () => {
+    const { trackId, layoutHash } = getActiveTrackIdentity();
+    const filterValid = (g: GhostRecording | null): GhostRecording | null =>
+      isGhostMatchingTrack(g, trackId, layoutHash) ? g : null;
+
+    const validGhost = filterValid(activeGhostPropRef.current);
     activeGhostRef.current = validGhost;
-    absoluteGhostRef.current = filterValid(absoluteGhost);
-    setupGhostRef.current = filterValid(setupGhost);
+    absoluteGhostRef.current = filterValid(absoluteGhostPropRef.current);
+    setupGhostRef.current = filterValid(setupGhostPropRef.current);
     if (validGhost) {
       ghostVehicleRigRef.current?.applyDimensions(validGhost.vehicleDims);
     }
-  }, [activeGhost, absoluteGhost, setupGhost]);
+  };
+
+  useEffect(() => {
+    activeGhostPropRef.current = activeGhost;
+    absoluteGhostPropRef.current = absoluteGhost;
+    setupGhostPropRef.current = setupGhost;
+    syncActiveGhostRefs();
+  }, [activeGhost, absoluteGhost, setupGhost, realWorldTrack, appMode]);
 
   useEffect(() => {
     ghostVisibleRef.current = ghostVisible;
@@ -733,7 +769,8 @@ export function SimulationCanvas({
       rwRig.setRoadImperfectionSettings(roadImperfectionsRef.current);
       rwRig.updateEnvironmentVisuals(
         environmentConfigRef.current,
-        physics ? physics.getTelemetrySnapshot().surfaceWetness : 0
+        physics ? physics.getTelemetrySnapshot().surfaceWetness : 0,
+        latestLampsOnFactorRef.current
       );
     }
     if (cam && compiled) {
@@ -778,8 +815,8 @@ export function SimulationCanvas({
     }
     ghostVehicleRigRef.current?.updatePose(null, 0, false);
     checkpointGatesRigRef.current?.updateProgress(0, false, 0);
-    activeGhostRef.current = null;
     latestGhostWorldPosRef.current = null;
+    syncActiveGhostRefs();
   };
 
   useEffect(() => {
@@ -811,7 +848,11 @@ export function SimulationCanvas({
 
     if (physics && prevMode !== appMode) {
       tireEffectsRigRef.current?.clear();
-      if (appMode !== 'time_attack' && appMode !== 'track_drive') {
+      if (
+        appMode !== 'time_attack' &&
+        appMode !== 'track_drive' &&
+        appMode !== 'real_world_drive'
+      ) {
         ghostVehicleRigRef.current?.updatePose(null, 0, false);
         checkpointGatesRigRef.current?.updateProgress(0, false, 0);
       }
@@ -870,6 +911,7 @@ export function SimulationCanvas({
           tireEffectsRigRef.current?.clear();
         }
         applyRealWorldTrackSession(realWorldTrack, idChanged);
+        resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false);
         if (physicsRef.current && idChanged) {
           consumptionNonceRef.current += 1;
           lastAvgConsumptionRef.current = null;
@@ -980,11 +1022,13 @@ export function SimulationCanvas({
       );
       trackRendererRef.current?.updateEnvironmentVisuals(
         environmentConfig,
-        wetness
+        wetness,
+        latestLampsOnFactorRef.current
       );
       realTrackRigRef.current?.updateEnvironmentVisuals(
         environmentConfig,
-        wetness
+        wetness,
+        latestLampsOnFactorRef.current
       );
     }
   }, [environmentConfig]);
@@ -1012,6 +1056,10 @@ export function SimulationCanvas({
     const layoutChanged = prevTrackLayoutKeyRef.current !== nextKey;
     prevTrackLayoutKeyRef.current = nextKey;
 
+    if (isUsingRealWorldMode(appModeRef.current, realWorldTrackRef.current)) {
+      return;
+    }
+
     const isWrongLayout = (g: GhostRecording | null) =>
       g && (g.trackId !== customTrack.id || g.trackLayoutHash !== plan.trackLayoutHash);
     if (isWrongLayout(activeGhostRef.current)) activeGhostRef.current = null;
@@ -1021,10 +1069,6 @@ export function SimulationCanvas({
     if (appModeRef.current === 'track_editor' && trackIdChanged) {
       const sp = getTrackSpawnPoint(customTrack);
       orbitTargetResetRef.current = { x: sp.x, y: sp.y, z: sp.z };
-    }
-
-    if (isUsingRealWorldMode(appModeRef.current, realWorldTrackRef.current)) {
-      return;
     }
     if (appModeRef.current !== 'proving_ground' && physicsRef.current) {
       physicsRef.current.setTrack(customTrack);
@@ -1096,6 +1140,10 @@ export function SimulationCanvas({
   useEffect(() => {
     onRealTrackNavUpdateRef.current = onRealTrackNavUpdate;
   }, [onRealTrackNavUpdate]);
+
+  useEffect(() => {
+    onNightRecommendChangeRef.current = onNightRecommendChange;
+  }, [onNightRecommendChange]);
 
   useEffect(() => {
     onManualGhostSavedRef.current = onManualGhostSaved;
@@ -1212,7 +1260,11 @@ export function SimulationCanvas({
   useEffect(() => {
     if (raceSessionNonce > 0 && physicsRef.current) {
       tireEffectsRigRef.current?.clear();
-      if (appModeRef.current === 'time_attack' || appModeRef.current === 'track_drive') {
+      if (
+        appModeRef.current === 'time_attack' ||
+        appModeRef.current === 'track_drive' ||
+        appModeRef.current === 'real_world_drive'
+      ) {
         if (isUsingRealWorldMode(appModeRef.current, realWorldTrackRef.current) && realWorldTrackRef.current) {
           applyRealWorldTrackSession(realWorldTrackRef.current, true);
         } else {
@@ -1288,7 +1340,11 @@ export function SimulationCanvas({
       ) {
         const sp = realTrackCompiledRef.current.spawnPose;
         physicsRef.current.reset(sp.x, sp.z, sp.yawRad, sp.y);
-        if (appModeRef.current === 'time_attack' || appModeRef.current === 'track_drive') {
+        if (
+          appModeRef.current === 'time_attack' ||
+          appModeRef.current === 'track_drive' ||
+          appModeRef.current === 'real_world_drive'
+        ) {
           resetRaceCycle(
             appModeRef.current,
             appModeRef.current === 'time_attack' ? 'countdown_and_race' : timeAttackLaunchStateRef.current,
@@ -1626,7 +1682,8 @@ export function SimulationCanvas({
       }
       realTrackRig.updateEnvironmentVisuals(
         environmentConfigRef.current,
-        initialTelemetry.surfaceWetness
+        initialTelemetry.surfaceWetness,
+        latestLampsOnFactorRef.current
       );
     }
     realTrackRigRef.current = realTrackRig;
@@ -2180,7 +2237,7 @@ export function SimulationCanvas({
       const mode = appModeRef.current;
       const isTrackEditor = mode === 'track_editor';
       const isTimeAttack = mode === 'time_attack';
-      const isTrackDrive = mode === 'track_drive';
+      const isTrackDrive = mode === 'track_drive' || mode === 'real_world_drive';
       const isShowroomOrbit = !isTrackEditor && showroomOrbitRef.current;
       const rt = raceRuntimeRef.current;
 
@@ -2260,7 +2317,8 @@ export function SimulationCanvas({
         dt,
         environmentConfigRef.current.weather,
         isTrackEditor || isShowroomOrbit ? 'off' : wiperModeRef.current,
-        !isTrackEditor && (isShowroomOrbit || headlightsOnRef.current)
+        !isTrackEditor && (isShowroomOrbit || headlightsOnRef.current),
+        isShowroomOrbit ? 0 : latestNightFactorRef.current
       );
 
       const usingRealInFrame = isUsingRealWorldMode(mode, realWorldTrackRef.current);
@@ -2485,7 +2543,16 @@ export function SimulationCanvas({
       const focusY = isTrackEditor ? orbitTarget.y : telemetry.posY;
       const focusZ = isTrackEditor ? orbitTarget.z : telemetry.posZ;
 
-      weatherRig.update(
+      const activeSolarLat =
+        usingRealInFrame && Number.isFinite(realWorldTrackRef.current?.originLat)
+          ? realWorldTrackRef.current!.originLat
+          : DEFAULT_SOLAR_LAT_DEG;
+      const activeSolarLon =
+        usingRealInFrame && Number.isFinite(realWorldTrackRef.current?.originLon)
+          ? realWorldTrackRef.current!.originLon
+          : DEFAULT_SOLAR_LON_DEG;
+
+      const solarState = weatherRig.update(
         dt,
         focusX,
         focusY,
@@ -2493,8 +2560,16 @@ export function SimulationCanvas({
         environmentConfigRef.current,
         scene,
         sunLight,
-        hemiLight
+        hemiLight,
+        activeSolarLat,
+        activeSolarLon
       );
+      latestLampsOnFactorRef.current = solarState.lampsOnFactor;
+      latestNightFactorRef.current = solarState.nightFactor;
+      if (lastRecommendedHeadlightsRef.current !== solarState.recommendHeadlights) {
+        lastRecommendedHeadlightsRef.current = solarState.recommendHeadlights;
+        onNightRecommendChangeRef.current?.(solarState.recommendHeadlights);
+      }
 
       if (scene.fog instanceof THREE.Fog) {
         if (isTrackEditor) {
@@ -2514,10 +2589,6 @@ export function SimulationCanvas({
           scene.fog.far = Math.max(scene.fog.far, 860);
         }
       }
-
-      sunLight.position.set(focusX + 48, 76, focusZ + 42);
-      sunLight.target.position.set(focusX, 0, focusZ);
-      sunLight.target.updateMatrixWorld();
 
       vehicleRig.chassisGroup.updateMatrixWorld(true);
       vehicleRig.setCockpitView(
@@ -2783,7 +2854,8 @@ export function SimulationCanvas({
         } else if (isUsingRealWorldMode(appModeRef.current, realWorldTrackRef.current)) {
           realTrackRig.updateEnvironmentVisuals(
             environmentConfigRef.current,
-            telemetry.surfaceWetness
+            telemetry.surfaceWetness,
+            latestLampsOnFactorRef.current
           );
           if (realTrackCompiledRef.current) {
             onRealTrackNavUpdateRef.current?.(
@@ -2802,7 +2874,8 @@ export function SimulationCanvas({
         ) {
           trackRenderer.updateEnvironmentVisuals(
             environmentConfigRef.current,
-            telemetry.surfaceWetness
+            telemetry.surfaceWetness,
+            latestLampsOnFactorRef.current
           );
         }
         onTelemetryRef.current(physics.getDisplayTelemetrySnapshot());

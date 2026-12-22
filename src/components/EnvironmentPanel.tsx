@@ -1,11 +1,33 @@
-import { CloudRain, CloudSnow, CloudSun, Eye, Lightbulb, Sun, Wind, X } from 'lucide-react';
+import { useMemo } from 'react';
+import {
+  Clock,
+  CloudRain,
+  CloudSnow,
+  CloudSun,
+  Eye,
+  Lightbulb,
+  Moon,
+  Sun,
+  Sunrise,
+  Sunset,
+  Wind,
+  X,
+} from 'lucide-react';
 import {
   WEATHER_CATALOG,
   computeAirDensity,
   type EnvironmentConfig,
+  type LightingMode,
   type WeatherCondition,
   type WiperMode,
 } from '../physics/environment';
+import {
+  DEFAULT_SOLAR_LAT_DEG,
+  DEFAULT_SOLAR_LON_DEG,
+  computeSunriseSunsetMinutes,
+  formatMinutesHHMM,
+  resolveEffectiveSolarLightState,
+} from '../physics/solarLighting';
 
 interface EnvironmentPanelProps {
   config: EnvironmentConfig;
@@ -15,11 +37,20 @@ interface EnvironmentPanelProps {
   wiperMode: WiperMode;
   headlightsOn: boolean;
   hudVisible: boolean;
+  solarLatDeg?: number;
+  solarLonDeg?: number;
+  isRealTrackGps?: boolean;
   onChangeConfig: (next: EnvironmentConfig) => void;
   onCycleWipers: () => void;
   onToggleHeadlights: () => void;
   onClose: () => void;
 }
+
+const LIGHTING_MODES: Array<{ id: LightingMode; label: string }> = [
+  { id: 'standard', label: 'Standard' },
+  { id: 'live', label: 'Orario Reale' },
+  { id: 'manual', label: 'Manuale' },
+];
 
 const WEATHER_MODES: WeatherCondition[] = ['sunny', 'light_rain', 'storm', 'snow', 'fog'];
 
@@ -63,6 +94,9 @@ export function EnvironmentPanel({
   wiperMode,
   headlightsOn,
   hudVisible,
+  solarLatDeg = DEFAULT_SOLAR_LAT_DEG,
+  solarLonDeg = DEFAULT_SOLAR_LON_DEG,
+  isRealTrackGps = false,
   onChangeConfig,
   onCycleWipers,
   onToggleHeadlights,
@@ -79,16 +113,47 @@ export function EnvironmentPanel({
     surfaceWetness > 0.2 ||
     isAnyBlackIce;
 
+  const activeLightingMode: LightingMode = config.lightingMode ?? 'standard';
+  const activeManualMinutes = config.manualTimeMinutes ?? 720;
+
+  const solarSummary = useMemo(
+    () => resolveEffectiveSolarLightState(config, new Date(), solarLatDeg, solarLonDeg),
+    [config.weather, activeLightingMode, activeManualMinutes, solarLatDeg, solarLonDeg]
+  );
+
+  const seasonalPresets = useMemo(() => {
+    const { sunriseMin, sunsetMin, noonMin } = computeSunriseSunsetMinutes(
+      new Date(),
+      solarLatDeg,
+      solarLonDeg
+    );
+    return [
+      { id: 'dawn', label: 'Alba', minutes: (sunriseMin + 20) % 1440, icon: 'dawn' as const },
+      { id: 'noon', label: '12:00', minutes: noonMin, icon: 'noon' as const },
+      {
+        id: 'sunset',
+        label: 'Tramonto',
+        minutes: (sunsetMin - 20 + 1440) % 1440,
+        icon: 'sunset' as const,
+      },
+      { id: 'night', label: 'Notte', minutes: 22 * 60 + 30, icon: 'night' as const },
+    ];
+  }, [solarLatDeg, solarLonDeg]);
+
   const patch = (partial: Partial<EnvironmentConfig>) => {
     onChangeConfig({ ...config, ...partial });
   };
+
+  const gpsLabel = isRealTrackGps
+    ? `GPS Pista ${solarLatDeg.toFixed(1)}°N`
+    : `Italia ${DEFAULT_SOLAR_LAT_DEG.toFixed(1)}°N`;
 
   return (
     <aside
       data-testid="environment-panel"
       aria-label="Ambiente e Meteo"
-      className={`fixed right-3 z-30 w-[min(352px,calc(100vw-24px))] overflow-y-auto bg-[#0b0f17]/95 border border-slate-400/25 rounded-xl p-2 text-slate-100 shadow-2xl flex flex-col gap-1.5 pointer-events-auto ${
-        hudVisible ? 'top-[198px] max-h-[calc(100vh-238px)]' : 'top-12 max-h-[calc(100vh-64px)]'
+      className={`fixed right-3 z-30 w-[min(356px,calc(100vw-24px))] overflow-y-auto bg-[#0b0f17]/95 border border-slate-400/25 rounded-xl p-2 text-slate-100 shadow-2xl flex flex-col gap-1.5 pointer-events-auto ${
+        hudVisible ? 'top-[224px] max-h-[calc(100vh-236px)]' : 'top-[94px] max-h-[calc(100vh-108px)]'
       }`}
     >
       {/* Header */}
@@ -100,7 +165,7 @@ export function EnvironmentPanel({
               Ambiente / Meteo
             </h2>
             <p className="text-[10px] text-slate-400 leading-tight">
-              Temperatura gomme, ghiaccio nero, vento e visibilità
+              Orario solare, temperatura gomme, vento e visibilità
             </p>
           </div>
         </div>
@@ -119,6 +184,113 @@ export function EnvironmentPanel({
           <X className="w-4 h-4" />
         </button>
       </div>
+
+      {/* 0. Lighting / Real-Time Astronomical Solar Position */}
+      <section className="flex flex-col gap-1 bg-slate-900/75 border border-amber-400/25 rounded-lg px-2 py-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-200">
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            Illuminazione / Orario
+          </span>
+          <span
+            data-testid="env-solar-readout"
+            className="font-mono-num text-[10px] font-bold text-slate-200"
+          >
+            {solarSummary.timeLabel} · {solarSummary.phaseLabel}
+            {activeLightingMode !== 'standard'
+              ? ` (${solarSummary.solar.elevationDeg >= 0 ? '+' : ''}${Math.round(solarSummary.solar.elevationDeg)}°)`
+              : ''}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1">
+          {LIGHTING_MODES.map((m) => {
+            const active = activeLightingMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                tabIndex={-1}
+                data-testid={`lighting-mode-${m.id}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  patch({ lightingMode: m.id });
+                }}
+                className={`px-1.5 py-1 rounded-md text-[10.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-amber-400/25 border-amber-300 text-amber-100'
+                    : 'bg-slate-800/80 border-slate-700/60 text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                {m.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {activeLightingMode === 'manual' && (
+          <div className="flex flex-col gap-1 pt-0.5">
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={1439}
+                step={5}
+                tabIndex={-1}
+                data-testid="slider-env-time"
+                aria-label="Orario manuale"
+                value={activeManualMinutes}
+                onChange={(e) => {
+                  e.currentTarget.blur();
+                  patch({ lightingMode: 'manual', manualTimeMinutes: Number(e.target.value) });
+                }}
+                className="flex-1 accent-amber-400 cursor-pointer h-1.5"
+              />
+              <span
+                data-testid="env-time-value"
+                className="font-mono-num text-[11px] font-bold text-amber-200 w-10 text-right"
+              >
+                {formatMinutesHHMM(activeManualMinutes)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1">
+              {seasonalPresets.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  tabIndex={-1}
+                  data-testid={`solar-preset-${p.id}`}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    patch({ lightingMode: 'manual', manualTimeMinutes: p.minutes });
+                  }}
+                  title={`${p.label} (${formatMinutesHHMM(p.minutes)})`}
+                  className="flex items-center justify-center gap-0.5 py-0.5 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-700/70 text-[10px] font-semibold text-slate-200 cursor-pointer"
+                >
+                  {p.icon === 'dawn' && <Sunrise className="w-3 h-3 text-amber-300" />}
+                  {p.icon === 'noon' && <Sun className="w-3 h-3 text-yellow-300" />}
+                  {p.icon === 'sunset' && <Sunset className="w-3 h-3 text-orange-400" />}
+                  {p.icon === 'night' && <Moon className="w-3 h-3 text-indigo-300" />}
+                  <span>{p.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between text-[10px] text-slate-400">
+          <span>{activeLightingMode === 'standard' ? 'Luce diurna costante' : gpsLabel}</span>
+          {solarSummary.recommendHeadlights && !headlightsOn && (
+            <span
+              data-testid="env-headlights-hint"
+              className="px-1.5 py-0 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 font-semibold"
+            >
+              Fari [L] consigliati
+            </span>
+          )}
+        </div>
+      </section>
 
       {/* 1. Ambient Temperature & Air Density */}
       <section className="flex flex-col gap-1 bg-slate-900/70 border border-slate-700/50 rounded-lg px-2 py-1.5">

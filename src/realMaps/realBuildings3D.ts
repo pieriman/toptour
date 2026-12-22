@@ -1,0 +1,1129 @@
+import * as THREE from 'three';
+import {
+  ensureBuildingClassification,
+  type BuildingFootprintMetrics,
+} from './buildingClassification';
+import type { CompiledBuildingCollider } from './realTrackPhysics';
+import type { RealWorldBuildingCategory } from './types';
+
+function hash2D(x: number, z: number): number {
+  const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+/**
+ * Clean Art of Rally material palette per category.
+ * Warm natural masonry/plaster tones dominate; satin slate-blue glass is ONLY for modern skyscrapers.
+ */
+export const ART_OF_RALLY_PALETTES: Record<RealWorldBuildingCategory, number[]> = {
+  house: [
+    0xefe4cf, // sunlit Tuscan cream
+    0xe8d0a9, // warm sand ochre
+    0xe2b695, // pale apricot terracotta
+    0xdadcc9, // muted sage plaster
+    0xe5ccb7, // warm blush plaster
+    0xddd6c9, // pale travertine
+  ],
+  apartment: [
+    0xebe3d5, // warm ivory
+    0xe3ccb2, // soft peach limestone
+    0xdad6ce, // cool dusty stone
+    0xd7c1ac, // muted Siena beige
+    0xd6dde0, // pale coastal plaster
+    0xe4d7c1, // soft ochre plaster
+  ],
+  historic_monument: [
+    0xdfd0b4, // warm travertine
+    0xd7b992, // golden sandstone
+    0xc98b6c, // aged Siena brick
+    0xd8cfc0, // pale limestone
+    0xcfa884, // medieval ochre stone
+  ],
+  historic_tower: [
+    0xb3553b, // Tuscan red-ochre brick (Torre del Mangia!)
+    0xa24a33, // deep Siena terracotta
+    0xc4986a, // warm ancient sandstone
+    0xbda98e, // aged medieval stone
+  ],
+  skyscraper: [
+    0x6f91ae, // muted satin sky-slate glass
+    0x64849e, // cool slate-teal glass
+    0x7c9bb4, // soft steel-blue glass
+    0x5b7c96, // restrained architectural blue-gray
+  ],
+  factory: [
+    0x7a8895, // industrial steel-gray
+    0x6d7a87, // cool slate panel
+    0x8d959b, // weathered architectural concrete
+    0x728088, // industrial blue-slate
+  ],
+};
+
+const TERRACOTTA_ROOF_PALETTE = [
+  0xc05e39, // classic Tuscan terracotta
+  0xcf6e44, // sunlit clay tile
+  0xad4f31, // aged burnt sienna
+  0xa65c3b, // warm brown clay
+  0xb96840, // soft ochre tile
+];
+
+const DOME_PALETTE = [
+  0x6d9387, // rich muted verdigris copper
+  0x6b7a87, // classic lead-slate dome
+  0xb95f3c, // Florentine terracotta dome
+  0xd0be9f, // warm travertine dome
+];
+
+function resolveWallColor(
+  category: RealWorldBuildingCategory,
+  rawColor: string | undefined,
+  seed: number
+): THREE.Color {
+  const palette = ART_OF_RALLY_PALETTES[category];
+  // Never let a raw OSM colour override iconic historic tower brick/stone into dark gray/blue glass
+  if (rawColor && category !== 'skyscraper' && category !== 'factory') {
+    try {
+      const c = new THREE.Color(rawColor);
+      const hsl = { h: 0, s: 0, l: 0 };
+      c.getHSL(hsl);
+      // Gently warm & soften overly harsh/dark OSM colors into the Art of Rally range
+      const maxSat = category === 'historic_tower' ? 0.42 : 0.34;
+      const minLum = category === 'historic_tower' ? 0.38 : 0.56;
+      const maxLum = category === 'historic_tower' ? 0.64 : 0.80;
+      c.setHSL(hsl.h, Math.min(maxSat, hsl.s), Math.max(minLum, Math.min(maxLum, hsl.l)));
+      return c;
+    } catch {
+      // Ignore malformed colour tags
+    }
+  }
+  const idx = Math.floor(seed * palette.length) % palette.length;
+  return new THREE.Color(palette[idx]);
+}
+
+function makeSolidColoredGeom(
+  raw: THREE.BufferGeometry,
+  color: THREE.Color,
+  bottomAoMul = 1.0
+): THREE.BufferGeometry {
+  const g = raw.index ? raw.toNonIndexed() : raw;
+  if (g !== raw) raw.dispose();
+  g.computeVertexNormals();
+  const pos = g.getAttribute('position');
+  const norm = g.getAttribute('normal');
+  const cols = new Float32Array(pos.count * 3);
+  const uvs = new Float32Array(pos.count * 2);
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const spanY = Math.max(0.5, maxY - minY);
+
+  for (let i = 0; i < pos.count; i++) {
+    const vy = pos.getY(i);
+    const nx = norm.getX(i);
+    const ny = norm.getY(i);
+    const nz = norm.getZ(i);
+    // Subtle Art of Rally diorama shading: slight cool-warm top/side separation + gentle base AO
+    const hT = Math.max(0, Math.min(1, (vy - minY) / spanY));
+    const ao = bottomAoMul + (1 - bottomAoMul) * hT;
+    const faceBoost = ny > 0.65 ? 1.05 : ny < -0.5 ? 0.78 : 0.96 + Math.abs(nx) * 0.04;
+    const mul = ao * faceBoost;
+    cols[i * 3] = Math.min(1, color.r * mul);
+    cols[i * 3 + 1] = Math.min(1, color.g * mul);
+    cols[i * 3 + 2] = Math.min(1, color.b * mul);
+
+    if (Math.abs(ny) > 0.65) {
+      uvs[i * 2] = pos.getX(i) / 6.0;
+      uvs[i * 2 + 1] = pos.getZ(i) / 6.0;
+    } else {
+      const hLen = Math.max(1e-4, Math.hypot(nx, nz));
+      const tx = -nz / hLen;
+      const tz = nx / hLen;
+      uvs[i * 2] = (pos.getX(i) * tx + pos.getZ(i) * tz) / 6.0;
+      uvs[i * 2 + 1] = vy / 6.0;
+    }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  return g;
+}
+
+function addOrientedBox(
+  target: THREE.BufferGeometry[],
+  w: number,
+  h: number,
+  d: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  yawRad: number,
+  color: THREE.Color,
+  bottomAoMul = 0.92
+): void {
+  const g = new THREE.BoxGeometry(Math.max(0.08, w), Math.max(0.08, h), Math.max(0.08, d));
+  if (Math.abs(yawRad) > 1e-5) {
+    // Rotate around Y so local +X aligns with (cos(yaw), 0, sin(yaw)) -> rotateY(-yaw)
+    g.rotateY(-yawRad);
+  }
+  g.translate(cx, cy, cz);
+  target.push(makeSolidColoredGeom(g, color, bottomAoMul));
+}
+
+/**
+ * Builds a clean low-poly hipped (or gabled) pitched roof oriented to the building's OBB.
+ * When length >= 1.25 * width, uses a classic Mediterranean hipped ridge roof; otherwise pyramid cap.
+ */
+function addPitchedRoof(
+  target: THREE.BufferGeometry[],
+  m: BuildingFootprintMetrics,
+  baseY: number,
+  roofHeightM: number,
+  overhangM: number,
+  color: THREE.Color
+): void {
+  const hl = m.majorLenM * 0.5 + overhangM;
+  const hw = m.minorLenM * 0.5 + overhangM;
+  const ridgeHalf = Math.max(0, hl - hw * 0.92);
+  const topY = roofHeightM;
+
+  // Local frame: +X = major axis, +Z = minor axis, +Y = up
+  const pts: number[] = [];
+  const pushTri = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number
+  ) => {
+    pts.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  };
+
+  if (ridgeHalf > 0.35) {
+    // Hipped roof (CCW outward winding)
+    // +Z long slope
+    pushTri(-hl, 0, hw, hl, 0, hw, ridgeHalf, topY, 0);
+    pushTri(-hl, 0, hw, ridgeHalf, topY, 0, -ridgeHalf, topY, 0);
+    // -Z long slope
+    pushTri(hl, 0, -hw, -hl, 0, -hw, -ridgeHalf, topY, 0);
+    pushTri(hl, 0, -hw, -ridgeHalf, topY, 0, ridgeHalf, topY, 0);
+    // +X hip end
+    pushTri(hl, 0, hw, hl, 0, -hw, ridgeHalf, topY, 0);
+    // -X hip end
+    pushTri(-hl, 0, -hw, -hl, 0, hw, -ridgeHalf, topY, 0);
+  } else {
+    // Pyramid cap
+    pushTri(-hl, 0, hw, hl, 0, hw, 0, topY, 0);
+    pushTri(hl, 0, hw, hl, 0, -hw, 0, topY, 0);
+    pushTri(hl, 0, -hw, -hl, 0, -hw, 0, topY, 0);
+    pushTri(-hl, 0, -hw, -hl, 0, hw, 0, topY, 0);
+  }
+  // Underside soffit so overhang never looks hollow from low camera angles
+  pushTri(-hl, 0, -hw, hl, 0, -hw, hl, 0, hw);
+  pushTri(-hl, 0, -hw, hl, 0, hw, -hl, 0, hw);
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  g.rotateY(-m.yawRad);
+  g.translate(m.centerX, baseY, m.centerZ);
+  target.push(makeSolidColoredGeom(g, color, 0.90));
+}
+
+/**
+ * Adds a sculpted Art of Rally church dome + octagonal drum + small lantern + finial.
+ */
+function addChurchDomeAndLantern(
+  stoneTarget: THREE.BufferGeometry[],
+  domeTarget: THREE.BufferGeometry[],
+  cx: number,
+  topY: number,
+  cz: number,
+  radiusM: number,
+  drumColor: THREE.Color,
+  domeColor: THREE.Color
+): void {
+  const r = Math.max(2.4, Math.min(11.0, radiusM));
+  const drumH = Math.max(1.8, r * 0.58);
+  const domeH = Math.max(2.2, r * 0.92);
+
+  // Octagonal drum
+  const drum = new THREE.CylinderGeometry(r, r * 1.04, drumH, 8, 1);
+  drum.translate(cx, topY + drumH * 0.5, cz);
+  stoneTarget.push(makeSolidColoredGeom(drum, drumColor, 0.88));
+
+  // Projecting cornice ring around drum top
+  const cornice = new THREE.CylinderGeometry(r * 1.12, r * 1.08, 0.42, 8, 1);
+  cornice.translate(cx, topY + drumH + 0.16, cz);
+  stoneTarget.push(makeSolidColoredGeom(cornice, drumColor.clone().multiplyScalar(1.06), 0.94));
+
+  // Stylized low-poly sculpted dome
+  const dome = new THREE.SphereGeometry(r * 0.99, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  dome.scale(1, domeH / (r * 0.99), 1);
+  dome.translate(cx, topY + drumH + 0.25, cz);
+  domeTarget.push(makeSolidColoredGeom(dome, domeColor, 0.86));
+
+  // Small cupola lantern
+  const lanternR = Math.max(0.6, r * 0.22);
+  const lanternH = Math.max(1.1, r * 0.38);
+  const lantern = new THREE.CylinderGeometry(lanternR, lanternR * 1.08, lanternH, 6, 1);
+  lantern.translate(cx, topY + drumH + domeH + lanternH * 0.42, cz);
+  stoneTarget.push(makeSolidColoredGeom(lantern, drumColor.clone().multiplyScalar(1.08), 0.94));
+
+  // Tiny pointed lantern cap
+  const finial = new THREE.ConeGeometry(lanternR * 1.18, Math.max(0.9, lanternR * 1.5), 6, 1);
+  finial.translate(cx, topY + drumH + domeH + lanternH + lanternR * 0.55, cz);
+  domeTarget.push(makeSolidColoredGeom(finial, domeColor.clone().multiplyScalar(0.88), 0.94));
+}
+
+/**
+ * Adds an iconic Italian historic tower crown (like Torre del Mangia / medieval campanile):
+ * - projecting corbel bracket ring
+ * - crenellated parapet gallery (merlatura)
+ * - recessed bell-chamber with 4 corner stone pillars & dark arched opening
+ * - pyramidal terracotta or lead-slate spire cap
+ */
+function addHistoricTowerCrown(
+  stoneTarget: THREE.BufferGeometry[],
+  roofTarget: THREE.BufferGeometry[],
+  m: BuildingFootprintMetrics,
+  topY: number,
+  groundY: number,
+  shaftColor: THREE.Color,
+  roofColor: THREE.Color,
+  seed: number
+): void {
+  const w = Math.max(3.6, Math.min(12.0, m.majorLenM));
+  const d = Math.max(3.6, Math.min(12.0, m.minorLenM));
+  const stoneTrim = new THREE.Color(0xe6dfd2); // pale Siena travertine crown
+  const darkRecess = new THREE.Color(0x3a322c);
+  const bronzeBell = new THREE.Color(0x9a7a42);
+  const cosY = Math.cos(m.yawRad);
+  const sinY = Math.sin(m.yawRad);
+  const shaftH = Math.max(10, topY - groundY);
+
+  // Subtle medieval stone stringcourses (cornicioni) dividing the brick shaft
+  const bandColor = shaftColor.clone().multiplyScalar(1.08);
+  for (const frac of [0.38, 0.68]) {
+    if (shaftH >= 16) {
+      addOrientedBox(
+        stoneTarget,
+        w + 0.34,
+        0.38,
+        d + 0.34,
+        m.centerX,
+        groundY + shaftH * frac,
+        m.centerZ,
+        m.yawRad,
+        bandColor,
+        0.92
+      );
+    }
+  }
+
+  // Narrow vertical lancet window slits on all 4 faces at 2 heights
+  const slitH = Math.min(3.4, Math.max(1.8, (w + d) * 0.22));
+  const slitLevels = shaftH >= 24 ? [topY - shaftH * 0.22, topY - shaftH * 0.48] : [topY - slitH * 1.4 - 1.2];
+  for (const slitY of slitLevels) {
+    // ±Z faces
+    for (const sign of [-1, 1]) {
+      const sx = m.centerX - sign * (d * 0.5 + 0.08) * sinY;
+      const sz = m.centerZ + sign * (d * 0.5 + 0.08) * cosY;
+      addOrientedBox(stoneTarget, 0.56, slitH, 0.22, sx, slitY, sz, m.yawRad, darkRecess, 0.95);
+      addOrientedBox(stoneTarget, 0.88, 0.26, 0.30, sx, slitY + slitH * 0.5 + 0.14, sz, m.yawRad, stoneTrim, 0.95);
+    }
+    // ±X faces
+    for (const sign of [-1, 1]) {
+      const sx = m.centerX + sign * (w * 0.5 + 0.08) * cosY;
+      const sz = m.centerZ + sign * (w * 0.5 + 0.08) * sinY;
+      addOrientedBox(stoneTarget, 0.22, slitH, 0.56, sx, slitY, sz, m.yawRad, darkRecess, 0.95);
+      addOrientedBox(stoneTarget, 0.30, 0.26, 0.88, sx, slitY + slitH * 0.5 + 0.14, sz, m.yawRad, stoneTrim, 0.95);
+    }
+  }
+
+  // 1. Projecting stepped corbel base (beccatelli)
+  const corbel1H = 0.65;
+  addOrientedBox(
+    stoneTarget,
+    w + 0.85,
+    corbel1H,
+    d + 0.85,
+    m.centerX,
+    topY + corbel1H * 0.5 - 0.1,
+    m.centerZ,
+    m.yawRad,
+    shaftColor.clone().multiplyScalar(0.92),
+    0.85
+  );
+
+  // 2. Projecting travertine gallery slab (Torre del Mangia signature white crown!)
+  const galH = 1.65;
+  const galW = w + 1.9;
+  const galD = d + 1.9;
+  const galBaseY = topY + corbel1H - 0.1;
+  addOrientedBox(
+    stoneTarget,
+    galW,
+    galH,
+    galD,
+    m.centerX,
+    galBaseY + galH * 0.5,
+    m.centerZ,
+    m.yawRad,
+    stoneTrim,
+    0.90
+  );
+
+  // 3. Crenellated merlons around the gallery perimeter
+  const merlonH = 0.95;
+  const merlonThick = 0.42;
+  const merlonBaseY = galBaseY + galH + merlonH * 0.5 - 0.05;
+  const countX = Math.max(3, Math.min(6, Math.round(galW / 1.85)));
+  const countZ = Math.max(3, Math.min(6, Math.round(galD / 1.85)));
+  const merlonSizeX = (galW - 0.4) / (countX * 1.55);
+  const merlonSizeZ = (galD - 0.4) / (countZ * 1.55);
+
+  const placeLocal = (lx: number, ly: number, lz: number, bw: number, bh: number, bd: number, col: THREE.Color) => {
+    const wx = m.centerX + lx * cosY - lz * sinY;
+    const wz = m.centerZ + lx * sinY + lz * cosY;
+    addOrientedBox(stoneTarget, bw, bh, bd, wx, ly, wz, m.yawRad, col, 0.94);
+  };
+
+  for (let i = 0; i < countX; i++) {
+    const lx = -galW * 0.43 + (countX === 1 ? 0 : (i / (countX - 1)) * (galW * 0.86));
+    placeLocal(lx, merlonBaseY, galD * 0.5 - merlonThick * 0.5, merlonSizeX, merlonH, merlonThick, stoneTrim);
+    placeLocal(lx, merlonBaseY, -galD * 0.5 + merlonThick * 0.5, merlonSizeX, merlonH, merlonThick, stoneTrim);
+  }
+  for (let i = 1; i < countZ - 1; i++) {
+    const lz = -galD * 0.43 + (i / (countZ - 1)) * (galD * 0.86);
+    placeLocal(galW * 0.5 - merlonThick * 0.5, merlonBaseY, lz, merlonThick, merlonH, merlonSizeZ, stoneTrim);
+    placeLocal(-galW * 0.5 + merlonThick * 0.5, merlonBaseY, lz, merlonThick, merlonH, merlonSizeZ, stoneTrim);
+  }
+
+  // 4. Open-feeling recessed belfry chamber (4 corner pillars + dark inner core + bell)
+  const belfryW = w * 0.72;
+  const belfryD = d * 0.72;
+  const belfryH = Math.max(2.6, Math.min(5.4, Math.min(w, d) * 0.72));
+  const belfryBaseY = galBaseY + galH;
+  const belfryMidY = belfryBaseY + belfryH * 0.5;
+  const pillarS = Math.max(0.55, Math.min(1.15, Math.min(belfryW, belfryD) * 0.24));
+
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      placeLocal(
+        sx * (belfryW * 0.5 - pillarS * 0.5),
+        belfryMidY,
+        sz * (belfryD * 0.5 - pillarS * 0.5),
+        pillarS,
+        belfryH,
+        pillarS,
+        stoneTrim
+      );
+    }
+  }
+  // Inner recessed dark shadow core + tiny bronze bell silhouette
+  placeLocal(0, belfryMidY - belfryH * 0.14, 0, belfryW * 0.46, belfryH * 0.56, belfryD * 0.46, darkRecess);
+  const bell = new THREE.CylinderGeometry(pillarS * 0.28, pillarS * 0.48, pillarS * 0.72, 6, 1);
+  bell.translate(m.centerX, belfryMidY + belfryH * 0.18, m.centerZ);
+  stoneTarget.push(makeSolidColoredGeom(bell, bronzeBell, 0.90));
+
+  // Stone belfry cap slab
+  const capY = belfryBaseY + belfryH;
+  addOrientedBox(
+    stoneTarget,
+    belfryW + 0.7,
+    0.55,
+    belfryD + 0.7,
+    m.centerX,
+    capY + 0.22,
+    m.centerZ,
+    m.yawRad,
+    stoneTrim,
+    0.94
+  );
+
+  // 5. Pyramidal terracotta or pointed spire roof
+  const spireH = seed > 0.45 ? Math.max(3.2, Math.min(7.5, Math.min(w, d) * 0.95)) : Math.max(1.8, Math.min(3.5, Math.min(w, d) * 0.45));
+  const spireMetrics: BuildingFootprintMetrics = {
+    ...m,
+    majorLenM: belfryW + 0.65,
+    minorLenM: belfryD + 0.65,
+  };
+  addPitchedRoof(roofTarget, spireMetrics, capY + 0.46, spireH, 0.15, roofColor);
+}
+
+/**
+ * Adds oriented saw-tooth (shed) factory roof ridges with glazed north-light strips
+ * and 1-2 tall tapering industrial chimneys with subtle red-orange warning bands.
+ */
+function addFactoryRoofAndChimneys(
+  metalTarget: THREE.BufferGeometry[],
+  glassTarget: THREE.BufferGeometry[],
+  m: BuildingFootprintMetrics,
+  topY: number,
+  wallColor: THREE.Color,
+  chimneyCount: number,
+  seed: number
+): void {
+  const bayLen = Math.max(4.5, Math.min(9.5, m.majorLenM / Math.max(2, Math.min(5, Math.round(m.majorLenM / 7.0)))));
+  const numBays = Math.max(2, Math.min(5, Math.floor(m.majorLenM / bayLen)));
+  const actualBay = m.majorLenM / numBays;
+  const ridgeH = Math.max(1.8, Math.min(3.2, actualBay * 0.34));
+  const halfW = m.minorLenM * 0.5 - 0.12;
+  const startU = -m.majorLenM * 0.5;
+
+  const roofMetalColor = wallColor.clone().multiplyScalar(0.78);
+  const skylightColor = new THREE.Color(0xc2d8e6);
+
+  const metalPts: number[] = [];
+  const endPts: number[] = [];
+  const glassPts: number[] = [];
+
+  const pushTri = (arr: number[], ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number) => {
+    arr.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  };
+
+  for (let b = 0; b < numBays; b++) {
+    const x0 = startU + b * actualBay;
+    const x1 = x0 + actualBay;
+    const xPeak = x0 + actualBay * 0.14; // steep glazed north-light side facing -X
+
+    // Angled metal slope (from peak down to x1)
+    pushTri(metalPts, xPeak, ridgeH, halfW, x1, 0, halfW, x1, 0, -halfW);
+    pushTri(metalPts, xPeak, ridgeH, halfW, x1, 0, -halfW, xPeak, ridgeH, -halfW);
+
+    // Glazed skylight strip (steep side x0 -> xPeak)
+    pushTri(glassPts, x0, 0, -halfW, x0, 0, halfW, xPeak, ridgeH, halfW);
+    pushTri(glassPts, x0, 0, -halfW, xPeak, ridgeH, halfW, xPeak, ridgeH, -halfW);
+
+    // Triangular gable end caps (+Z and -Z)
+    pushTri(endPts, x0, 0, halfW, x1, 0, halfW, xPeak, ridgeH, halfW);
+    pushTri(endPts, x1, 0, -halfW, x0, 0, -halfW, xPeak, ridgeH, -halfW);
+  }
+
+  const mGeom = new THREE.BufferGeometry();
+  mGeom.setAttribute('position', new THREE.Float32BufferAttribute([...metalPts, ...endPts], 3));
+  mGeom.rotateY(-m.yawRad);
+  mGeom.translate(m.centerX, topY, m.centerZ);
+  metalTarget.push(makeSolidColoredGeom(mGeom, roofMetalColor, 0.90));
+
+  const gGeom = new THREE.BufferGeometry();
+  gGeom.setAttribute('position', new THREE.Float32BufferAttribute(glassPts, 3));
+  gGeom.rotateY(-m.yawRad);
+  gGeom.translate(m.centerX, topY, m.centerZ);
+  glassTarget.push(makeSolidColoredGeom(gGeom, skylightColor, 0.95));
+
+  // Tall tapering chimneys (1 or 2)
+  const cosY = Math.cos(m.yawRad);
+  const sinY = Math.sin(m.yawRad);
+  const chimColor = seed > 0.5 ? new THREE.Color(0xa66348) : new THREE.Color(0x6c747e);
+  const warnBandColor = new THREE.Color(0xc8553b);
+  const cCount = Math.max(0, Math.min(2, chimneyCount));
+
+  for (let c = 0; c < cCount; c++) {
+    const chH = 6.5 + (seed * 4.5) - c * 1.4;
+    const rBot = Math.max(0.75, Math.min(1.45, Math.min(m.majorLenM, m.minorLenM) * 0.055));
+    const rTop = rBot * 0.62;
+    const lx = m.majorLenM * (c === 0 ? -0.34 : -0.18);
+    const lz = m.minorLenM * (c === 0 ? -0.28 : 0.24);
+    const wx = m.centerX + lx * cosY - lz * sinY;
+    const wz = m.centerZ + lx * sinY + lz * cosY;
+
+    const stack = new THREE.CylinderGeometry(rTop, rBot, chH, 8, 1);
+    stack.translate(wx, topY + chH * 0.5, wz);
+    metalTarget.push(makeSolidColoredGeom(stack, chimColor, 0.85));
+
+    // Classic industrial top warning band
+    const band = new THREE.CylinderGeometry(rTop * 1.04, rTop * 1.12, 1.05, 8, 1);
+    band.translate(wx, topY + chH - 1.15, wz);
+    metalTarget.push(makeSolidColoredGeom(band, warnBandColor, 0.95));
+  }
+}
+
+function createSubtleWallTexture(
+  kind: 'warm_masonry' | 'apartment' | 'skyscraper_glass' | 'terracotta_roof' | 'industrial_metal',
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  if (kind === 'warm_masonry') {
+    // Clean sunlit Art of Rally plaster base (tinted by vertex colors)
+    ctx.fillStyle = '#f5f2eb';
+    ctx.fillRect(0, 0, size, size);
+
+    // Very soft plaster mottling
+    for (let y = 0; y < size; y += 8) {
+      ctx.fillStyle = y % 16 === 0 ? 'rgba(255,252,245,0.22)' : 'rgba(130,118,100,0.04)';
+      ctx.fillRect(0, y, size, 8);
+    }
+
+    // Restrained, small, architectural recessed windows (4 floors x 4 bays, ~18% wall coverage)
+    const floors = 4;
+    const cols = 4;
+    const fh = size / floors;
+    const cw = size / cols;
+    for (let f = 0; f < floors; f++) {
+      const fy = f * fh;
+      ctx.fillStyle = 'rgba(110,98,84,0.08)';
+      ctx.fillRect(0, fy, size, 2);
+      for (let c = 0; c < cols; c++) {
+        const ww = 16;
+        const wh = 24;
+        const wx = c * cw + (cw - ww) * 0.5;
+        const wy = fy + (fh - wh) * 0.5;
+        // Soft pale stone frame
+        ctx.fillStyle = 'rgba(255,250,242,0.55)';
+        ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+        // Muted warm slate-blue pane (never harsh black!)
+        const pane = (f * 3 + c * 5) % 4 === 0 ? '#4e5f70' : '#435362';
+        ctx.fillStyle = pane;
+        ctx.fillRect(wx, wy, ww, wh);
+        // Subtle sky reflection line
+        ctx.fillStyle = 'rgba(230,240,248,0.22)';
+        ctx.fillRect(wx + 2, wy + 2, ww - 4, 7);
+        // Window sill
+        ctx.fillStyle = 'rgba(120,108,94,0.22)';
+        ctx.fillRect(wx - 3, wy + wh, ww + 6, 3);
+      }
+    }
+    // Solid clean corner patch for flat faces
+    ctx.fillStyle = '#f2eee6';
+    ctx.fillRect(0, 0, 14, 14);
+  } else if (kind === 'apartment') {
+    // Crisp Art of Rally horizontal floor bands & balcony rhythm
+    ctx.fillStyle = '#f4f0e8';
+    ctx.fillRect(0, 0, size, size);
+
+    const floors = 4;
+    const cols = 4;
+    const fh = size / floors;
+    const cw = size / cols;
+    for (let f = 0; f < floors; f++) {
+      const fy = f * fh;
+      // Floor slab horizontal ledge highlight & underside shadow
+      ctx.fillStyle = 'rgba(255,253,248,0.75)';
+      ctx.fillRect(0, fy, size, 6);
+      ctx.fillStyle = 'rgba(95,88,78,0.12)';
+      ctx.fillRect(0, fy + 6, size, 3);
+
+      // Clean slender balcony/window rhythm
+      for (let c = 0; c < cols; c++) {
+        const ww = 30;
+        const wh = 22;
+        const wx = c * cw + (cw - ww) * 0.5;
+        const wy = fy + 22;
+        ctx.fillStyle = (f + c) % 3 === 0 ? '#657787' : '#566878';
+        ctx.fillRect(wx, wy, ww, wh);
+        // Delicate central mullion
+        ctx.fillStyle = 'rgba(235,232,226,0.55)';
+        ctx.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
+        // Subtle light sky reflection top strip
+        ctx.fillStyle = 'rgba(225,238,248,0.20)';
+        ctx.fillRect(wx + 2, wy + 2, ww - 4, 6);
+        // Minimalist balcony rail hint below
+        ctx.fillStyle = 'rgba(130,122,110,0.16)';
+        ctx.fillRect(wx - 3, wy + wh + 2, ww + 6, 4);
+      }
+    }
+    ctx.fillStyle = '#efeae0';
+    ctx.fillRect(0, 0, 14, 14);
+  } else if (kind === 'skyscraper_glass') {
+    // Muted satin modern curtain-wall glass with vertical mullions (neutral light base for vertexColors!)
+    ctx.fillStyle = '#dbe6ef';
+    ctx.fillRect(0, 0, size, size);
+
+    const floors = 4;
+    const cols = 6;
+    const fh = size / floors;
+    const cw = size / cols;
+    for (let f = 0; f < floors; f++) {
+      const fy = f * fh;
+      // Glass pane band with gentle vertical reflection gradient
+      const grad = ctx.createLinearGradient(0, fy, 0, fy + fh);
+      grad.addColorStop(0, '#c8d9e6');
+      grad.addColorStop(0.32, '#eef5fa');
+      grad.addColorStop(0.68, '#b8cad9');
+      grad.addColorStop(1, '#98adc0');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, fy + 4, size, fh - 8);
+
+      // Subtle spandrel floor line
+      ctx.fillStyle = 'rgba(54,72,88,0.34)';
+      ctx.fillRect(0, fy, size, 5);
+      ctx.fillStyle = 'rgba(235,244,250,0.40)';
+      ctx.fillRect(0, fy + 5, size, 2);
+
+      // Subtle per-bay opacity variation
+      for (let c = 0; c < cols; c++) {
+        if ((f * 5 + c * 3) % 4 === 0) {
+          ctx.fillStyle = 'rgba(240,248,255,0.16)';
+          ctx.fillRect(c * cw + 2, fy + 6, cw - 4, fh - 12);
+        }
+        // Restrained vertical mullion
+        ctx.fillStyle = 'rgba(62,78,94,0.26)';
+        ctx.fillRect(c * cw, fy, 2, fh);
+      }
+    }
+    ctx.fillStyle = '#b9cbd9';
+    ctx.fillRect(0, 0, 14, 14);
+  } else if (kind === 'terracotta_roof') {
+    // Tactile matte terracotta roof-tile ribs
+    ctx.fillStyle = '#f2ede8';
+    ctx.fillRect(0, 0, size, size);
+    const cols = 16;
+    const cw = size / cols;
+    for (let c = 0; c < cols; c++) {
+      ctx.fillStyle = c % 2 === 0 ? 'rgba(255,248,240,0.12)' : 'rgba(65,32,20,0.10)';
+      ctx.fillRect(c * cw, 0, cw, size);
+    }
+    for (let y = 0; y < size; y += 24) {
+      ctx.fillStyle = 'rgba(60,30,18,0.08)';
+      ctx.fillRect(0, y, size, 2);
+    }
+  } else {
+    // Industrial corrugated metal / precast concrete panels
+    ctx.fillStyle = '#e9edf0';
+    ctx.fillRect(0, 0, size, size);
+    for (let x = 0; x < size; x += 8) {
+      ctx.fillStyle = (x / 8) % 2 === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(55,68,82,0.10)';
+      ctx.fillRect(x, 0, 4, size);
+    }
+    // Subtle precast seam lines
+    for (let y = 0; y < size; y += 64) {
+      ctx.fillStyle = 'rgba(50,60,72,0.14)';
+      ctx.fillRect(0, y, size, 2);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  return tex;
+}
+
+function extrudeBuildingBody(
+  b: CompiledBuildingCollider,
+  wallCol: THREE.Color,
+  roofCol: THREE.Color,
+  uvWidthScaleM: number,
+  uvHeightScaleM: number,
+  useSolidCornerOnFlat: boolean
+): THREE.BufferGeometry | null {
+  if (b.polygon.length < 3) return null;
+
+  const shape = new THREE.Shape();
+  shape.moveTo(b.polygon[0].x, -b.polygon[0].z);
+  for (let k = 1; k < b.polygon.length; k++) {
+    shape.lineTo(b.polygon[k].x, -b.polygon[k].z);
+  }
+  shape.closePath();
+
+  const baseOffset = b.minHeightM > 0.25 ? b.minHeightM : -20;
+  const extrudeDepth = Math.max(2, b.heightM - baseOffset);
+
+  let eg: THREE.ExtrudeGeometry;
+  try {
+    eg = new THREE.ExtrudeGeometry(shape, {
+      depth: extrudeDepth,
+      bevelEnabled: false,
+      steps: 1,
+    });
+  } catch {
+    return null;
+  }
+
+  // Rotate (-PI/2 around X) maps Shape(x, -z) + Z_depth -> (x, y_height, z)
+  eg.rotateX(-Math.PI / 2);
+  eg.translate(0, b.groundY + baseOffset, 0);
+  const nonIdx = eg.index ? eg.toNonIndexed() : eg;
+  if (nonIdx !== eg) eg.dispose();
+  nonIdx.computeVertexNormals();
+
+  const posAttr = nonIdx.getAttribute('position');
+  const normAttr = nonIdx.getAttribute('normal');
+  const colArr = new Float32Array(posAttr.count * 3);
+  const uvArr = new Float32Array(posAttr.count * 2);
+
+  const topRefY = b.groundY + b.heightM;
+  const baseVisY = b.groundY + Math.max(0, b.minHeightM);
+  const visSpan = Math.max(3, topRefY - baseVisY);
+
+  for (let v = 0; v < posAttr.count; v++) {
+    const vx = posAttr.getX(v);
+    const vy = posAttr.getY(v);
+    const vz = posAttr.getZ(v);
+    const nx = normAttr ? normAttr.getX(v) : 0;
+    const ny = normAttr ? normAttr.getY(v) : 0;
+    const nz = normAttr ? normAttr.getZ(v) : 1;
+
+    const isRoof = ny > 0.7;
+    const isFlat = isRoof || ny < -0.7;
+    // Gentle diorama ambient occlusion near ground line
+    const hT = Math.max(0, Math.min(1, (vy - baseVisY) / visSpan));
+    const ao = isRoof ? 1.0 : 0.88 + 0.12 * hT;
+    const c = isRoof ? roofCol : wallCol;
+    colArr[v * 3] = Math.min(1, c.r * ao);
+    colArr[v * 3 + 1] = Math.min(1, c.g * ao);
+    colArr[v * 3 + 2] = Math.min(1, c.b * ao);
+
+    if (isFlat) {
+      if (useSolidCornerOnFlat) {
+        uvArr[v * 2] = 0.02;
+        uvArr[v * 2 + 1] = 0.98;
+      } else {
+        uvArr[v * 2] = vx / uvWidthScaleM;
+        uvArr[v * 2 + 1] = vz / uvWidthScaleM;
+      }
+    } else {
+      const hLen = Math.max(1e-4, Math.hypot(nx, nz));
+      const tx = -nz / hLen;
+      const tz = nx / hLen;
+      uvArr[v * 2] = (vx * tx + vz * tz) / uvWidthScaleM;
+      uvArr[v * 2 + 1] = (vy - topRefY) / uvHeightScaleM;
+    }
+  }
+  nonIdx.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  nonIdx.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  return nonIdx;
+}
+
+/**
+ * Builds all real-world OSM buildings in a sculpted, harmonious Art of Rally style
+ * differentiated into 6 architectural types, merged into at most 6 batched meshes:
+ * 1. warmMasonry (houses & historic monument bodies)
+ * 2. apartmentFacade (mid-rise city apartment blocks)
+ * 3. skyscraperGlass (modern satin curtain-wall towers + factory north-light skylights)
+ * 4. stoneAccent (historic brick/stone towers, crenellated galleries, belfries, cornices, domes, parapets, penthouses)
+ * 5. terracottaRoof (pitched/hipped house & monument roofs, tower spires)
+ * 6. industrialMetal (factory steel walls, saw-tooth shed roofs, tall tapering chimneys)
+ */
+export function buildArtOfRallyBuildingMeshes(params: {
+  buildings: CompiledBuildingCollider[];
+  maxAnisotropy: number;
+  isSoftwareGl: boolean;
+  mergeGeometries: (geometries: THREE.BufferGeometry[]) => THREE.BufferGeometry | null;
+  onDisposableTexture?: (tex: THREE.Texture) => void;
+}): THREE.Mesh[] {
+  const { buildings, maxAnisotropy, isSoftwareGl, mergeGeometries, onDisposableTexture } = params;
+  if (buildings.length === 0) return [];
+
+  const limit = isSoftwareGl ? 1500 : 2200;
+  const count = Math.min(buildings.length, limit);
+
+  const warmMasonryGeoms: THREE.BufferGeometry[] = [];
+  const apartmentGeoms: THREE.BufferGeometry[] = [];
+  const glassGeoms: THREE.BufferGeometry[] = [];
+  const stoneAccentGeoms: THREE.BufferGeometry[] = [];
+  const terracottaRoofGeoms: THREE.BufferGeometry[] = [];
+  const industrialMetalGeoms: THREE.BufferGeometry[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const b = buildings[i];
+    if (b.polygon.length < 3) continue;
+
+    const info = ensureBuildingClassification({
+      polygon: b.polygon,
+      centroidX: b.centroidX,
+      centroidZ: b.centroidZ,
+      heightM: b.heightM,
+      minHeightM: b.minHeightM,
+      isPart: b.isPart,
+      buildingCategory: b.buildingCategory,
+      roofStyle: b.roofStyle,
+      isChurchLike: b.isChurchLike,
+      chimneyCount: b.chimneyCount,
+    });
+    const { buildingCategory, roofStyle, chimneyCount, metrics: m } = info;
+    const seed = hash2D(b.centroidX, b.centroidZ);
+    const wallCol = resolveWallColor(buildingCategory, b.color, seed);
+    const topY = b.groundY + b.heightM;
+    const roofTileCol = new THREE.Color(
+      TERRACOTTA_ROOF_PALETTE[Math.floor(seed * TERRACOTTA_ROOF_PALETTE.length) % TERRACOTTA_ROOF_PALETTE.length]
+    );
+    const stoneTrimCol = new THREE.Color(0xdcd3c4);
+
+    if (buildingCategory === 'historic_tower') {
+      // Deep Tuscan red-ochre brick or warm ancient stone shaft — NEVER modern glass!
+      const body = extrudeBuildingBody(
+        b,
+        wallCol,
+        wallCol.clone().multiplyScalar(0.86),
+        8.0,
+        8.0,
+        false
+      );
+      if (body) stoneAccentGeoms.push(body);
+
+      // Skip crown on lower sub-parts so only the top volume wears the crenellations & belfry
+      if (!b.isPart || b.heightM >= 22) {
+        const capCol = seed > 0.35 ? roofTileCol : new THREE.Color(0x6b747d);
+        addHistoricTowerCrown(stoneAccentGeoms, terracottaRoofGeoms, m, topY, b.groundY, wallCol, capCol, seed);
+      }
+      continue;
+    }
+
+    if (buildingCategory === 'historic_monument') {
+      const body = extrudeBuildingBody(
+        b,
+        wallCol,
+        wallCol.clone().multiplyScalar(0.80),
+        14.0,
+        14.0,
+        true
+      );
+      if (body) warmMasonryGeoms.push(body);
+
+      // Projecting historic stone cornice rim
+      if (m.majorLenM >= 5 && m.minorLenM >= 4) {
+        addOrientedBox(
+          stoneAccentGeoms,
+          m.majorLenM + 0.7,
+          0.55,
+          m.minorLenM + 0.7,
+          m.centerX,
+          topY + 0.12,
+          m.centerZ,
+          m.yawRad,
+          stoneTrimCol,
+          0.92
+        );
+      }
+
+      if (roofStyle === 'dome') {
+        const domeCol = new THREE.Color(
+          DOME_PALETTE[Math.floor(seed * DOME_PALETTE.length) % DOME_PALETTE.length]
+        );
+        // Subtle low sloped roof base + sculpted octagonal drum & dome
+        const baseRoofH = Math.max(1.2, Math.min(2.6, m.minorLenM * 0.14));
+        addPitchedRoof(terracottaRoofGeoms, m, topY + 0.28, baseRoofH, 0.35, roofTileCol);
+        const domeRadius = Math.max(2.6, Math.min(9.5, m.minorLenM * 0.36));
+        addChurchDomeAndLantern(
+          stoneAccentGeoms,
+          stoneAccentGeoms,
+          m.centerX,
+          topY + baseRoofH * 0.38,
+          m.centerZ,
+          domeRadius,
+          stoneTrimCol,
+          domeCol
+        );
+      } else {
+        const roofH = Math.max(2.2, Math.min(4.8, m.minorLenM * 0.26));
+        addPitchedRoof(terracottaRoofGeoms, m, topY + 0.28, roofH, 0.50, roofTileCol);
+      }
+      continue;
+    }
+
+    if (buildingCategory === 'factory') {
+      const body = extrudeBuildingBody(
+        b,
+        wallCol,
+        wallCol.clone().multiplyScalar(0.75),
+        10.0,
+        10.0,
+        false
+      );
+      if (body) industrialMetalGeoms.push(body);
+
+      if (m.majorLenM >= 9 && m.minorLenM >= 6) {
+        addFactoryRoofAndChimneys(
+          industrialMetalGeoms,
+          glassGeoms,
+          m,
+          topY,
+          wallCol,
+          chimneyCount,
+          seed
+        );
+      }
+      continue;
+    }
+
+    if (buildingCategory === 'house') {
+      const body = extrudeBuildingBody(
+        b,
+        wallCol,
+        wallCol.clone().multiplyScalar(0.84),
+        12.0,
+        11.0,
+        true
+      );
+      if (body) warmMasonryGeoms.push(body);
+
+      // Sloped pitched/hipped terracotta roof with clean eaves overhang
+      const roofH = Math.max(1.8, Math.min(3.8, m.minorLenM * 0.32));
+      addPitchedRoof(terracottaRoofGeoms, m, topY - 0.05, roofH, 0.45, roofTileCol);
+      continue;
+    }
+
+    if (buildingCategory === 'skyscraper') {
+      // Muted satin blue-gray curtain-wall glass with vertical mullions
+      const body = extrudeBuildingBody(
+        b,
+        wallCol,
+        new THREE.Color(0x98a5b1),
+        14.0,
+        13.0,
+        true
+      );
+      if (body) glassGeoms.push(body);
+
+      // Clean architectural crown cornice slab + rooftop mechanical penthouse
+      const crownCol = new THREE.Color(0xc5ced6);
+      const pentCol = new THREE.Color(0x97a2ad);
+      addOrientedBox(
+        stoneAccentGeoms,
+        m.majorLenM + 0.35,
+        0.55,
+        m.minorLenM + 0.35,
+        m.centerX,
+        topY + 0.22,
+        m.centerZ,
+        m.yawRad,
+        crownCol,
+        0.95
+      );
+      if (m.majorLenM >= 8 && m.minorLenM >= 7) {
+        const pw = Math.max(3.6, m.majorLenM * 0.48);
+        const pd = Math.max(3.2, m.minorLenM * 0.44);
+        const ph = Math.max(2.0, Math.min(4.8, b.heightM * 0.09));
+        addOrientedBox(
+          stoneAccentGeoms,
+          pw,
+          ph,
+          pd,
+          m.centerX,
+          topY + 0.45 + ph * 0.5,
+          m.centerZ,
+          m.yawRad,
+          pentCol,
+          0.90
+        );
+      }
+      continue;
+    }
+
+    // Default: 'apartment' (medium residential city block with horizontal bands & flat parapet roof)
+    const flatGravelCol = new THREE.Color(0xb8b5ae);
+    const body = extrudeBuildingBody(b, wallCol, flatGravelCol, 13.0, 13.0, true);
+    if (body) apartmentGeoms.push(body);
+
+    // Raised parapet rim + occasional tiny rooftop stair/elevator block
+    if (m.majorLenM >= 6 && m.minorLenM >= 5) {
+      const parapetCol = wallCol.clone().multiplyScalar(0.95);
+      const pH = 0.72;
+      const pT = 0.42;
+      const cosY = Math.cos(m.yawRad);
+      const sinY = Math.sin(m.yawRad);
+      const placeLocal = (lx: number, lz: number, bw: number, bd: number) => {
+        const wx = m.centerX + lx * cosY - lz * sinY;
+        const wz = m.centerZ + lx * sinY + lz * cosY;
+        addOrientedBox(stoneAccentGeoms, bw, pH, bd, wx, topY + pH * 0.45, wz, m.yawRad, parapetCol, 0.94);
+      };
+      placeLocal(0, m.minorLenM * 0.5 - pT * 0.5, m.majorLenM, pT);
+      placeLocal(0, -m.minorLenM * 0.5 + pT * 0.5, m.majorLenM, pT);
+      placeLocal(m.majorLenM * 0.5 - pT * 0.5, 0, pT, m.minorLenM - pT * 2);
+      placeLocal(-m.majorLenM * 0.5 + pT * 0.5, 0, pT, m.minorLenM - pT * 2);
+
+      if (b.heightM >= 13 && seed > 0.48) {
+        addOrientedBox(
+          stoneAccentGeoms,
+          Math.min(4.2, m.majorLenM * 0.28),
+          1.7,
+          Math.min(3.6, m.minorLenM * 0.28),
+          m.centerX,
+          topY + 0.85,
+          m.centerZ,
+          m.yawRad,
+          new THREE.Color(0xc9c4bc),
+          0.92
+        );
+      }
+    }
+  }
+
+  const out: THREE.Mesh[] = [];
+  const finalizeBatch = (
+    geoms: THREE.BufferGeometry[],
+    matFactory: () => THREE.MeshStandardMaterial
+  ) => {
+    const merged = mergeGeometries(geoms);
+    for (let i = 0; i < geoms.length; i++) geoms[i].dispose();
+    if (!merged) return;
+    const mesh = new THREE.Mesh(merged, matFactory());
+    mesh.castShadow = !isSoftwareGl;
+    mesh.receiveShadow = true;
+    out.push(mesh);
+  };
+
+  finalizeBatch(warmMasonryGeoms, () => {
+    const tex = createSubtleWallTexture('warm_masonry', maxAnisotropy);
+    onDisposableTexture?.(tex);
+    return new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: tex,
+      roughness: 0.89,
+      metalness: 0.02,
+    });
+  });
+
+  finalizeBatch(apartmentGeoms, () => {
+    const tex = createSubtleWallTexture('apartment', maxAnisotropy);
+    onDisposableTexture?.(tex);
+    return new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: tex,
+      roughness: 0.87,
+      metalness: 0.03,
+    });
+  });
+
+  finalizeBatch(stoneAccentGeoms, () => {
+    return new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+  });
+
+  finalizeBatch(terracottaRoofGeoms, () => {
+    const tex = createSubtleWallTexture('terracotta_roof', maxAnisotropy);
+    onDisposableTexture?.(tex);
+    return new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: tex,
+      roughness: 0.80,
+      metalness: 0.04,
+    });
+  });
+
+  finalizeBatch(industrialMetalGeoms, () => {
+    const tex = createSubtleWallTexture('industrial_metal', maxAnisotropy);
+    onDisposableTexture?.(tex);
+    return new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: tex,
+      roughness: 0.54,
+      metalness: 0.36,
+    });
+  });
+
+  finalizeBatch(glassGeoms, () => {
+    const tex = createSubtleWallTexture('skyscraper_glass', maxAnisotropy);
+    onDisposableTexture?.(tex);
+    return new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: tex,
+      roughness: 0.23,
+      metalness: 0.44,
+    });
+  });
+
+  return out;
+}

@@ -23,7 +23,11 @@ export interface TrackSceneryRig {
   group: THREE.Group;
   setTrack: (track: CustomTrack) => void;
   setGraphicStyle: (style: GraphicStyle, grassTexSet: SurfaceTextureSet) => void;
-  updateEnvironmentVisuals: (env: EnvironmentConfig, surfaceWetness: number) => void;
+  updateEnvironmentVisuals: (
+    env: EnvironmentConfig,
+    surfaceWetness: number,
+    lampsOnFactor?: number
+  ) => void;
   updateAnimation: (dt: number, env: EnvironmentConfig, surfaceWetness: number) => void;
   getPickableMeshes: () => THREE.Object3D[];
   dispose: () => void;
@@ -915,7 +919,11 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
   const _snowTint = new THREE.Color('#dce7f2');
   const _rainTint = new THREE.Color('#23303d');
 
-  function updateEnvironmentVisuals(env: EnvironmentConfig, surfaceWetness: number): void {
+  function updateEnvironmentVisuals(
+    env: EnvironmentConfig,
+    surfaceWetness: number,
+    lampsOnFactor: number = 0
+  ): void {
     const isSnowing = env.weather === 'snow';
     const isFreezing = env.temperatureC < 0;
     const isRaining = env.weather === 'light_rain' || env.weather === 'storm';
@@ -932,14 +940,16 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
     }
     islandGrassMat.color.copy(_grassColor);
 
-    // Streetlamps illuminate automatically in fog, rain, or storm (and softly in snow)
+    // Streetlamps illuminate automatically at dusk/night, fog, rain, or storm (and softly in snow)
     const isLowVis =
       env.weather === 'fog' || env.weather === 'light_rain' || env.weather === 'storm';
     const isSnowGlow = env.weather === 'snow';
-    lampBulbMat.emissiveIntensity = isLowVis ? 2.4 : isSnowGlow ? 1.05 : 0.12;
-    lampGlowMat.opacity = isLowVis ? 0.38 : isSnowGlow ? 0.16 : 0.0;
+    const weatherGlow = isLowVis ? 1.0 : isSnowGlow ? 0.45 : 0.0;
+    const lampLevel = Math.max(weatherGlow, Math.max(0, Math.min(1, lampsOnFactor)));
+    lampBulbMat.emissiveIntensity = 0.12 + lampLevel * 2.5;
+    lampGlowMat.opacity = lampLevel * 0.44;
     if (lampGlowInst) {
-      lampGlowInst.visible = isLowVis || isSnowGlow;
+      lampGlowInst.visible = lampLevel > 0.05;
     }
     if (lampBulbInst) {
       lampBulbMat.needsUpdate = true;

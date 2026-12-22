@@ -51,7 +51,8 @@ export interface VehicleVisualRig {
     dt: number,
     weather: WeatherCondition,
     wiperMode: WiperMode,
-    headlightsOn: boolean
+    headlightsOn: boolean,
+    nightFactor?: number
   ) => void;
   dispose: () => void;
 }
@@ -207,19 +208,37 @@ function createHeadlightBeamTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, 128, 256);
 
-  const grad = ctx.createLinearGradient(0, 256, 0, 0);
-  grad.addColorStop(0, 'rgba(254, 249, 195, 0.55)');
-  grad.addColorStop(0.45, 'rgba(254, 249, 195, 0.22)');
-  grad.addColorStop(1, 'rgba(254, 249, 195, 0.0)');
+  // Smooth soft feathered headlight cone guaranteed to reach alpha=0 inside all 4 borders
+  const vert = ctx.createLinearGradient(0, 252, 0, 10);
+  vert.addColorStop(0.0, 'rgba(255, 246, 210, 0.0)');
+  vert.addColorStop(0.08, 'rgba(255, 246, 210, 0.72)');
+  vert.addColorStop(0.35, 'rgba(255, 242, 195, 0.36)');
+  vert.addColorStop(0.75, 'rgba(255, 232, 165, 0.08)');
+  vert.addColorStop(1.0, 'rgba(255, 224, 150, 0.0)');
 
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.moveTo(46, 256);
-  ctx.lineTo(82, 256);
-  ctx.lineTo(126, 0);
-  ctx.lineTo(2, 0);
-  ctx.closePath();
-  ctx.fill();
+  ctx.fillStyle = vert;
+  ctx.fillRect(0, 0, 128, 256);
+
+  // Horizontal Gaussian-like soft cone mask (narrow near bumper, wider downrange)
+  ctx.globalCompositeOperation = 'destination-in';
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = 128;
+  maskCanvas.height = 256;
+  const mctx = maskCanvas.getContext('2d')!;
+  for (let y = 0; y < 256; y++) {
+    const t = 1 - y / 255; // 0 at bottom (car nose), 1 at top (far)
+    const halfWidth = 10 + t * 52;
+    const g = mctx.createLinearGradient(64 - halfWidth, y, 64 + halfWidth, y);
+    g.addColorStop(0.0, 'rgba(255,255,255,0)');
+    g.addColorStop(0.28, 'rgba(255,255,255,0.85)');
+    g.addColorStop(0.5, 'rgba(255,255,255,1)');
+    g.addColorStop(0.72, 'rgba(255,255,255,0.85)');
+    g.addColorStop(1.0, 'rgba(255,255,255,0)');
+    mctx.fillStyle = g;
+    mctx.fillRect(0, y, 128, 1);
+  }
+  ctx.drawImage(maskCanvas, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -2582,10 +2601,14 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
     dt: number,
     weather: WeatherCondition,
     wiperMode: WiperMode,
-    headlightsOn: boolean
+    headlightsOn: boolean,
+    nightFactor = 0
   ): void {
-    headlightMat.emissiveIntensity = headlightsOn ? 3.2 : 0.35;
-    headlightSpot.intensity = headlightsOn ? 22 : 0;
+    const nf = Math.max(0, Math.min(1, nightFactor));
+    headlightMat.emissiveIntensity = headlightsOn ? 2.8 + nf * 1.8 : 0.35;
+    headlightSpot.intensity = headlightsOn ? 14 + nf * 26 : 0;
+    headlightSpot.distance = 88 + nf * 36;
+    beamMat.opacity = 0.14 + nf * 0.44;
     beamL.visible = headlightsOn;
     beamR.visible = headlightsOn;
 

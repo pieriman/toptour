@@ -526,6 +526,8 @@ test('spirited driving warms tires and lateral crosswind pushes moving vehicle s
     weather: 'sunny',
     windSpeedKmh: 75,
     windDirectionDeg: 270, // Wind from West (-X) pushing car East (+X)
+    lightingMode: 'standard',
+    manualTimeMinutes: 720,
   });
   engine.reset(0, 140, 0);
 
@@ -600,6 +602,8 @@ test('custom track physics reads per-block surface, falls back to grass off-trac
     weather: 'light_rain',
     windSpeedKmh: 0,
     windDirectionDeg: 0,
+    lightingMode: 'standard',
+    manualTimeMinutes: 720,
   });
   engine.reset(
     wetMidWorld.wx,

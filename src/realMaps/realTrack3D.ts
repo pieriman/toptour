@@ -28,6 +28,7 @@ import {
   type RealWorldTrackData,
   type RoadImperfectionSettings,
 } from './types';
+import { buildArtOfRallyBuildingMeshes } from './realBuildings3D';
 
 export interface RealTrackSceneRig {
   group: THREE.Group;
@@ -35,7 +36,11 @@ export interface RealTrackSceneRig {
   getCompiledTrack: () => CompiledRealWorldTrack | null;
   setGraphicStyle: (style: GraphicStyle) => void;
   setRoadImperfectionSettings: (settings: RoadImperfectionSettings) => void;
-  updateEnvironmentVisuals: (env: EnvironmentConfig, surfaceWetness: number) => void;
+  updateEnvironmentVisuals: (
+    env: EnvironmentConfig,
+    surfaceWetness: number,
+    lampsOnFactor?: number
+  ) => void;
   dispose: () => void;
 }
 
@@ -83,97 +88,6 @@ function createPortalBannerTexture(trackName: string): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createBuildingFacadeTexture(
-  kind: 'masonry' | 'glass',
-  maxAnisotropy: number
-): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-
-  if (kind === 'masonry') {
-    // Neutral light facade so vertexColor provides natural stone, sand, gray & terracotta tones
-    ctx.fillStyle = '#f2efe9';
-    ctx.fillRect(0, 0, size, size);
-
-    // Subtle stone/plaster horizontal floor courses (4 floors across 256px)
-    const floors = 4;
-    const cols = 4;
-    const floorH = size / floors;
-    const colW = size / cols;
-
-    for (let f = 0; f < floors; f++) {
-      const fy = f * floorH;
-      // Subtle floor cornice shadow line
-      ctx.fillStyle = 'rgba(70, 68, 64, 0.14)';
-      ctx.fillRect(0, fy, size, 3);
-
-      for (let c = 0; c < cols; c++) {
-        const wx = c * colW + 14;
-        const wy = fy + 16;
-        const ww = colW - 28;
-        const wh = floorH - 28;
-
-        // Subtle stone surround
-        ctx.fillStyle = 'rgba(90, 86, 78, 0.22)';
-        ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
-
-        // Sober dark-slate window pane with slight curtain/reflection variation
-        const darkTone = (f * 3 + c * 5) % 4 === 0 ? '#2b3847' : '#202b38';
-        ctx.fillStyle = darkTone;
-        ctx.fillRect(wx, wy, ww, wh);
-
-        // Window sill
-        ctx.fillStyle = 'rgba(225, 222, 215, 0.55)';
-        ctx.fillRect(wx - 3, wy + wh, ww + 6, 3);
-      }
-    }
-
-    // Solid roof sampling strip in top-left 10x10 corner (UVs 0.015, 0.985)
-    ctx.fillStyle = '#e8e4dc';
-    ctx.fillRect(0, 0, 12, 12);
-  } else {
-    // Architectural curtain-wall glass tower (> 24m)
-    ctx.fillStyle = '#607790';
-    ctx.fillRect(0, 0, size, size);
-
-    const floors = 4;
-    const cols = 4;
-    const floorH = size / floors;
-    const colW = size / cols;
-
-    for (let f = 0; f < floors; f++) {
-      const fy = f * floorH;
-      for (let c = 0; c < cols; c++) {
-        const cx = c * colW;
-        const shade = (f + c) % 2 === 0 ? '#7894b2' : '#65819f';
-        ctx.fillStyle = shade;
-        ctx.fillRect(cx + 3, fy + 4, colW - 6, floorH - 8);
-
-        // Subtle sky reflection diagonal highlight
-        ctx.fillStyle = 'rgba(224, 242, 254, 0.16)';
-        ctx.fillRect(cx + 5, fy + 6, colW - 10, (floorH - 12) * 0.35);
-      }
-      // Floor spandrel band
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(0, fy, size, 4);
-    }
-
-    // Solid roof patch in top-left corner
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(0, 0, 12, 12);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
   return tex;
 }
 
@@ -1343,35 +1257,9 @@ export function classifyBuildingFacadeStyle(heightM: number): 'masonry' | 'glass
   return heightM > 24 ? 'glass_tower' : 'masonry';
 }
 
-function normalizeSoberBuildingColor(
-  rawColor: string | undefined,
-  seedVal: number,
-  isGlassTower: boolean
-): THREE.Color {
-  if (isGlassTower) {
-    const glassPalette = [0xbcd2e6, 0xc7d6e4, 0xa8bfd6, 0xd1dce6];
-    const idx = Math.floor(seedVal * glassPalette.length) % glassPalette.length;
-    return new THREE.Color(glassPalette[idx]);
-  }
-  const palette = [0xd8d0c2, 0xcbd5e1, 0xd9c2a3, 0xbec7d4, 0xcba993, 0xded9ce];
-  if (rawColor) {
-    try {
-      const c = new THREE.Color(rawColor);
-      const hsl = { h: 0, s: 0, l: 0 };
-      c.getHSL(hsl);
-      c.setHSL(hsl.h, Math.min(0.28, hsl.s), Math.max(0.45, Math.min(0.76, hsl.l)));
-      return c;
-    } catch {
-      // Ignore malformed OSM colour tags
-    }
-  }
-  const idx = Math.floor(seedVal * palette.length) % palette.length;
-  return new THREE.Color(palette[idx]);
-}
-
 /**
- * Builds all real OSM buildings merged into at most 2 batched meshes (sober stone/plaster masonry & >24m glass towers).
- * Uses -20m foundation depth so hillside buildings never float, plus true metric window UVs and darker roofs.
+ * Builds all real OSM buildings in a sculpted, harmonious Art of Rally style
+ * with 6 distinct architectural types merged into at most 6 batched meshes.
  */
 function buildBuildingsBatchMeshes(
   compiled: CompiledRealWorldTrack,
@@ -1379,147 +1267,55 @@ function buildBuildingsBatchMeshes(
   isSoftwareGl: boolean,
   onDisposableTexture?: (tex: THREE.Texture) => void
 ): THREE.Mesh[] {
-  const buildings = compiled.buildings;
-  if (buildings.length === 0) return [];
+  return buildArtOfRallyBuildingMeshes({
+    buildings: compiled.buildings,
+    maxAnisotropy,
+    isSoftwareGl,
+    mergeGeometries: mergeSimpleBufferGeometries,
+    onDisposableTexture,
+  });
+}
 
-  const limit = isSoftwareGl ? 1500 : 2200;
-  const masonryGeoms: THREE.BufferGeometry[] = [];
-  const glassGeoms: THREE.BufferGeometry[] = [];
-  const count = Math.min(buildings.length, limit);
+function createLampGroundPoolTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(255, 224, 150, 0.95)');
+  grad.addColorStop(0.32, 'rgba(255, 198, 108, 0.48)');
+  grad.addColorStop(0.68, 'rgba(255, 168, 76, 0.14)');
+  grad.addColorStop(1, 'rgba(255, 148, 56, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
-  for (let i = 0; i < count; i++) {
-    const b = buildings[i];
-    if (b.polygon.length < 3) continue;
-
-    const shape = new THREE.Shape();
-    shape.moveTo(b.polygon[0].x, -b.polygon[0].z);
-    for (let k = 1; k < b.polygon.length; k++) {
-      shape.lineTo(b.polygon[k].x, -b.polygon[k].z);
-    }
-    shape.closePath();
-
-    const baseOffset = b.minHeightM > 0.25 ? b.minHeightM : -20;
-    const extrudeDepth = Math.max(2, b.heightM - baseOffset);
-
-    let eg: THREE.ExtrudeGeometry;
-    try {
-      eg = new THREE.ExtrudeGeometry(shape, {
-        depth: extrudeDepth,
-        bevelEnabled: false,
-        steps: 1,
-      });
-    } catch {
-      continue;
-    }
-
-    // Rotate (-PI/2 around X) maps Shape(x, -z) + Z_depth -> (x, y_height, z)
-    eg.rotateX(-Math.PI / 2);
-    const baseWorldY = b.groundY + baseOffset;
-    eg.translate(0, baseWorldY, 0);
-    const nonIdx = eg.index ? eg.toNonIndexed() : eg;
-    if (nonIdx !== eg) eg.dispose();
-    nonIdx.computeVertexNormals();
-
-    const posAttr = nonIdx.getAttribute('position');
-    const normAttr = nonIdx.getAttribute('normal');
-    const colArr = new Float32Array(posAttr.count * 3);
-    const uvArr = new Float32Array(posAttr.count * 2);
-
-    const isGlassTower = classifyBuildingFacadeStyle(b.heightM) === 'glass_tower';
-    const seed = hash2D(b.centroidX, b.centroidZ);
-    const wallCol = normalizeSoberBuildingColor(b.color, seed, isGlassTower);
-    const roofCol = wallCol.clone().multiplyScalar(0.68);
-    const topRefY = b.groundY + b.heightM;
-
-    for (let v = 0; v < posAttr.count; v++) {
-      const vx = posAttr.getX(v);
-      const vy = posAttr.getY(v);
-      const vz = posAttr.getZ(v);
-      const nx = normAttr ? normAttr.getX(v) : 0;
-      const ny = normAttr ? normAttr.getY(v) : 0;
-      const nz = normAttr ? normAttr.getZ(v) : 1;
-
-      const isRoof = ny > 0.7;
-      const c = isRoof ? roofCol : wallCol;
-      colArr[v * 3] = c.r;
-      colArr[v * 3 + 1] = c.g;
-      colArr[v * 3 + 2] = c.b;
-
-      if (isRoof || ny < -0.7) {
-        // Sample clean solid roof patch from top-left corner of facade texture
-        uvArr[v * 2] = 0.02;
-        uvArr[v * 2 + 1] = 0.98;
-      } else {
-        // True metric wall coordinates: 12m horizontal = 4 window bays, 12m vertical = 4 floors
-        const hLen = Math.max(1e-4, Math.hypot(nx, nz));
-        const tx = -nz / hLen;
-        const tz = nx / hLen;
-        uvArr[v * 2] = (vx * tx + vz * tz) / 12.0;
-        uvArr[v * 2 + 1] = (vy - topRefY) / 12.0;
-      }
-    }
-    nonIdx.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
-    nonIdx.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
-
-    if (isGlassTower) {
-      glassGeoms.push(nonIdx);
-    } else {
-      masonryGeoms.push(nonIdx);
-    }
-  }
-
-  const out: THREE.Mesh[] = [];
-  const mergedMasonry = mergeSimpleBufferGeometries(masonryGeoms);
-  for (let i = 0; i < masonryGeoms.length; i++) masonryGeoms[i].dispose();
-  if (mergedMasonry) {
-    const masonryTex = createBuildingFacadeTexture('masonry', maxAnisotropy);
-    onDisposableTexture?.(masonryTex);
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      map: masonryTex,
-      roughness: 0.84,
-      metalness: 0.06,
-    });
-    const mesh = new THREE.Mesh(mergedMasonry, mat);
-    mesh.castShadow = !isSoftwareGl;
-    mesh.receiveShadow = true;
-    out.push(mesh);
-  }
-
-  const mergedGlass = mergeSimpleBufferGeometries(glassGeoms);
-  for (let i = 0; i < glassGeoms.length; i++) glassGeoms[i].dispose();
-  if (mergedGlass) {
-    const glassTex = createBuildingFacadeTexture('glass', maxAnisotropy);
-    onDisposableTexture?.(glassTex);
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      map: glassTex,
-      roughness: 0.24,
-      metalness: 0.36,
-    });
-    const mesh = new THREE.Mesh(mergedGlass, mat);
-    mesh.castShadow = !isSoftwareGl;
-    mesh.receiveShadow = true;
-    out.push(mesh);
-  }
-
-  return out;
+interface StreetLampRigRefs {
+  headMat: THREE.MeshStandardMaterial;
+  poolMat: THREE.MeshBasicMaterial;
+  poolMesh: THREE.InstancedMesh;
 }
 
 /**
  * Scenario-specific trackside props:
- * - 'circuit': urban streetlamps near buildings (<35m)
+ * - 'circuit': urban streetlamps near buildings (<35m) with dynamic night glow pools
  * - 'track': racing grandstands outside runoff
  */
 function buildScenarioProps(
   compiled: CompiledRealWorldTrack,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  onStreetLampRefs?: (refs: StreetLampRigRefs) => void,
+  onDisposableTexture?: (tex: THREE.Texture) => void
 ): THREE.Object3D[] {
   const out: THREE.Object3D[] = [];
   const stations = compiled.stations;
 
   if (compiled.scenario === 'circuit') {
-    const lampSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+    const lampSpots: Array<{ x: number; y: number; z: number; yaw: number; poolX: number; poolZ: number }> = [];
     const maxLamps = isSoftwareGl ? 140 : 320;
     for (let i = 0; i < stations.length && lampSpots.length < maxLamps; i += 12) {
       const s = stations[i];
@@ -1532,7 +1328,9 @@ function buildScenarioProps(
         continue;
       }
       const yaw = Math.atan2(-s.miterDirX * side, -s.miterDirZ * side);
-      lampSpots.push({ x: lx, y: s.y, z: lz, yaw });
+      const poolX = lx - s.miterDirX * side * 2.1;
+      const poolZ = lz - s.miterDirZ * side * 2.1;
+      lampSpots.push({ x: lx, y: s.y, z: lz, yaw, poolX, poolZ });
     }
 
     if (lampSpots.length > 0) {
@@ -1547,11 +1345,29 @@ function buildScenarioProps(
       const headGeo = new THREE.BoxGeometry(0.85, 0.16, 0.34);
       const headMat = new THREE.MeshStandardMaterial({
         color: 0xe2e8f0,
-        emissive: 0xfef3c7,
-        emissiveIntensity: 0.55,
+        emissive: 0xfde68a,
+        emissiveIntensity: 0.12,
         roughness: 0.3,
       });
       const heads = new THREE.InstancedMesh(headGeo, headMat, lampSpots.length);
+
+      const poolTex = createLampGroundPoolTexture();
+      onDisposableTexture?.(poolTex);
+      const poolGeo = new THREE.PlaneGeometry(11.5, 11.5);
+      poolGeo.rotateX(-Math.PI / 2);
+      const poolMat = new THREE.MeshBasicMaterial({
+        map: poolTex,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      const poolMesh = new THREE.InstancedMesh(poolGeo, poolMat, lampSpots.length);
+      poolMesh.visible = false;
+      poolMesh.renderOrder = 2;
 
       const dummy = new THREE.Object3D();
       for (let i = 0; i < lampSpots.length; i++) {
@@ -1565,12 +1381,20 @@ function buildScenarioProps(
         dummy.position.set(l.x, l.y + 5.35, l.z);
         dummy.updateMatrix();
         heads.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(l.poolX, l.y + 0.09, l.poolZ);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        poolMesh.setMatrixAt(i, dummy.matrix);
       }
       poles.instanceMatrix.needsUpdate = true;
       heads.instanceMatrix.needsUpdate = true;
+      poolMesh.instanceMatrix.needsUpdate = true;
       poles.computeBoundingSphere();
       heads.computeBoundingSphere();
-      out.push(poles, heads);
+      poolMesh.computeBoundingSphere();
+      out.push(poles, heads, poolMesh);
+      onStreetLampRefs?.({ headMat, poolMat, poolMesh });
     }
   } else if (compiled.scenario === 'track') {
     const stands: Array<{ x: number; y: number; z: number; yaw: number }> = [];
@@ -2849,8 +2673,10 @@ export function buildRealTrackSceneRig(
   let currentStyle: GraphicStyle = 'motorsport_pro';
   let currentEnv: EnvironmentConfig = DEFAULT_ENVIRONMENT_CONFIG;
   let currentWetness = 0;
+  let currentLampsOnFactor = 0;
   let currentImperfections: RoadImperfectionSettings = { ...DEFAULT_ROAD_IMPERFECTION_SETTINGS };
   let imperfectionController: RoadImperfectionController | null = null;
+  let streetLampRefs: StreetLampRigRefs | null = null;
 
   let asphaltMat: THREE.MeshStandardMaterial | null = null;
   let dirtMat: THREE.MeshStandardMaterial | null = null;
@@ -2879,6 +2705,7 @@ export function buildRealTrackSceneRig(
     asphaltMat = null;
     dirtMat = null;
     imperfectionController = null;
+    streetLampRefs = null;
   };
 
   const trackAndRegister = (obj: THREE.Object3D) => {
@@ -2940,6 +2767,15 @@ export function buildRealTrackSceneRig(
       dirtMat.roughness = THREE.MathUtils.lerp(0.95, 0.45, wetness);
     }
     imperfectionController?.applyWetness(wetness, currentStyle);
+  };
+
+  const applyLampLighting = (lampsOnFactor: number) => {
+    const level = Math.max(0, Math.min(1, lampsOnFactor));
+    if (!streetLampRefs) return;
+    streetLampRefs.headMat.emissiveIntensity = 0.08 + level * 4.2;
+    streetLampRefs.headMat.color.setHex(0xcbd5e1).lerp(new THREE.Color(0xfffbeb), level);
+    streetLampRefs.poolMat.opacity = level * 0.62;
+    streetLampRefs.poolMesh.visible = level > 0.05;
   };
 
   const rebuildScene = (data: RealWorldTrackData | null): CompiledRealWorldTrack | null => {
@@ -3057,7 +2893,14 @@ export function buildRealTrackSceneRig(
     }
 
     // 8. Scenario-specific props (urban streetlamps in 'circuit', grandstands & pit boxes in 'track')
-    for (const prop of buildScenarioProps(compiled, isSoftwareGl)) {
+    for (const prop of buildScenarioProps(
+      compiled,
+      isSoftwareGl,
+      (refs) => {
+        streetLampRefs = refs;
+      },
+      (tex) => disposableTextures.push(tex)
+    )) {
       trackAndRegister(prop);
     }
 
@@ -3092,6 +2935,7 @@ export function buildRealTrackSceneRig(
     );
 
     applyWetnessMaterials(currentWetness);
+    applyLampLighting(currentLampsOnFactor);
     return compiled;
   };
 
@@ -3114,15 +2958,23 @@ export function buildRealTrackSceneRig(
       };
       imperfectionController?.applySettings(currentImperfections);
     },
-    updateEnvironmentVisuals(env: EnvironmentConfig, surfaceWetness: number) {
+    updateEnvironmentVisuals(
+      env: EnvironmentConfig,
+      surfaceWetness: number,
+      lampsOnFactor?: number
+    ) {
       const wasWinter = currentEnv.weather === 'snow' || currentEnv.temperatureC < 2;
       const isWinter = env.weather === 'snow' || env.temperatureC < 2;
       currentEnv = env;
       currentWetness = surfaceWetness;
+      if (lampsOnFactor !== undefined) {
+        currentLampsOnFactor = lampsOnFactor;
+      }
       if (currentCompiled && wasWinter !== isWinter) {
         rebuildVegetation(currentCompiled, env);
       }
       applyWetnessMaterials(surfaceWetness);
+      applyLampLighting(currentLampsOnFactor);
     },
     dispose() {
       clearCurrentMeshes();

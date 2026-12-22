@@ -13,7 +13,9 @@ import type {
 import { cleanRealRouteProjectedIndices } from './realMapMath';
 import type {
   RealMapScenario,
+  RealWorldBuildingCategory,
   RealWorldBuildingPolygon,
+  RealWorldBuildingRoofStyle,
   RealWorldSideStreet,
   RealWorldTrackData,
   RealWorldWaterPolygon,
@@ -119,6 +121,11 @@ export interface CompiledBuildingCollider {
   minHeightM: number;
   color?: string;
   isPart: boolean;
+  buildingCategory?: RealWorldBuildingCategory;
+  roofStyle?: RealWorldBuildingRoofStyle;
+  isChurchLike?: boolean;
+  chimneyCount?: number;
+  osmKind?: string;
 }
 
 export interface CompiledBridgePier {
@@ -1991,6 +1998,11 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
         minHeightM: b.minHeightM,
         color: b.color,
         isPart: b.isPart,
+        buildingCategory: b.buildingCategory,
+        roofStyle: b.roofStyle,
+        isChurchLike: b.isChurchLike,
+        chimneyCount: b.chimneyCount,
+        osmKind: b.osmKind,
       });
       addBoxToGrid(buildingGrid, colIdx, bMinX, bMaxX, bMinZ, bMaxZ, 2);
     }

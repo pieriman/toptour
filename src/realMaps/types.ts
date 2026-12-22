@@ -63,6 +63,22 @@ export interface RealWorldTrackPoint {
   streetName?: string;
 }
 
+export type RealWorldBuildingCategory =
+  | 'house'
+  | 'apartment'
+  | 'skyscraper'
+  | 'historic_tower'
+  | 'historic_monument'
+  | 'factory';
+
+export type RealWorldBuildingRoofStyle =
+  | 'pitched'
+  | 'dome'
+  | 'spire_belfry'
+  | 'parapet'
+  | 'penthouse'
+  | 'sawtooth';
+
 export interface RealWorldBuildingPolygon {
   id: string;
   pointsXZ: Array<{ x: number; z: number }>;
@@ -73,6 +89,11 @@ export interface RealWorldBuildingPolygon {
   minHeightM: number;
   color?: string;
   isPart: boolean;
+  buildingCategory?: RealWorldBuildingCategory;
+  roofStyle?: RealWorldBuildingRoofStyle;
+  isChurchLike?: boolean;
+  chimneyCount?: number;
+  osmKind?: string;
 }
 
 export interface RealWorldWaterPolygon {

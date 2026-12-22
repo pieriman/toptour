@@ -87,7 +87,7 @@ export function TimeAttackHUD({
   }, [saveFlash]);
 
   const isTimeAttack = appMode === 'time_attack';
-  const isTrackDrive = appMode === 'track_drive';
+  const isTrackDrive = appMode === 'track_drive' || appMode === 'real_world_drive';
   if (!isTimeAttack && !isTrackDrive) return null;
 
   const deltaInfo = formatGhostDeltaSec(raceLiveState.ghostDeltaSec);
@@ -279,7 +279,11 @@ export function TimeAttackHUD({
             )}
           </div>
 
-          <div className="fixed top-12 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-2">
+          <div
+            className={`fixed left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-2 ${
+              hasExtraTopRow ? 'top-[78px]' : 'top-12'
+            }`}
+          >
             {showStagingLaunch && (
               <button
                 type="button"
@@ -305,7 +309,9 @@ export function TimeAttackHUD({
         <div
           data-testid="time-attack-hud-bar"
           data-hud-mode="slim"
-          className="fixed top-11 left-3 right-3 z-20 pointer-events-none flex flex-col items-center gap-1.5"
+          className={`fixed left-3 right-3 z-20 pointer-events-none flex flex-col items-center gap-1.5 ${
+            hasExtraTopRow ? 'top-[78px]' : 'top-11'
+          }`}
         >
           <div className="pointer-events-auto w-fit max-w-full overflow-x-auto rounded-lg bg-[#0b0f17]/90 border border-slate-500/35 px-2.5 py-1 shadow-lg flex flex-nowrap items-center gap-x-2 text-[10.5px] whitespace-nowrap">
             <div className="flex items-center gap-1 shrink-0">

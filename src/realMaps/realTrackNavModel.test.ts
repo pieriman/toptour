@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CompiledRealWorldTrack, CompiledTrackStation } from './realTrackPhysics';
 import type { RealWorldTrackData } from './types';
+import { isGhostMatchingTrack, type GhostRecording } from '../race/timeAttackModel';
 import {
   buildRealTrackCheckpoints,
   buildRealTrackMinimapGeometry,
@@ -204,3 +205,44 @@ test('queryRealTrackNavigationAt borrows street name and emits right-turn downhi
   const note = computeRallyPaceNoteAtStation(compiled, 0, true);
   assert.ok(note && note.urgency === 'danger');
 });
+
+test('isGhostMatchingTrack validates real-world, scenario-isolated, and custom/exported ghosts', () => {
+  const { track } = makeTrackStub(true);
+  const rallyHash = computeRealTrackLayoutHash(track);
+  const circuitHash = computeRealTrackLayoutHash({
+    ...track,
+    config: { ...track.config, scenario: 'circuit' },
+  });
+  assert.notEqual(rallyHash, circuitHash);
+
+  const sample = { t: 0, d: 0, x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1, steer: 0 };
+  const realGhost = {
+    id: `ghost_setup::${track.id}::${rallyHash}::sig`,
+    trackId: track.id,
+    trackName: track.config.name,
+    trackLayoutHash: rallyHash,
+    setupSignature: 'sig',
+    createdAt: 1700000000000,
+    durationSec: 42.5,
+    totalDistanceM: 260,
+    setupLabel: 'Utilitaria FWD',
+    vehicleDims: {} as GhostRecording['vehicleDims'],
+    samples: [sample, { ...sample, t: 1, d: 15, z: -15 }],
+  } satisfies GhostRecording;
+
+  assert.equal(isGhostMatchingTrack(realGhost, track.id, rallyHash), true);
+  assert.equal(isGhostMatchingTrack(realGhost, track.id, circuitHash), false);
+  assert.equal(isGhostMatchingTrack(realGhost, 'other_track', rallyHash), false);
+  assert.equal(isGhostMatchingTrack({ ...realGhost, samples: [sample] }, track.id, rallyHash), false);
+  assert.equal(isGhostMatchingTrack(null, track.id, rallyHash), false);
+
+  const exportedGhost: GhostRecording = {
+    ...realGhost,
+    id: 'ghost_exp',
+    trackId: 'custom_exp_1',
+    trackLayoutHash: 'lh_abc123',
+  };
+  assert.equal(isGhostMatchingTrack(exportedGhost, 'custom_exp_1', 'lh_abc123'), true);
+  assert.equal(isGhostMatchingTrack(exportedGhost, 'custom_exp_1', 'lh_other'), false);
+});
+

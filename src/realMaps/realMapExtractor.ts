@@ -17,6 +17,12 @@ import {
   smoothElevations,
   tilePixelToLatLon,
 } from './realMapMath';
+import {
+  classifyExtractedBuildings,
+  classifyPoiHint,
+  type BuildingLanduseZone,
+  type BuildingPoiHint,
+} from './buildingClassification';
 import type {
   RealMapExtractionConfig,
   RealMapExtractionProgress,
@@ -899,6 +905,94 @@ export function extractDivergingSideStreetsFromPolylines(
   return kept;
 }
 
+const OVERPASS_API_URL = 'https://overpass-api.de/api/interpreter';
+const INTERESTING_LANDUSE_CLASSES = new Set(['industrial', 'commercial', 'residential']);
+
+/**
+ * Optional, non-blocking Overpass query (3s timeout) fetching landmark/historic/church/industrial
+ * way & node centers inside the route bounding box. Silently returns [] on any error or timeout.
+ */
+export async function fetchOverpassLandmarkHints(params: {
+  routeCoords: Array<{ lat: number; lon: number }>;
+  originLat: number;
+  originLon: number;
+  fetchImpl: FetchLike;
+  timeoutMs?: number;
+}): Promise<BuildingPoiHint[]> {
+  const { routeCoords, originLat, originLon, fetchImpl, timeoutMs = 3000 } = params;
+  if (routeCoords.length === 0) return [];
+
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  for (let i = 0; i < routeCoords.length; i++) {
+    const c = routeCoords[i];
+    if (c.lat < minLat) minLat = c.lat;
+    if (c.lat > maxLat) maxLat = c.lat;
+    if (c.lon < minLon) minLon = c.lon;
+    if (c.lon > maxLon) maxLon = c.lon;
+  }
+  const pad = 0.0018;
+  const south = minLat - pad;
+  const west = minLon - pad;
+  const north = maxLat + pad;
+  const east = maxLon + pad;
+  // Guard against overly huge regional bboxes that would time out Overpass
+  if (!Number.isFinite(south) || north - south > 0.12 || east - west > 0.12) {
+    return [];
+  }
+
+  const bbox = `${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)}`;
+  const query = `[out:json][timeout:3];(nwr["historic"](${bbox});nwr["man_made"="tower"](${bbox});nwr["amenity"="place_of_worship"](${bbox});nwr["building"~"^(cathedral|church|tower|castle|industrial|warehouse)$"](${bbox}););out center tags 300;`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(OVERPASS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body: `data=${encodeURIComponent(query)}`,
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      elements?: Array<{
+        lat?: number;
+        lon?: number;
+        center?: { lat?: number; lon?: number };
+        tags?: Record<string, string | undefined>;
+      }>;
+    };
+    const elements = data?.elements;
+    if (!Array.isArray(elements)) return [];
+
+    const hints: BuildingPoiHint[] = [];
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
+      const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+      const lon = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+      if (typeof lat !== 'number' || typeof lon !== 'number' || !el.tags) continue;
+      const xz = latLonToLocalXZ(lat, lon, originLat, originLon);
+      const hint = classifyPoiHint({
+        x: xz.x,
+        z: xz.z,
+        historic: el.tags.historic,
+        manMade: el.tags.man_made,
+        amenity: el.tags.amenity,
+        buildingTag: el.tags.building,
+        name: el.tags.name,
+      });
+      if (hint) hints.push(hint);
+    }
+    return hints;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchOpenFreeMapBuildingsAndWater(params: {
   routeCoords: Array<{ lat: number; lon: number }>;
   routePointsXZ: Array<{ x: number; z: number; widthM: number }>;
@@ -918,12 +1012,24 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
     return { buildings: [], waterPolygons: [], sideStreets: [], tileCount: 0 };
   }
 
+  // Launch optional non-blocking Overpass query in parallel with tile resolution & downloads
+  const overpassPromise = fetchOverpassLandmarkHints({
+    routeCoords,
+    originLat,
+    originLon,
+    fetchImpl,
+    timeoutMs: 3000,
+  });
+
   const template = await resolveOpenFreeMapTileTemplate(fetchImpl);
   const buildings: RealWorldBuildingPolygon[] = [];
   const waterPolygons: RealWorldWaterPolygon[] = [];
   const sideRoadLines: RawSideRoadCandidateLine[] = [];
+  const tilePoiHints: BuildingPoiHint[] = [];
+  const landuseZones: BuildingLanduseZone[] = [];
   const seenBuildingKeys = new Set<string>();
   const seenWaterKeys = new Set<string>();
+  const seenPoiKeys = new Set<string>();
   let failedTiles = 0;
 
   const CONCURRENCY = 6;
@@ -1134,12 +1240,97 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
               }
             }
           }
+
+          // 4. POIs for historic/religious/monument/tower classification (reusing z=14 tile)
+          const poiLayer = vt.layers.poi;
+          if (poiLayer) {
+            const extent = poiLayer.extent || 4096;
+            for (let i = 0; i < poiLayer.length; i++) {
+              const feat = poiLayer.feature(i);
+              if (feat.type !== 1) continue; // Point only
+              const props = feat.properties ?? {};
+              const pts = feat.loadGeometry();
+              if (!pts || pts.length === 0 || pts[0].length === 0) continue;
+              const p = pts[0][0];
+              const ll = tilePixelToLatLon(tile.x, tile.y, tile.z, extent, p.x, p.y);
+              const xz = latLonToLocalXZ(ll.lat, ll.lon, originLat, originLon);
+              const hint = classifyPoiHint({
+                x: xz.x,
+                z: xz.z,
+                className: typeof props.class === 'string' ? props.class : undefined,
+                subclass: typeof props.subclass === 'string' ? props.subclass : undefined,
+                name: typeof props.name === 'string' ? props.name : undefined,
+              });
+              if (!hint) continue;
+              const dedupKey = `p_${Math.round(xz.x * 0.25)}_${Math.round(xz.z * 0.25)}_${hint.kind}`;
+              if (seenPoiKeys.has(dedupKey)) continue;
+              seenPoiKeys.add(dedupKey);
+              tilePoiHints.push(hint);
+            }
+          }
+
+          // 5. Landuse polygons for industrial/commercial/residential zones (reusing z=14 tile)
+          const landuseLayer = vt.layers.landuse;
+          if (landuseLayer) {
+            const extent = landuseLayer.extent || 4096;
+            for (let i = 0; i < landuseLayer.length; i++) {
+              const feat = landuseLayer.feature(i);
+              if (feat.type !== 3) continue; // Polygon only
+              const props = feat.properties ?? {};
+              const luClass = typeof props.class === 'string' ? props.class.toLowerCase() : '';
+              if (!INTERESTING_LANDUSE_CLASSES.has(luClass)) continue;
+              const rings = feat.loadGeometry();
+              if (!rings || rings.length === 0) continue;
+              for (let rIdx = 0; rIdx < rings.length; rIdx++) {
+                const outerRing = rings[rIdx];
+                if (!outerRing || outerRing.length < 3) continue;
+                if (rings.length > 1) {
+                  let area2 = 0;
+                  for (let a = 0; a < outerRing.length; a++) {
+                    const p0 = outerRing[a];
+                    const p1 = outerRing[(a + 1) % outerRing.length];
+                    area2 += p0.x * p1.y - p1.x * p0.y;
+                  }
+                  if (area2 <= 0) continue;
+                }
+                const pointsXZ: Array<{ x: number; z: number }> = [];
+                let minX = Infinity;
+                let maxX = -Infinity;
+                let minZ = Infinity;
+                let maxZ = -Infinity;
+                for (let pIdx = 0; pIdx < outerRing.length; pIdx++) {
+                  const pt = outerRing[pIdx];
+                  const ll = tilePixelToLatLon(tile.x, tile.y, tile.z, extent, pt.x, pt.y);
+                  const xz = latLonToLocalXZ(ll.lat, ll.lon, originLat, originLon);
+                  pointsXZ.push(xz);
+                  if (xz.x < minX) minX = xz.x;
+                  if (xz.x > maxX) maxX = xz.x;
+                  if (xz.z < minZ) minZ = xz.z;
+                  if (xz.z > maxZ) maxZ = xz.z;
+                }
+                if (pointsXZ.length >= 3) {
+                  landuseZones.push({
+                    pointsXZ,
+                    landuseClass: luClass,
+                    minX,
+                    maxX,
+                    minZ,
+                    maxZ,
+                  });
+                }
+              }
+            }
+          }
         } catch {
           failedTiles++;
         }
       })
     );
   }
+
+  const overpassHints = await overpassPromise;
+  const allPoiHints = overpassHints.length > 0 ? [...tilePoiHints, ...overpassHints] : tilePoiHints;
+  classifyExtractedBuildings(buildings, allPoiHints, landuseZones);
 
   const sideStreets = extractDivergingSideStreetsFromPolylines(sideRoadLines, routePointsXZ, {
     junctionRadiusM: 12.0,

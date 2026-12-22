@@ -4,6 +4,12 @@ import {
   getWindVelocityWorldXZ,
   type EnvironmentConfig,
 } from '../physics/environment';
+import {
+  DEFAULT_SOLAR_LAT_DEG,
+  DEFAULT_SOLAR_LON_DEG,
+  resolveEffectiveSolarLightState,
+  type EffectiveSolarLightState,
+} from '../physics/solarLighting';
 import type { GraphicStyle } from './graphicStyle';
 
 export interface WeatherEffectsRig {
@@ -17,8 +23,10 @@ export interface WeatherEffectsRig {
     env: EnvironmentConfig,
     scene: THREE.Scene,
     sunLight: THREE.DirectionalLight,
-    hemiLight: THREE.HemisphereLight
-  ) => void;
+    hemiLight: THREE.HemisphereLight,
+    latDeg?: number,
+    lonDeg?: number
+  ) => EffectiveSolarLightState;
   dispose: () => void;
 }
 
@@ -48,16 +56,20 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
   let currentStyle: GraphicStyle = 'motorsport_pro';
 
   // ---------------------------------------------------------------------------
-  // 1. Dynamic Weather-Reactive Gradient Sky Dome (Motorsport Pro)
+  // 1. Dynamic Solar + Weather Gradient Sky Dome with Procedural Stars & Moon
   // ---------------------------------------------------------------------------
   const skyDomeGeo = new THREE.SphereGeometry(1550, 28, 18);
   const skyDomeUniforms = {
-    uZenithColor: { value: new THREE.Color('#2563eb') },
-    uHorizonColor: { value: new THREE.Color('#dbeafe') },
+    uZenithColor: { value: new THREE.Color('#1f6fd1') },
+    uHorizonColor: { value: new THREE.Color('#c4e3ff') },
     uGroundColor: { value: new THREE.Color('#475569') },
     uSunGlowColor: { value: new THREE.Color('#fffdf5') },
-    uSunDir: { value: new THREE.Vector3(0.54, 0.56, 0.45).normalize() },
-    uSunStrength: { value: 0.68 },
+    uSunDir: { value: new THREE.Vector3(0.49, 0.76, 0.42).normalize() },
+    uSunStrength: { value: 0.72 },
+    uMoonDir: { value: new THREE.Vector3(-0.49, 0.55, -0.42).normalize() },
+    uMoonStrength: { value: 0.0 },
+    uStarsOpacity: { value: 0.0 },
+    uTime: { value: 0.0 },
   };
 
   const skyDomeMat = new THREE.ShaderMaterial({
@@ -79,17 +91,53 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
       uniform vec3 uSunGlowColor;
       uniform vec3 uSunDir;
       uniform float uSunStrength;
+      uniform vec3 uMoonDir;
+      uniform float uMoonStrength;
+      uniform float uStarsOpacity;
+      uniform float uTime;
       varying vec3 vWorldDir;
+
+      float hash31(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+
       void main() {
         vec3 d = normalize(vWorldDir);
         float h = d.y;
         vec3 skyCol = h >= 0.0
-          ? mix(uHorizonColor, uZenithColor, pow(clamp(h, 0.0, 1.0), 0.52))
+          ? mix(uHorizonColor, uZenithColor, pow(clamp(h, 0.0, 1.0), 0.54))
           : mix(uHorizonColor, uGroundColor, clamp(-h * 3.0, 0.0, 1.0));
-        float sunDot = max(0.0, dot(d, uSunDir));
-        float halo = pow(sunDot, 7.0) * 0.34 * uSunStrength;
+
+        // Sun halo + crisp solar disc
+        float sunDot = max(0.0, dot(d, normalize(uSunDir)));
+        float halo = pow(sunDot, 7.0) * 0.36 * uSunStrength;
         float corona = pow(sunDot, 90.0) * 0.85 * uSunStrength;
-        vec3 col = skyCol + uSunGlowColor * (halo + corona);
+        float disc = smoothstep(0.9985, 0.9994, sunDot) * 1.45 * uSunStrength;
+        vec3 col = skyCol + uSunGlowColor * (halo + corona + disc);
+
+        // Soft moon halo + disc at night
+        if (uMoonStrength > 0.01 && h > -0.05) {
+          float moonDot = max(0.0, dot(d, normalize(uMoonDir)));
+          float moonHalo = pow(moonDot, 16.0) * 0.22 * uMoonStrength;
+          float moonDisc = smoothstep(0.9982, 0.9991, moonDot) * 1.15 * uMoonStrength;
+          col += vec3(0.76, 0.85, 1.0) * (moonHalo + moonDisc);
+        }
+
+        // Crisp procedural night starfield (zero extra textures/draw calls)
+        if (uStarsOpacity > 0.01 && h > 0.04) {
+          vec3 starCell = floor(d * 185.0);
+          float starSeed = hash31(starCell);
+          if (starSeed > 0.991) {
+            float twinkle = 0.72 + 0.28 * sin(uTime * 1.8 + starSeed * 628.0);
+            float horizonFade = smoothstep(0.04, 0.28, h);
+            float bright = smoothstep(0.991, 0.9995, starSeed);
+            vec3 starTint = mix(vec3(0.82, 0.89, 1.0), vec3(1.0, 0.94, 0.84), fract(starSeed * 17.3));
+            col += starTint * (0.35 + bright * 0.85) * twinkle * horizonFade * uStarsOpacity;
+          }
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -144,8 +192,16 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
   const currentSkyColor = new THREE.Color(WEATHER_CATALOG.sunny.skyHex);
   const targetZenith = new THREE.Color('#1f6fd1');
   const targetHorizon = new THREE.Color('#c4e3ff');
+  const targetGround = new THREE.Color('#475569');
+  const targetSunGlow = new THREE.Color('#fffdf5');
   const targetSunTint = new THREE.Color('#fff8eb');
+  const targetHemiSky = new THREE.Color('#dbeafe');
+  const targetHemiGround = new THREE.Color('#475569');
+  const targetSunDir = new THREE.Vector3(0.49, 0.76, 0.42).normalize();
+  const targetMoonDir = new THREE.Vector3(-0.49, 0.55, -0.42).normalize();
   let simClock = 0;
+  let lastWallTimeMs = 0;
+  let cachedNow = new Date();
 
   function setGraphicStyle(style: GraphicStyle): void {
     currentStyle = style;
@@ -160,58 +216,63 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
     env: EnvironmentConfig,
     scene: THREE.Scene,
     sunLight: THREE.DirectionalLight,
-    hemiLight: THREE.HemisphereLight
-  ): void {
+    hemiLight: THREE.HemisphereLight,
+    latDeg: number = DEFAULT_SOLAR_LAT_DEG,
+    lonDeg: number = DEFAULT_SOLAR_LON_DEG
+  ): EffectiveSolarLightState {
     simClock += dt;
+    skyDomeUniforms.uTime.value = simClock;
+
+    const nowMs = Date.now();
+    if (nowMs - lastWallTimeMs > 1000) {
+      cachedNow = new Date(nowMs);
+      lastWallTimeMs = nowMs;
+    }
+
+    const solar = resolveEffectiveSolarLightState(env, cachedNow, latDeg, lonDeg);
     const spec = WEATHER_CATALOG[env.weather];
-    const damp = 1 - Math.exp(-2.8 * dt);
+    const damp = 1 - Math.exp(-(solar.mode === 'manual' ? 10.0 : 3.4) * dt);
     const isPro = currentStyle === 'motorsport_pro';
 
     // Center sky dome around active focus point
     skyDome.position.set(carX, 0, carZ);
     skyDome.visible = isPro;
 
-    // 1. Dynamic Sky, Fog & Warm Motorsport Lighting
+    // 1. Dynamic Sky, Fog, Stars, Moon & Sun Lighting
+    targetSunDir.set(solar.sunDiscDir.x, solar.sunDiscDir.y, solar.sunDiscDir.z).normalize();
+    targetMoonDir.set(solar.moonDiscDir.x, solar.moonDiscDir.y, solar.moonDiscDir.z).normalize();
+    skyDomeUniforms.uSunDir.value.lerp(targetSunDir, damp).normalize();
+    skyDomeUniforms.uMoonDir.value.lerp(targetMoonDir, damp).normalize();
+
     if (isPro) {
-      if (env.weather === 'sunny') {
-        targetZenith.set('#1f6fd1');
-        targetHorizon.set('#c4e3ff');
-        targetSunTint.set('#fff8eb');
-        skyDomeUniforms.uSunStrength.value += (0.72 - skyDomeUniforms.uSunStrength.value) * damp;
-      } else if (env.weather === 'light_rain') {
-        targetZenith.set('#4c5f76');
-        targetHorizon.set('#9eb0c4');
-        targetSunTint.set('#cbd5e1');
-        skyDomeUniforms.uSunStrength.value += (0.22 - skyDomeUniforms.uSunStrength.value) * damp;
-      } else if (env.weather === 'storm') {
-        targetZenith.set('#263244');
-        targetHorizon.set('#5e6e82');
-        targetSunTint.set('#94a3b8');
-        skyDomeUniforms.uSunStrength.value += (0.08 - skyDomeUniforms.uSunStrength.value) * damp;
-      } else if (env.weather === 'snow') {
-        targetZenith.set('#7a8fa6');
-        targetHorizon.set('#dce5ee');
-        targetSunTint.set('#e2e8f0');
-        skyDomeUniforms.uSunStrength.value += (0.30 - skyDomeUniforms.uSunStrength.value) * damp;
-      } else {
-        // Fog
-        targetZenith.set('#8494a8');
-        targetHorizon.set('#d2dbe4');
-        targetSunTint.set('#f1e6d2');
-        skyDomeUniforms.uSunStrength.value += (0.35 - skyDomeUniforms.uSunStrength.value) * damp;
-      }
+      targetZenith.set(solar.zenithHex);
+      targetHorizon.set(solar.horizonHex);
+      targetGround.set(solar.groundHex);
+      targetSunGlow.set(solar.sunGlowHex);
+      targetSunTint.set(solar.sunTintHex);
 
       skyDomeUniforms.uZenithColor.value.lerp(targetZenith, damp);
       skyDomeUniforms.uHorizonColor.value.lerp(targetHorizon, damp);
+      skyDomeUniforms.uGroundColor.value.lerp(targetGround, damp);
+      skyDomeUniforms.uSunGlowColor.value.lerp(targetSunGlow, damp);
+      skyDomeUniforms.uSunStrength.value += (solar.sunStrength - skyDomeUniforms.uSunStrength.value) * damp;
+      skyDomeUniforms.uMoonStrength.value += (solar.moonStrength - skyDomeUniforms.uMoonStrength.value) * damp;
+      skyDomeUniforms.uStarsOpacity.value += (solar.starsOpacity - skyDomeUniforms.uStarsOpacity.value) * damp;
+
       targetSkyColor.copy(targetHorizon);
       currentSkyColor.lerp(targetSkyColor, damp);
       sunLight.color.lerp(targetSunTint, damp);
     } else {
-      targetSkyColor.set(spec.skyHex);
+      targetSkyColor.set(solar.mode === 'standard' ? spec.skyHex : solar.horizonHex);
       currentSkyColor.lerp(targetSkyColor, damp);
-      targetSunTint.set(0xfff4e0);
+      targetSunTint.set(solar.sunTintHex);
       sunLight.color.lerp(targetSunTint, damp);
     }
+
+    targetHemiSky.set(solar.hemiSkyHex);
+    targetHemiGround.set(solar.hemiGroundHex);
+    hemiLight.color.lerp(targetHemiSky, damp);
+    hemiLight.groundColor.lerp(targetHemiGround, damp);
 
     if (scene.background instanceof THREE.Color) {
       scene.background.copy(currentSkyColor);
@@ -222,9 +283,34 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
       scene.fog.far += (spec.fogFar - scene.fog.far) * damp;
     }
 
+    const baseWeatherEnvInt =
+      env.weather === 'storm'
+        ? 0.45
+        : env.weather === 'light_rain'
+          ? 0.68
+          : env.weather === 'fog'
+            ? 0.72
+            : 1.0;
+    const targetEnvInt =
+      THREE.MathUtils.lerp(baseWeatherEnvInt, 0.11, solar.nightFactor) *
+      (1 - solar.goldenFactor * 0.24);
+    scene.environmentIntensity += (targetEnvInt - scene.environmentIntensity) * damp;
+
     const sunBoost = isPro && env.weather === 'sunny' ? 1.15 : 1.0;
-    sunLight.intensity += (spec.sunIntensity * sunBoost - sunLight.intensity) * damp;
-    hemiLight.intensity += (spec.hemiIntensity - hemiLight.intensity) * damp;
+    const targetSunInt = spec.sunIntensity * sunBoost * solar.sunIntensityMult;
+    const targetHemiInt = spec.hemiIntensity * solar.hemiIntensityMult;
+    sunLight.intensity += (targetSunInt - sunLight.intensity) * damp;
+    hemiLight.intensity += (targetHemiInt - hemiLight.intensity) * damp;
+
+    // Position DirectionalLight physically along the sun (or moon at night) vector so 3D shadows rotate & stretch!
+    const dist = 105;
+    sunLight.position.set(
+      carX + solar.keyLightDir.x * dist,
+      carY + solar.keyLightDir.y * dist,
+      carZ + solar.keyLightDir.z * dist
+    );
+    sunLight.target.position.set(carX, carY, carZ);
+    sunLight.target.updateMatrixWorld();
 
     // 2. Precipitation Particles (Rain / Snow)
     const isSnow = env.weather === 'snow';
@@ -232,7 +318,7 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
 
     if (!isSnow && !isRain) {
       points.visible = false;
-      return;
+      return solar;
     }
 
     points.visible = true;
@@ -262,7 +348,6 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
         pz += Math.cos(simClock * 1.7 + i * 0.5) * 0.9 * dt;
       }
 
-      // Wrap smoothly inside sliding bounding volume around car
       if (py < minY) {
         py = maxY - ((minY - py) % boxHeightY);
       } else if (py > maxY) {
@@ -283,6 +368,7 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
     }
 
     posAttr.needsUpdate = true;
+    return solar;
   }
 
   function dispose(): void {

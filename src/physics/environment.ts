@@ -2,6 +2,7 @@ import { SURFACE_CATALOG, type SurfaceSpec, type TerrainSample } from './surface
 import type { TireCompound } from './vehicleConfig';
 
 export type WeatherCondition = 'sunny' | 'light_rain' | 'storm' | 'snow' | 'fog';
+export type LightingMode = 'standard' | 'live' | 'manual';
 export type WiperMode = 'off' | 'low' | 'high';
 export type TireThermalState = 'cold' | 'optimal' | 'warm' | 'overheated';
 
@@ -14,6 +15,10 @@ export interface EnvironmentConfig {
   windSpeedKmh: number;
   /** Meteorological direction wind blows FROM in degrees (0=N/-Z, 90=E/+X, 180=S/+Z, 270=W/-X) */
   windDirectionDeg: number;
+  /** Solar lighting mode: classic fixed bright day, real-world live clock/GPS, or manual slider */
+  lightingMode: LightingMode;
+  /** Minutes since local midnight (0..1439) used when lightingMode === 'manual' */
+  manualTimeMinutes: number;
 }
 
 export const DEFAULT_ENVIRONMENT_CONFIG: EnvironmentConfig = {
@@ -21,6 +26,8 @@ export const DEFAULT_ENVIRONMENT_CONFIG: EnvironmentConfig = {
   weather: 'sunny',
   windSpeedKmh: 0,
   windDirectionDeg: 90,
+  lightingMode: 'standard',
+  manualTimeMinutes: 12 * 60,
 };
 
 export interface WeatherSpec {

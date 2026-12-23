@@ -1607,16 +1607,17 @@ export function SimulationCanvas({
     const sunLight = new THREE.DirectionalLight(0xfff8eb, 2.2);
     sunLight.position.set(48, 76, 42);
     sunLight.castShadow = !isSoftwareGl;
-    sunLight.shadow.mapSize.set(1024, 1024);
-    sunLight.shadow.camera.near = 10;
+    sunLight.shadow.mapSize.set(isSoftwareGl ? 1024 : 2048, isSoftwareGl ? 1024 : 2048);
+    sunLight.shadow.camera.near = 8;
     sunLight.shadow.camera.far = 220;
-    const d = 55;
+    const d = 52;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
     sunLight.shadow.camera.bottom = -d;
-    sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.02;
+    sunLight.shadow.bias = -0.0002;
+    sunLight.shadow.normalBias = 0.04;
+    sunLight.shadow.radius = 1.5;
     scene.add(sunLight);
     scene.add(sunLight.target);
 

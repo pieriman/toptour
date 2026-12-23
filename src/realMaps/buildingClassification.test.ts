@@ -7,8 +7,14 @@ import {
   computeBuildingFootprintMetrics,
   ensureBuildingClassification,
 } from './buildingClassification';
-import { fetchOverpassLandmarkHints, type FetchLike } from './realMapExtractor';
-import type { RealWorldBuildingPolygon } from './types';
+import {
+  fetchOverpassCityData,
+  fetchOverpassLandmarkHints,
+  type FetchLike,
+} from './realMapExtractor';
+import { isBoxStrictlyInsidePolygonXZ, shrinkPolygonInwardXZ } from './realBuildings3D';
+import { compileRealWorldTrack } from './realTrackPhysics';
+import type { RealWorldBuildingPolygon, RealWorldTrackData } from './types';
 
 function makeRectXZ(cx: number, cz: number, w: number, d: number, yawRad = 0) {
   const hw = w * 0.5;
@@ -112,10 +118,36 @@ test('castle/town_hall historic monument uses pitched historic roof', () => {
   assert.equal(res.roofStyle, 'pitched');
 });
 
-test('factory classifies via industrial landuse, tag, or wide-low geometry', () => {
-  const wideLow = makeRectXZ(0, 0, 42, 22); // 924 m², 9m
+test('factory requires industrial signal or huge standalone warehouse; Italian rowhouses stay residential', () => {
+  // Historic Siena/Ravacciano terraced rowhouse block (924 m², 9m) must NEVER become a factory!
+  const rowhouseBlock = makeRectXZ(0, 0, 42, 22);
+  const inResidential = classifyRealWorldBuilding({
+    pointsXZ: rowhouseBlock,
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 9,
+    minHeightM: 0,
+    landuseZones: [
+      { pointsXZ: makeRectXZ(0, 0, 200, 200), landuseClass: 'residential' },
+    ],
+  });
+  assert.notEqual(inResidential.buildingCategory, 'factory');
+  assert.equal(inResidential.buildingCategory, 'apartment');
+
+  // Even without landuse metadata, a 924 m² block stays apartment rather than factory
+  const untaggedBlock = classifyRealWorldBuilding({
+    pointsXZ: rowhouseBlock,
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 9,
+    minHeightM: 0,
+  });
+  assert.equal(untaggedBlock.buildingCategory, 'apartment');
+
+  // Huge standalone non-residential warehouse (2600 m², 9m, rectangular) classifies as factory
+  const standaloneWarehouse = makeRectXZ(0, 0, 65, 40);
   const byGeom = classifyRealWorldBuilding({
-    pointsXZ: wideLow,
+    pointsXZ: standaloneWarehouse,
     centroidX: 0,
     centroidZ: 0,
     heightM: 9,
@@ -123,11 +155,11 @@ test('factory classifies via industrial landuse, tag, or wide-low geometry', () 
   });
   assert.equal(byGeom.buildingCategory, 'factory');
   assert.equal(byGeom.roofStyle, 'sawtooth');
-  assert.equal(byGeom.chimneyCount, 1);
+  assert.equal(byGeom.chimneyCount, 2);
 
-  const huge = makeRectXZ(0, 0, 50, 32); // 1600 m²
+  // Explicit industrial landuse classifies even smaller warehouses as factory
   const byLanduse = classifyRealWorldBuilding({
-    pointsXZ: huge,
+    pointsXZ: makeRectXZ(0, 0, 50, 32), // 1600 m²
     centroidX: 0,
     centroidZ: 0,
     heightM: 11,
@@ -140,7 +172,7 @@ test('factory classifies via industrial landuse, tag, or wide-low geometry', () 
   assert.equal(byLanduse.chimneyCount, 2);
 });
 
-test('house, skyscraper, and apartment classify cleanly', () => {
+test('house, skyscraper, and residential mid-high apartment classify cleanly', () => {
   const house = classifyRealWorldBuilding({
     pointsXZ: makeRectXZ(0, 0, 10, 9),
     centroidX: 0,
@@ -151,6 +183,19 @@ test('house, skyscraper, and apartment classify cleanly', () => {
   assert.equal(house.buildingCategory, 'house');
   assert.equal(house.roofStyle, 'pitched');
 
+  // 28m block inside residential Italian neighborhood stays warm apartment (no glass skyscraper!)
+  const resTall = classifyRealWorldBuilding({
+    pointsXZ: makeRectXZ(0, 0, 24, 20),
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 28,
+    minHeightM: 0,
+    landuseZones: [
+      { pointsXZ: makeRectXZ(0, 0, 200, 200), landuseClass: 'residential' },
+    ],
+  });
+  assert.equal(resTall.buildingCategory, 'apartment');
+
   const skyscraper = classifyRealWorldBuilding({
     pointsXZ: makeRectXZ(0, 0, 24, 20), // 480 m²
     centroidX: 0,
@@ -160,6 +205,18 @@ test('house, skyscraper, and apartment classify cleanly', () => {
   });
   assert.equal(skyscraper.buildingCategory, 'skyscraper');
   assert.equal(skyscraper.roofStyle, 'penthouse');
+
+  const commSkyscraper = classifyRealWorldBuilding({
+    pointsXZ: makeRectXZ(0, 0, 24, 20),
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 26,
+    minHeightM: 0,
+    landuseZones: [
+      { pointsXZ: makeRectXZ(0, 0, 200, 200), landuseClass: 'commercial' },
+    ],
+  });
+  assert.equal(commSkyscraper.buildingCategory, 'skyscraper');
 
   const apartment = classifyRealWorldBuilding({
     pointsXZ: makeRectXZ(0, 0, 20, 14), // 280 m²
@@ -210,7 +267,30 @@ test('ensureBuildingClassification backfills legacy saved buildings without buil
   assert.equal(legacy.roofStyle, 'spire_belfry');
 });
 
-test('fetchOverpassLandmarkHints parses centers and falls back cleanly on errors', async () => {
+test('L-shaped building roof shrink and penthouse containment stay strictly inside polygon', () => {
+  // Classic L-shaped Siena terraced block (missing upper-right quadrant!)
+  const lShape = [
+    { x: 0, z: 0 },
+    { x: 30, z: 0 },
+    { x: 30, z: 12 },
+    { x: 12, z: 12 },
+    { x: 12, z: 28 },
+    { x: 0, z: 28 },
+  ];
+  const shrunk = shrinkPolygonInwardXZ(lShape, 1.5);
+  assert.ok(shrunk && shrunk.length === lShape.length);
+  // Every vertex of shrunk roof MUST stay strictly inside original footprint
+  for (const p of shrunk!) {
+    assert.ok(p.x > 0 && p.x < 30 && p.z > 0 && p.z < 28);
+    assert.ok(!(p.x > 12 && p.z > 12), `vertex leaked into empty quadrant: ${p.x},${p.z}`);
+  }
+  // A penthouse centered at OBB midpoint (15, 14) lies OUTSIDE the L-shape and must be rejected!
+  assert.equal(isBoxStrictlyInsidePolygonXZ(15, 14, 10, 10, 0, lShape, 0.3), false);
+  // A compact box inside the horizontal wing (18, 6) is accepted
+  assert.equal(isBoxStrictlyInsidePolygonXZ(18, 6, 6, 6, 0, lShape, 0.3), true);
+});
+
+test('fetchOverpassLandmarkHints and fetchOverpassCityData parse POIs, city walls, and city gates', async () => {
   const routeCoords = [
     { lat: 43.3182, lon: 11.3314 },
     { lat: 43.3201, lon: 11.3332 },
@@ -228,10 +308,43 @@ test('fetchOverpassLandmarkHints parses centers and falls back cleanly on errors
             lon: 11.3289,
             tags: { building: 'cathedral', amenity: 'place_of_worship' },
           },
+          {
+            type: 'node',
+            id: 42,
+            lat: 43.3168,
+            lon: 11.3396,
+            tags: { historic: 'city_gate', name: 'Porta Pispini' },
+          },
+          {
+            type: 'way',
+            id: 99,
+            geometry: [
+              { lat: 43.3165, lon: 11.3392 },
+              { lat: 43.3172, lon: 11.3401 },
+            ],
+            tags: { barrier: 'city_wall', name: 'Mura di Siena', height: '10' },
+          },
         ],
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
+
+  const city = await fetchOverpassCityData({
+    routeCoords,
+    originLat: 43.3182,
+    originLon: 11.3314,
+    fetchImpl: okFetch,
+    timeoutMs: 1000,
+  });
+  assert.equal(city.hints.length, 2);
+  assert.equal(city.hints[0].isTower, true);
+  assert.equal(city.hints[1].isChurchLike, true);
+  assert.equal(city.cityGates.length, 1);
+  assert.equal(city.cityGates[0].name, 'Porta Pispini');
+  assert.equal(city.cityWalls.length, 1);
+  assert.equal(city.cityWalls[0].pointsXZ.length, 2);
+  assert.equal(city.cityWalls[0].heightM, 10);
+
   const hints = await fetchOverpassLandmarkHints({
     routeCoords,
     originLat: 43.3182,
@@ -240,8 +353,6 @@ test('fetchOverpassLandmarkHints parses centers and falls back cleanly on errors
     timeoutMs: 1000,
   });
   assert.equal(hints.length, 2);
-  assert.equal(hints[0].isTower, true);
-  assert.equal(hints[1].isChurchLike, true);
 
   const failingFetch: FetchLike = async () => {
     throw new Error('network error');
@@ -264,4 +375,91 @@ test('fetchOverpassLandmarkHints parses centers and falls back cleanly on errors
     timeoutMs: 500,
   });
   assert.deepEqual(fallback500, []);
+});
+
+test('compileRealWorldTrack preserves a building wedged tightly inside a hairpin bend', () => {
+  // Hairpin turning tightly around (0, 20): two parallel legs only 28m apart
+  const pts = [
+    { x: -14, z: -40 },
+    { x: -14, z: -15 },
+    { x: -14, z: 10 },
+    { x: -10, z: 22 },
+    { x: 0, z: 26 },
+    { x: 10, z: 22 },
+    { x: 14, z: 10 },
+    { x: 14, z: -15 },
+    { x: 14, z: -40 },
+  ].map((p) => ({
+    lat: 43.318,
+    lon: 11.331,
+    x: p.x,
+    y: 0,
+    z: p.z,
+    rawElevationM: 300,
+    widthM: 8.5,
+    rawWidthM: 8.5,
+    surface: 'dry_asphalt' as const,
+    osmSurface: 'asphalt',
+    roadClass: 'residential',
+    roadUse: 'road',
+    laneCount: 2,
+    isBridge: false,
+    isTunnel: false,
+  }));
+
+  // Dense Siena block sitting inside the hairpin, slightly encroaching on both legs!
+  const wedgedBuilding: RealWorldBuildingPolygon = {
+    id: 'rav_hairpin_block',
+    pointsXZ: makeRectXZ(0, 0, 19.5, 22),
+    pointsLatLon: [],
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 12,
+    minHeightM: 0,
+    isPart: false,
+    buildingCategory: 'apartment',
+  };
+
+  const trackData: RealWorldTrackData = {
+    id: 'test_hairpin',
+    version: 1,
+    extractedAt: 1,
+    originLat: 43.318,
+    originLon: 11.331,
+    config: {
+      name: 'Ravacciano Test',
+      scenario: 'circuit',
+      topology: 'point_to_point',
+      widthMode: 'fixed',
+      fixedWidthM: 8.5,
+      surfacePref: 'asphalt',
+    },
+    waypoints: [],
+    routingProvider: 'osrm',
+    warnings: [],
+    points: pts,
+    buildings: [wedgedBuilding],
+    waterPolygons: [],
+    weather: null,
+    stats: {
+      totalLengthKm: 0.14,
+      totalLengthM: 140,
+      elevationGainM: 0,
+      elevationLossM: 0,
+      minElevationM: 300,
+      maxElevationM: 300,
+      maxSlopePct: 0,
+      minWidthM: 8.5,
+      maxWidthM: 8.5,
+      asphaltPct: 100,
+      dirtPct: 0,
+      buildingCount: 1,
+      waterCount: 0,
+      isClosedLoop: false,
+      closureDistanceM: 28,
+    },
+  };
+
+  const compiled = compileRealWorldTrack(trackData);
+  assert.equal(compiled.buildings.length, 1, 'wedged hairpin building must be retained via retraction, not deleted');
 });

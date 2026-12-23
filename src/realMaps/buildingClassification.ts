@@ -378,10 +378,18 @@ export function classifyRealWorldBuilding(input: {
   }
 
   let inIndustrialLanduse = false;
+  let inResidentialLanduse = false;
+  let inCommercialLanduse = false;
   if (input.landuseZones && input.landuseZones.length > 0) {
     for (let i = 0; i < input.landuseZones.length; i++) {
       const lz = input.landuseZones[i];
-      if (lz.landuseClass !== 'industrial') continue;
+      if (
+        lz.landuseClass !== 'industrial' &&
+        lz.landuseClass !== 'residential' &&
+        lz.landuseClass !== 'commercial'
+      ) {
+        continue;
+      }
       if (
         lz.minX !== undefined &&
         (input.centroidX < lz.minX ||
@@ -392,11 +400,14 @@ export function classifyRealWorldBuilding(input: {
         continue;
       }
       if (isPointInPolygonXZ(input.centroidX, input.centroidZ, lz.pointsXZ)) {
-        inIndustrialLanduse = true;
-        break;
+        if (lz.landuseClass === 'industrial') inIndustrialLanduse = true;
+        else if (lz.landuseClass === 'residential') inResidentialLanduse = true;
+        else if (lz.landuseClass === 'commercial') inCommercialLanduse = true;
       }
     }
   }
+
+  const rectangularity = m.areaM2 / Math.max(1, m.majorLenM * m.minorLenM);
 
   // 1. Historic Tower / Campanile (e.g., Torre del Mangia: NEVER a modern glass skyscraper!)
   // Wide modern towers (e.g. 24x20m, 48m tall = 480 m²) stay skyscrapers unless tagged as tower.
@@ -425,8 +436,16 @@ export function classifyRealWorldBuilding(input: {
   }
 
   // 3. Factory / Industrial Warehouse
-  const isWideLowIndustrial = m.areaM2 > 680 && heightM <= 15;
-  if (inIndustrialLanduse || hasIndustrialTag || isWideLowIndustrial) {
+  // Only classify as factory when explicitly tagged/zoned industrial OR unmistakably
+  // huge, low, rectangular, and strictly outside residential/commercial neighborhoods.
+  // Italian terraced rowhouses and L-shaped courtyard blocks must stay residential!
+  const isStandaloneWarehouse =
+    !inResidentialLanduse &&
+    !inCommercialLanduse &&
+    m.areaM2 > 2200 &&
+    heightM <= 11 &&
+    rectangularity >= 0.72;
+  if (inIndustrialLanduse || hasIndustrialTag || isStandaloneWarehouse) {
     return {
       buildingCategory: 'factory',
       roofStyle: 'sawtooth',
@@ -436,8 +455,8 @@ export function classifyRealWorldBuilding(input: {
     };
   }
 
-  // 4. House / Villetta
-  if (heightM < 9 && m.areaM2 < 260) {
+  // 4. House / Villetta (also low Italian terraced blocks under 10.5m in residential zones)
+  if ((heightM < 9 && m.areaM2 < 260) || (inResidentialLanduse && heightM <= 10.5 && m.areaM2 < 900)) {
     return {
       buildingCategory: 'house',
       roofStyle: 'pitched',
@@ -446,8 +465,15 @@ export function classifyRealWorldBuilding(input: {
     };
   }
 
-  // 5. Modern Skyscraper / Wide Office Tower (>=24m non-historic & wide footprint)
-  if (heightM >= 24 && m.areaM2 >= 260) {
+  // 5. Modern Skyscraper / Wide Office Tower
+  // Inside residential areas, keep mid-high blocks up to 36m as warm Art of Rally apartments
+  // rather than blue glass skyscrapers (classic Italian hill-town neighborhoods like Siena).
+  const isSkyscraperHeight = inCommercialLanduse
+    ? heightM >= 24
+    : inResidentialLanduse
+      ? heightM >= 38
+      : heightM >= 28;
+  if (isSkyscraperHeight && m.areaM2 >= 260) {
     return {
       buildingCategory: 'skyscraper',
       roofStyle: 'penthouse',

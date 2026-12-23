@@ -1481,6 +1481,153 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
       return pts;
     };
 
+    const polyAreaXZ = (poly: ReadonlyArray<{ x: number; z: number }>): number => {
+      let a = 0;
+      for (let i = 0; i < poly.length; i++) {
+        const p = poly[i];
+        const q = poly[(i + 1) % poly.length];
+        a += p.x * q.z - q.x * p.z;
+      }
+      return Math.abs(a) * 0.5;
+    };
+
+    // Fallback for dense curved/hairpin blocks wedged between two streets (like Siena's Ravacciano):
+    // retract only encroaching vertices outward from their nearest road segment (keeping the
+    // real building silhouette present instead of turning the entire block into bare grass!).
+    const retractPolygonFromRoads = (
+      origPoly: ReadonlyArray<{ x: number; z: number }>,
+      origCx: number,
+      origCz: number
+    ): Array<{ x: number; z: number }> | null => {
+      const work = origPoly.map((p) => ({ x: p.x, z: p.z }));
+      const origArea = polyAreaXZ(origPoly);
+      if (origArea < 18) return null;
+
+      // Never salvage a building whose own centroid sits ON the road asphalt centerline
+      const cSegs = gatherGridSegs(origCx - 12, origCx + 12, origCz - 12, origCz + 12);
+      for (let sIdx = 0; sIdx < cSegs.length; sIdx++) {
+        const idx = cSegs[sIdx];
+        const a = stations[idx];
+        const c = stations[(idx + 1) % stations.length];
+        const cp = closestPointOnSegment2D(origCx, origCz, a.x, a.z, c.x, c.z);
+        const halfW = a.halfW + (c.halfW - a.halfW) * cp.t;
+        if (cp.distSq < (halfW + 0.5) * (halfW + 0.5)) {
+          return null;
+        }
+      }
+
+      for (let iter = 0; iter < 6; iter++) {
+        let movedAny = false;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let k = 0; k < work.length; k++) {
+          const p = work[k];
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.z < minZ) minZ = p.z;
+          if (p.z > maxZ) maxZ = p.z;
+        }
+        const nearSegs = gatherGridSegs(minX - 4, maxX + 4, minZ - 4, maxZ + 4);
+        if (nearSegs.length === 0) break;
+
+        for (let k = 0; k < work.length; k++) {
+          const p = work[k];
+          let pushX = 0;
+          let pushZ = 0;
+          let maxNeed = 0;
+
+          for (let sIdx = 0; sIdx < nearSegs.length; sIdx++) {
+            const idx = nearSegs[sIdx];
+            const a = stations[idx];
+            const c = stations[(idx + 1) % stations.length];
+            const cp = closestPointOnSegment2D(p.x, p.z, a.x, a.z, c.x, c.z);
+            const halfW = a.halfW + (c.halfW - a.halfW) * cp.t;
+            const miter = Math.min(1.25, Math.max(a.miterScale, c.miterScale));
+            const requiredClear = halfW * miter + SIDE_MARGIN_M;
+            const dist = Math.sqrt(cp.distSq);
+            if (dist < requiredClear) {
+              const need = requiredClear - dist + 0.2;
+              if (need > maxNeed) {
+                maxNeed = need;
+                let dx = p.x - cp.x;
+                let dz = p.z - cp.z;
+                let dl = Math.hypot(dx, dz);
+                if (dl < 0.05) {
+                  dx = origCx - cp.x;
+                  dz = origCz - cp.z;
+                  dl = Math.hypot(dx, dz);
+                }
+                if (dl > 0.05) {
+                  pushX = (dx / dl) * need;
+                  pushZ = (dz / dl) * need;
+                }
+              }
+            }
+          }
+          if (maxNeed > 0.02) {
+            // Pull slightly toward centroid when vertex was wedged deep on road centerline
+            const towardCx = origCx - p.x;
+            const towardCz = origCz - p.z;
+            const cLen = Math.hypot(towardCx, towardCz);
+            if (cLen > 0.5 && maxNeed > 2.0) {
+              const blend = Math.min(0.65, maxNeed / 6.0);
+              p.x += pushX * (1 - blend) + (towardCx / cLen) * Math.min(maxNeed, cLen * 0.55) * blend;
+              p.z += pushZ * (1 - blend) + (towardCz / cLen) * Math.min(maxNeed, cLen * 0.55) * blend;
+            } else {
+              p.x += pushX;
+              p.z += pushZ;
+            }
+            movedAny = true;
+          }
+        }
+        if (!movedAny) break;
+      }
+
+      const newArea = polyAreaXZ(work);
+      if (newArea < Math.max(14, origArea * 0.22)) return null;
+      return work;
+    };
+
+    const verifyZeroOverlap = (poly: ReadonlyArray<{ x: number; z: number }>): boolean => {
+      let bMinX = Infinity;
+      let bMaxX = -Infinity;
+      let bMinZ = Infinity;
+      let bMaxZ = -Infinity;
+      for (let k = 0; k < poly.length; k++) {
+        const p = poly[k];
+        if (p.x < bMinX) bMinX = p.x;
+        if (p.x > bMaxX) bMaxX = p.x;
+        if (p.z < bMinZ) bMinZ = p.z;
+        if (p.z > bMaxZ) bMaxZ = p.z;
+      }
+      const finalNearSegs = gatherGridSegs(bMinX - 3, bMaxX + 3, bMinZ - 3, bMaxZ + 3);
+      if (finalNearSegs.length === 0) return true;
+      const finalSamples = getSamplePoints(poly);
+      for (let sIdx = 0; sIdx < finalNearSegs.length; sIdx++) {
+        const idx = finalNearSegs[sIdx];
+        const a = stations[idx];
+        const c = stations[(idx + 1) % stations.length];
+        const midX = (a.x + c.x) * 0.5;
+        const midZ = (a.z + c.z) * 0.5;
+        if (pointInPolygonXZ(midX, midZ, poly) || pointInPolygonXZ(a.x, a.z, poly)) {
+          return false;
+        }
+        for (let k = 0; k < finalSamples.length; k++) {
+          const p = finalSamples[k];
+          const cp = closestPointOnSegment2D(p.x, p.z, a.x, a.z, c.x, c.z);
+          const halfW = a.halfW + (c.halfW - a.halfW) * cp.t;
+          const miter = Math.min(1.25, Math.max(a.miterScale, c.miterScale));
+          const requiredClear = halfW * miter + SIDE_MARGIN_M - 0.25;
+          if (cp.distSq < requiredClear * requiredClear) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+
     const keptBuildingGrid = new Map<number, number[]>();
 
     for (let bi = 0; bi < rawBuildings.length; bi++) {
@@ -1542,9 +1689,8 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
             const requiredClear = halfW * miter + SIDE_MARGIN_M;
             const dist = Math.sqrt(cp.distSq);
             if (dist < requiredClear) {
-              // Signed lateral offset along the building's own side of the road
               const signedLat = ((px - cp.x) * rx + (pz - cp.z) * rz) * sideSign;
-              const needed = Math.max(requiredClear - dist, requiredClear - signedLat) + 0.15;
+              const needed = Math.max(requiredClear - dist, requiredClear - signedLat) + 0.12;
               if (needed > segMaxPush) {
                 segMaxPush = needed;
               }
@@ -1559,7 +1705,7 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
         }
 
         if (bestNeeded <= 0.05) {
-          break; // Completely clear of all nearby road segments!
+          break;
         }
 
         shiftX += pushDirX * bestNeeded;
@@ -1571,67 +1717,49 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
         }
       }
 
-      if (!valid) continue;
-
-      const shiftedPoly =
-        shiftX !== 0 || shiftZ !== 0
+      let finalPoly: Array<{ x: number; z: number }> | null = valid
+        ? shiftX !== 0 || shiftZ !== 0
           ? b.pointsXZ.map((p) => ({ x: p.x + shiftX, z: p.z + shiftZ }))
-          : b.pointsXZ;
-      const shiftedCx = b.centroidX + shiftX;
-      const shiftedCz = b.centroidZ + shiftZ;
+          : b.pointsXZ
+        : null;
+
+      if (!finalPoly || !verifyZeroOverlap(finalPoly)) {
+        // Fallback: gently retract only the encroaching corners of the original polygon
+        const retracted = retractPolygonFromRoads(b.pointsXZ, b.centroidX, b.centroidZ);
+        if (retracted && verifyZeroOverlap(retracted)) {
+          finalPoly = retracted;
+        } else {
+          finalPoly = null;
+        }
+      }
+
+      if (!finalPoly) continue;
 
       let bMinX = Infinity;
       let bMaxX = -Infinity;
       let bMinZ = Infinity;
       let bMaxZ = -Infinity;
-      for (let k = 0; k < shiftedPoly.length; k++) {
-        const p = shiftedPoly[k];
+      let sumX = 0;
+      let sumZ = 0;
+      for (let k = 0; k < finalPoly.length; k++) {
+        const p = finalPoly[k];
         if (p.x < bMinX) bMinX = p.x;
         if (p.x > bMaxX) bMaxX = p.x;
         if (p.z < bMinZ) bMinZ = p.z;
         if (p.z > bMaxZ) bMaxZ = p.z;
+        sumX += p.x;
+        sumZ += p.z;
       }
-
-      // Final strict zero-overlap verification (vertices, dense edges, AND road centerline inside polygon)
-      const finalNearSegs = gatherGridSegs(bMinX - 3, bMaxX + 3, bMinZ - 3, bMaxZ + 3);
-      if (finalNearSegs.length > 0) {
-        const finalSamples = getSamplePoints(shiftedPoly);
-        for (let sIdx = 0; sIdx < finalNearSegs.length && valid; sIdx++) {
-          const idx = finalNearSegs[sIdx];
-          const a = stations[idx];
-          const c = stations[(idx + 1) % stations.length];
-
-          // Reject if road centerline itself runs inside the building footprint
-          const midX = (a.x + c.x) * 0.5;
-          const midZ = (a.z + c.z) * 0.5;
-          if (pointInPolygonXZ(midX, midZ, shiftedPoly) || pointInPolygonXZ(a.x, a.z, shiftedPoly)) {
-            valid = false;
-            break;
-          }
-
-          for (let k = 0; k < finalSamples.length; k++) {
-            const p = finalSamples[k];
-            const cp = closestPointOnSegment2D(p.x, p.z, a.x, a.z, c.x, c.z);
-            const halfW = a.halfW + (c.halfW - a.halfW) * cp.t;
-            const miter = Math.min(1.25, Math.max(a.miterScale, c.miterScale));
-            const requiredClear = halfW * miter + SIDE_MARGIN_M - 0.25;
-            if (cp.distSq < requiredClear * requiredClear) {
-              valid = false;
-              break;
-            }
-          }
-        }
-      }
-
-      if (!valid) continue;
+      const keptCx = sumX / finalPoly.length;
+      const keptCz = sumZ / finalPoly.length;
 
       const keptBuilding: RealWorldBuildingPolygon =
-        shiftX !== 0 || shiftZ !== 0
+        finalPoly !== b.pointsXZ
           ? {
               ...b,
-              pointsXZ: shiftedPoly,
-              centroidX: shiftedCx,
-              centroidZ: shiftedCz,
+              pointsXZ: finalPoly,
+              centroidX: keptCx,
+              centroidZ: keptCz,
             }
           : b;
 

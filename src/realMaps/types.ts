@@ -144,6 +144,24 @@ export interface RealWorldTrackStats {
   closureDistanceM: number;
 }
 
+export interface RealWorldCityWall {
+  id: string;
+  pointsXZ: Array<{ x: number; z: number }>;
+  heightM: number;
+  thicknessM: number;
+  name?: string;
+}
+
+export interface RealWorldCityGate {
+  id: string;
+  x: number;
+  z: number;
+  widthM: number;
+  heightM: number;
+  yawRad?: number;
+  name?: string;
+}
+
 export interface RealWorldTrackData {
   id: string;
   version: 1;
@@ -158,6 +176,8 @@ export interface RealWorldTrackData {
   buildings: RealWorldBuildingPolygon[];
   waterPolygons: RealWorldWaterPolygon[];
   sideStreets?: RealWorldSideStreet[];
+  cityWalls?: RealWorldCityWall[];
+  cityGates?: RealWorldCityGate[];
   weather: RealWorldWeatherData | null;
   stats: RealWorldTrackStats;
   layoutHash?: string;

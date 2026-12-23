@@ -29,6 +29,8 @@ import type {
   RealMapSearchResult,
   RealMapWaypoint,
   RealWorldBuildingPolygon,
+  RealWorldCityGate,
+  RealWorldCityWall,
   RealWorldSideStreet,
   RealWorldTrackData,
   RealWorldTrackPoint,
@@ -908,19 +910,26 @@ export function extractDivergingSideStreetsFromPolylines(
 const OVERPASS_API_URL = 'https://overpass-api.de/api/interpreter';
 const INTERESTING_LANDUSE_CLASSES = new Set(['industrial', 'commercial', 'residential']);
 
+export interface OverpassCityDataResult {
+  hints: BuildingPoiHint[];
+  cityWalls: RealWorldCityWall[];
+  cityGates: RealWorldCityGate[];
+}
+
 /**
  * Optional, non-blocking Overpass query (3s timeout) fetching landmark/historic/church/industrial
- * way & node centers inside the route bounding box. Silently returns [] on any error or timeout.
+ * way & node centers PLUS historic city walls (barrier=city_wall) and ancient city gates
+ * (historic=city_gate) inside the route bounding box. Silently returns empty arrays on error/timeout.
  */
-export async function fetchOverpassLandmarkHints(params: {
+export async function fetchOverpassCityData(params: {
   routeCoords: Array<{ lat: number; lon: number }>;
   originLat: number;
   originLon: number;
   fetchImpl: FetchLike;
   timeoutMs?: number;
-}): Promise<BuildingPoiHint[]> {
-  const { routeCoords, originLat, originLon, fetchImpl, timeoutMs = 3000 } = params;
-  if (routeCoords.length === 0) return [];
+}): Promise<OverpassCityDataResult> {
+  const { routeCoords, originLat, originLon, fetchImpl, timeoutMs = 3500 } = params;
+  if (routeCoords.length === 0) return { hints: [], cityWalls: [], cityGates: [] };
 
   let minLat = Infinity;
   let maxLat = -Infinity;
@@ -933,18 +942,18 @@ export async function fetchOverpassLandmarkHints(params: {
     if (c.lon < minLon) minLon = c.lon;
     if (c.lon > maxLon) maxLon = c.lon;
   }
-  const pad = 0.0018;
+  const pad = 0.0022;
   const south = minLat - pad;
   const west = minLon - pad;
   const north = maxLat + pad;
   const east = maxLon + pad;
   // Guard against overly huge regional bboxes that would time out Overpass
   if (!Number.isFinite(south) || north - south > 0.12 || east - west > 0.12) {
-    return [];
+    return { hints: [], cityWalls: [], cityGates: [] };
   }
 
   const bbox = `${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)}`;
-  const query = `[out:json][timeout:3];(nwr["historic"](${bbox});nwr["man_made"="tower"](${bbox});nwr["amenity"="place_of_worship"](${bbox});nwr["building"~"^(cathedral|church|tower|castle|industrial|warehouse)$"](${bbox}););out center tags 300;`;
+  const query = `[out:json][timeout:4];(nwr["historic"](${bbox});nwr["man_made"="tower"](${bbox});nwr["amenity"="place_of_worship"](${bbox});nwr["building"~"^(cathedral|church|tower|castle|industrial|warehouse)$"](${bbox});)->.pois;.pois out center tags 350;way["barrier"="city_wall"](${bbox});out geom tags 80;`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -955,25 +964,85 @@ export async function fetchOverpassLandmarkHints(params: {
       body: `data=${encodeURIComponent(query)}`,
       signal: controller.signal,
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { hints: [], cityWalls: [], cityGates: [] };
     const data = (await res.json()) as {
       elements?: Array<{
+        type?: string;
+        id?: number;
         lat?: number;
         lon?: number;
         center?: { lat?: number; lon?: number };
+        geometry?: Array<{ lat?: number; lon?: number }>;
         tags?: Record<string, string | undefined>;
       }>;
     };
     const elements = data?.elements;
-    if (!Array.isArray(elements)) return [];
+    if (!Array.isArray(elements)) return { hints: [], cityWalls: [], cityGates: [] };
 
     const hints: BuildingPoiHint[] = [];
+    const cityWalls: RealWorldCityWall[] = [];
+    const cityGates: RealWorldCityGate[] = [];
+    const seenGateKeys = new Set<string>();
+
     for (let i = 0; i < elements.length; i++) {
       const el = elements[i];
+      if (!el.tags) continue;
+
+      // 1. Historic city wall polyline (barrier=city_wall with geometry array)
+      if (el.tags.barrier === 'city_wall' && Array.isArray(el.geometry) && el.geometry.length >= 2) {
+        const pts: Array<{ x: number; z: number }> = [];
+        for (let g = 0; g < el.geometry.length; g++) {
+          const gp = el.geometry[g];
+          if (typeof gp.lat !== 'number' || typeof gp.lon !== 'number') continue;
+          pts.push(latLonToLocalXZ(gp.lat, gp.lon, originLat, originLon));
+        }
+        if (pts.length >= 2) {
+          const rawH = Number(el.tags.height ?? '');
+          const heightM =
+            Number.isFinite(rawH) && rawH >= 3 ? Math.min(18, rawH) : 9.5;
+          const rawW = Number(el.tags.width ?? '');
+          const thicknessM =
+            Number.isFinite(rawW) && rawW >= 1.2 ? Math.min(5.0, rawW) : 2.6;
+          cityWalls.push({
+            id: `osm_wall_${el.id ?? i}`,
+            pointsXZ: pts,
+            heightM,
+            thicknessM,
+            ...(el.tags.name ? { name: el.tags.name } : {}),
+          });
+        }
+        continue;
+      }
+
       const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
       const lon = typeof el.lon === 'number' ? el.lon : el.center?.lon;
-      if (typeof lat !== 'number' || typeof lon !== 'number' || !el.tags) continue;
+      if (typeof lat !== 'number' || typeof lon !== 'number') continue;
       const xz = latLonToLocalXZ(lat, lon, originLat, originLon);
+
+      // 2. Ancient arched city gate (historic=city_gate, e.g., Porta Pispini)
+      if (el.tags.historic === 'city_gate') {
+        const gk = `${Math.round(xz.x * 0.2)}_${Math.round(xz.z * 0.2)}`;
+        if (!seenGateKeys.has(gk)) {
+          seenGateKeys.add(gk);
+          const rawH = Number(el.tags.height ?? '');
+          const heightM =
+            Number.isFinite(rawH) && rawH >= 5 ? Math.min(20, rawH) : 11.5;
+          const rawW = Number(el.tags.width ?? '');
+          const widthM =
+            Number.isFinite(rawW) && rawW >= 4 ? Math.min(16, rawW) : 8.5;
+          cityGates.push({
+            id: `osm_gate_${el.id ?? i}`,
+            x: xz.x,
+            z: xz.z,
+            widthM,
+            heightM,
+            ...(el.tags.name ? { name: el.tags.name } : {}),
+          });
+        }
+        continue;
+      }
+
+      // 3. Landmark/church/tower/industrial POI hint
       const hint = classifyPoiHint({
         x: xz.x,
         z: xz.z,
@@ -985,12 +1054,23 @@ export async function fetchOverpassLandmarkHints(params: {
       });
       if (hint) hints.push(hint);
     }
-    return hints;
+    return { hints, cityWalls, cityGates };
   } catch {
-    return [];
+    return { hints: [], cityWalls: [], cityGates: [] };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function fetchOverpassLandmarkHints(params: {
+  routeCoords: Array<{ lat: number; lon: number }>;
+  originLat: number;
+  originLon: number;
+  fetchImpl: FetchLike;
+  timeoutMs?: number;
+}): Promise<BuildingPoiHint[]> {
+  const res = await fetchOverpassCityData(params);
+  return res.hints;
 }
 
 async function fetchOpenFreeMapBuildingsAndWater(params: {
@@ -1003,22 +1083,24 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
   buildings: RealWorldBuildingPolygon[];
   waterPolygons: RealWorldWaterPolygon[];
   sideStreets: RealWorldSideStreet[];
+  cityWalls: RealWorldCityWall[];
+  cityGates: RealWorldCityGate[];
   tileCount: number;
   warning?: string;
 }> {
   const { routeCoords, routePointsXZ, originLat, originLon, fetchImpl } = params;
   const tiles = listTilesForRouteBBox(routeCoords, 0.0022, 14, 24);
   if (tiles.length === 0) {
-    return { buildings: [], waterPolygons: [], sideStreets: [], tileCount: 0 };
+    return { buildings: [], waterPolygons: [], sideStreets: [], cityWalls: [], cityGates: [], tileCount: 0 };
   }
 
   // Launch optional non-blocking Overpass query in parallel with tile resolution & downloads
-  const overpassPromise = fetchOverpassLandmarkHints({
+  const overpassPromise = fetchOverpassCityData({
     routeCoords,
     originLat,
     originLon,
     fetchImpl,
-    timeoutMs: 3000,
+    timeoutMs: 3500,
   });
 
   const template = await resolveOpenFreeMapTileTemplate(fetchImpl);
@@ -1128,7 +1210,8 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
                 const dedupKey = `${Math.round(centroidX * 0.5)}_${Math.round(centroidZ * 0.5)}_${Math.round(heightM)}`;
                 if (seenBuildingKeys.has(dedupKey)) continue;
 
-                // Keep ALL real buildings fixed with 2.0m <= distM <= 160m from route centerline
+                // Keep ALL real buildings fixed with 0.4m <= distM <= 165m from route centerline
+                // (courtyard/ring blocks wrapping narrow bends can have centroids close to the road)
                 let minCenterDistSq = Infinity;
                 for (let r = 0; r < routePointsXZ.length - 1; r++) {
                   const a = routePointsXZ[r];
@@ -1136,11 +1219,11 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
                   const dSq = pointToSegmentDistSqXZ(centroidX, centroidZ, a.x, a.z, b.x, b.z);
                   if (dSq < minCenterDistSq) {
                     minCenterDistSq = dSq;
-                    if (dSq < 2.0 * 2.0) break;
+                    if (dSq < 0.4 * 0.4) break;
                   }
                 }
                 const distM = Math.sqrt(minCenterDistSq);
-                if (!Number.isFinite(distM) || distM < 2.0 || distM > 160) continue;
+                if (!Number.isFinite(distM) || distM < 0.4 || distM > 165) continue;
 
                 const candidate: RealWorldBuildingPolygon = {
                   id: `ofm_b_${tile.x}_${tile.y}_${i}_${rIdx}`,
@@ -1328,8 +1411,9 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
     );
   }
 
-  const overpassHints = await overpassPromise;
-  const allPoiHints = overpassHints.length > 0 ? [...tilePoiHints, ...overpassHints] : tilePoiHints;
+  const overpassData = await overpassPromise;
+  const allPoiHints =
+    overpassData.hints.length > 0 ? [...tilePoiHints, ...overpassData.hints] : tilePoiHints;
   classifyExtractedBuildings(buildings, allPoiHints, landuseZones);
 
   const sideStreets = extractDivergingSideStreetsFromPolylines(sideRoadLines, routePointsXZ, {
@@ -1343,6 +1427,8 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
     buildings,
     waterPolygons,
     sideStreets,
+    cityWalls: overpassData.cityWalls,
+    cityGates: overpassData.cityGates,
     tileCount: tiles.length,
     ...(failedTiles === tiles.length
       ? { warning: 'Tile vettoriali OpenFreeMap non raggiungibili: edifici/acqua 0.' }
@@ -1541,6 +1627,8 @@ export async function extractRealWorldTrackData(params: {
     buildings: vectorRes.buildings,
     waterPolygons: vectorRes.waterPolygons,
     sideStreets: vectorRes.sideStreets,
+    ...(vectorRes.cityWalls.length > 0 ? { cityWalls: vectorRes.cityWalls } : {}),
+    ...(vectorRes.cityGates.length > 0 ? { cityGates: vectorRes.cityGates } : {}),
     weather,
     stats,
     readyForStep2: false,

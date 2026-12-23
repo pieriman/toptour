@@ -843,6 +843,7 @@ function buildBarriersMeshes(
       metalness: 0.08,
     });
     const cMesh = new THREE.Mesh(cGeom, cMat);
+    cMesh.castShadow = !isSoftwareGl;
     cMesh.receiveShadow = true;
     out.push(cMesh);
   }
@@ -858,6 +859,7 @@ function buildBarriersMeshes(
       metalness: 0.78,
     });
     const gMesh = new THREE.Mesh(gGeom, gMat);
+    gMesh.castShadow = !isSoftwareGl;
     gMesh.receiveShadow = true;
     out.push(gMesh);
 
@@ -869,6 +871,8 @@ function buildBarriersMeshes(
         metalness: 0.7,
       });
       const postInst = new THREE.InstancedMesh(postGeom, postMat, guardrailPosts.length);
+      postInst.castShadow = !isSoftwareGl;
+      postInst.receiveShadow = true;
       const dummy = new THREE.Object3D();
       for (let i = 0; i < guardrailPosts.length; i++) {
         const p = guardrailPosts[i];
@@ -1276,6 +1280,306 @@ function buildBuildingsBatchMeshes(
   });
 }
 
+function findNearestTrackStation(
+  compiled: CompiledRealWorldTrack,
+  x: number,
+  z: number
+): { stationIdx: number; dist: number } {
+  const stations = compiled.stations;
+  let bestIdx = -1;
+  let bestDistSq = Infinity;
+  for (let i = 0; i < stations.length; i++) {
+    const s = stations[i];
+    const dx = x - s.x;
+    const dz = z - s.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestIdx = i;
+    }
+  }
+  return { stationIdx: bestIdx, dist: Math.sqrt(bestDistSq) };
+}
+
+/**
+ * Builds Art of Rally aged brick & travertine historic city walls (e.g. Mura di Siena)
+ * and sculpted ancient arched city gates (e.g. Porta Pispini) strictly clearing the road.
+ * Wall segments automatically split open wherever they cross the road and spawn an arched
+ * gate opening even if OSM omitted a city_gate node.
+ */
+function buildCityWallsAndGatesMeshes(
+  compiled: CompiledRealWorldTrack,
+  isSoftwareGl: boolean
+): THREE.Object3D[] {
+  if (compiled.scenario === 'track') return [];
+  const rawWalls = compiled.source.cityWalls ?? [];
+  const rawGates = compiled.source.cityGates ?? [];
+  if (rawWalls.length === 0 && rawGates.length === 0) return [];
+
+  const out: THREE.Object3D[] = [];
+  const brickColor = new THREE.Color(0xb86d4e);
+  const brickDarkColor = new THREE.Color(0x9e593e);
+  const stoneTrimColor = new THREE.Color(0xded4c3);
+
+  const brickMat = new THREE.MeshStandardMaterial({
+    color: brickColor,
+    roughness: 0.9,
+    metalness: 0.02,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: stoneTrimColor,
+    roughness: 0.85,
+    metalness: 0.04,
+  });
+  const darkRecessMat = new THREE.MeshStandardMaterial({
+    color: brickDarkColor,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+
+  const wallGeoms: THREE.BufferGeometry[] = [];
+  const trimGeoms: THREE.BufferGeometry[] = [];
+  const recessGeoms: THREE.BufferGeometry[] = [];
+
+  const gatesToBuild: Array<{
+    x: number;
+    y: number;
+    z: number;
+    yawRad: number; // local +X spans across the road, local +Z aligns with road travel direction
+    spanM: number;
+    heightM: number;
+  }> = [];
+
+  const isNearExistingGate = (x: number, z: number, radiusM: number): boolean => {
+    const rSq = radiusM * radiusM;
+    for (let i = 0; i < gatesToBuild.length; i++) {
+      const g = gatesToBuild[i];
+      const dx = g.x - x;
+      const dz = g.z - z;
+      if (dx * dx + dz * dz <= rSq) return true;
+    }
+    return false;
+  };
+
+  // 1. Resolve explicit OSM city_gate portals first
+  for (let i = 0; i < rawGates.length; i++) {
+    const g = rawGates[i];
+    const nearest = findNearestTrackStation(compiled, g.x, g.z);
+    if (nearest.stationIdx >= 0 && nearest.dist <= 26) {
+      const s = compiled.stations[nearest.stationIdx];
+      const roadYaw = Math.atan2(s.tanX, s.tanZ);
+      gatesToBuild.push({
+        x: s.x,
+        y: s.y,
+        z: s.z,
+        yawRad: roadYaw,
+        spanM: Math.max(g.widthM, s.halfW * 2 + 2.4),
+        heightM: Math.max(10.5, g.heightM),
+      });
+    } else if (nearest.stationIdx >= 0 && nearest.dist <= 165) {
+      const gy = evaluateNaturalTerrainHeightOnly(compiled, g.x, g.z);
+      gatesToBuild.push({
+        x: g.x,
+        y: gy,
+        z: g.z,
+        yawRad: g.yawRad ?? 0,
+        spanM: Math.max(6.5, g.widthM),
+        heightM: Math.max(10.0, g.heightM),
+      });
+    }
+  }
+
+  // 2. Build city walls split cleanly around the road + auto-spawn arched gates at road crossings
+  const pushOrientedBox = (
+    target: THREE.BufferGeometry[],
+    w: number,
+    h: number,
+    d: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    yawY: number
+  ) => {
+    const g = new THREE.BoxGeometry(Math.max(0.1, w), Math.max(0.1, h), Math.max(0.1, d));
+    g.rotateY(yawY);
+    g.translate(cx, cy, cz);
+    target.push(g.index ? g.toNonIndexed() : g);
+    if (g.index) g.dispose();
+  };
+
+  for (let wi = 0; wi < rawWalls.length; wi++) {
+    const wall = rawWalls[wi];
+    const pts = wall.pointsXZ;
+    const h = Math.max(6.5, wall.heightM);
+    const t = Math.max(1.8, wall.thicknessM);
+
+    for (let si = 0; si < pts.length - 1; si++) {
+      const a = pts[si];
+      const b = pts[si + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 0.8) continue;
+
+      const steps = Math.max(1, Math.ceil(segLen / 3.5));
+      const subLen = segLen / steps;
+      const wallYawY = Math.atan2(-dz, dx);
+
+      for (let k = 0; k < steps; k++) {
+        const fMid = (k + 0.5) / steps;
+        const mx = a.x + dx * fMid;
+        const mz = a.z + dz * fMid;
+
+        // Check clearance against compiled road spline so walls NEVER block the asphalt
+        const nearest = findNearestTrackStation(compiled, mx, mz);
+        if (nearest.stationIdx >= 0) {
+          const s = compiled.stations[nearest.stationIdx];
+          if (nearest.dist < s.halfW + 2.4) {
+            if (!isNearExistingGate(s.x, s.z, 18)) {
+              gatesToBuild.push({
+                x: s.x,
+                y: s.y,
+                z: s.z,
+                yawRad: Math.atan2(s.tanX, s.tanZ),
+                spanM: s.halfW * 2 + 2.4,
+                heightM: Math.max(11.0, h + 1.8),
+              });
+            }
+            continue;
+          }
+        }
+
+        // Also skip right inside an already placed gate tower opening
+        if (isNearExistingGate(mx, mz, 5.2)) continue;
+
+        const gy = evaluateNaturalTerrainHeightOnly(compiled, mx, mz);
+        const underground = 12;
+        const totalH = h + underground;
+        pushOrientedBox(
+          wallGeoms,
+          subLen + 0.35,
+          totalH,
+          t,
+          mx,
+          gy + h * 0.5 - underground * 0.5,
+          mz,
+          wallYawY
+        );
+        // Pale travertine stone coping stringcourse
+        pushOrientedBox(trimGeoms, subLen + 0.4, 0.42, t + 0.42, mx, gy + h + 0.14, mz, wallYawY);
+
+        // Subtle medieval merlon crenellation
+        if (k % 2 === 0) {
+          pushOrientedBox(wallGeoms, Math.min(1.8, subLen * 0.55), 0.95, t * 0.42, mx, gy + h + 0.72, mz, wallYawY);
+        }
+      }
+    }
+  }
+
+  // 3. Sculpt each ancient arched city gate portal (Porta Pispini style!)
+  for (let gi = 0; gi < gatesToBuild.length; gi++) {
+    const gate = gatesToBuild[gi];
+    const halfSpan = gate.spanM * 0.5;
+    const archR = Math.min(halfSpan, Math.max(3.6, gate.spanM * 0.5));
+    const pierW = 3.2;
+    const portalDepth = 4.6;
+    const springY = Math.max(2.6, 5.8 - archR * 0.42);
+    const totalH = Math.max(springY + archR + 2.6, gate.heightM);
+    const outerHalfW = halfSpan + pierW;
+    const underground = 12;
+
+    // Extruded solid arch portal profile in local XY (centered at X=0, bottom at Y=0, arch opening wide & tall!)
+    const shape = new THREE.Shape();
+    shape.moveTo(-outerHalfW, -underground);
+    shape.lineTo(-halfSpan, -underground);
+    shape.lineTo(-halfSpan, springY);
+    shape.absarc(0, springY, archR, Math.PI, 0, true);
+    shape.lineTo(halfSpan, -underground);
+    shape.lineTo(outerHalfW, -underground);
+    shape.lineTo(outerHalfW, totalH);
+    shape.lineTo(-outerHalfW, totalH);
+    shape.closePath();
+
+    const portalGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: portalDepth,
+      bevelEnabled: false,
+      curveSegments: 14,
+    });
+    portalGeo.translate(0, 0, -portalDepth * 0.5);
+    portalGeo.rotateY(gate.yawRad);
+    portalGeo.translate(gate.x, gate.y, gate.z);
+    wallGeoms.push(portalGeo.index ? portalGeo.toNonIndexed() : portalGeo);
+    if (portalGeo.index) portalGeo.dispose();
+
+    // Travertine stone voussoir ring framing the semicircular arch on both front & back faces
+    const archTrimOuterR = archR + 0.65;
+    const archTrimShape = new THREE.Shape();
+    archTrimShape.absarc(0, springY, archTrimOuterR, Math.PI, 0, true);
+    archTrimShape.lineTo(archR - 0.05, springY);
+    archTrimShape.absarc(0, springY, Math.max(1.0, archR - 0.05), 0, Math.PI, false);
+    archTrimShape.closePath();
+
+    const archTrimGeo = new THREE.ExtrudeGeometry(archTrimShape, {
+      depth: portalDepth + 0.36,
+      bevelEnabled: false,
+      curveSegments: 14,
+    });
+    archTrimGeo.translate(0, 0, -(portalDepth + 0.36) * 0.5);
+    archTrimGeo.rotateY(gate.yawRad);
+    archTrimGeo.translate(gate.x, gate.y, gate.z);
+    trimGeoms.push(archTrimGeo.index ? archTrimGeo.toNonIndexed() : archTrimGeo);
+    if (archTrimGeo.index) archTrimGeo.dispose();
+
+    // Projecting top travertine cornice slab
+    const cosY = Math.cos(gate.yawRad);
+    const sinY = Math.sin(gate.yawRad);
+    const addLocal = (
+      target: THREE.BufferGeometry[],
+      w: number,
+      h: number,
+      d: number,
+      lx: number,
+      ly: number,
+      lz: number
+    ) => {
+      const wx = gate.x + lx * cosY + lz * sinY;
+      const wz = gate.z - lx * sinY + lz * cosY;
+      pushOrientedBox(target, w, h, d, wx, gate.y + ly, wz, gate.yawRad);
+    };
+
+    addLocal(trimGeoms, outerHalfW * 2 + 0.85, 0.55, portalDepth + 0.78, 0, totalH + 0.22, 0);
+
+    // Subtle dark recessed coat-of-arms plaque centered above the archway on both faces
+    for (const faceSign of [-1, 1]) {
+      addLocal(recessGeoms, 1.5, 1.8, 0.22, 0, Math.min(totalH - 1.4, springY + archR + 1.25), faceSign * (portalDepth * 0.5 + 0.06));
+    }
+
+    // Medieval battlement merlons along the gate parapet (both front and back edges)
+    const merlonCount = Math.max(5, Math.min(9, Math.round((outerHalfW * 2) / 2.6)));
+    for (let mi = 0; mi < merlonCount; mi++) {
+      const mx = -outerHalfW + 1.0 + (merlonCount === 1 ? 0 : (mi / (merlonCount - 1)) * (outerHalfW * 2 - 2.0));
+      addLocal(wallGeoms, 1.35, 1.15, 0.62, mx, totalH + 1.02, portalDepth * 0.5 - 0.31);
+      addLocal(wallGeoms, 1.35, 1.15, 0.62, mx, totalH + 1.02, -portalDepth * 0.5 + 0.31);
+    }
+  }
+
+  const pushMerged = (geoms: THREE.BufferGeometry[], mat: THREE.Material) => {
+    if (geoms.length === 0) return;
+    const merged = mergeSimpleBufferGeometries(geoms);
+    for (let i = 0; i < geoms.length; i++) geoms[i].dispose();
+    if (!merged) return;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = !isSoftwareGl;
+    mesh.receiveShadow = true;
+    out.push(mesh);
+  };
+
+  pushMerged(wallGeoms, brickMat);
+  pushMerged(trimGeoms, trimMat);
+  pushMerged(recessGeoms, darkRecessMat);
+  return out;
+}
+
 function createLampGroundPoolTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
@@ -1341,6 +1645,8 @@ function buildScenarioProps(
         metalness: 0.65,
       });
       const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampSpots.length);
+      poles.castShadow = !isSoftwareGl;
+      poles.receiveShadow = true;
 
       const headGeo = new THREE.BoxGeometry(0.85, 0.16, 0.34);
       const headMat = new THREE.MeshStandardMaterial({
@@ -2890,6 +3196,11 @@ export function buildRealTrackSceneRig(
       disposableTextures.push(tex)
     )) {
       trackAndRegister(bMesh);
+    }
+
+    // 7b. Historic city walls (barrier=city_wall) & ancient arched city gates (historic=city_gate)
+    for (const wObj of buildCityWallsAndGatesMeshes(compiled, isSoftwareGl)) {
+      trackAndRegister(wObj);
     }
 
     // 8. Scenario-specific props (urban streetlamps in 'circuit', grandstands & pit boxes in 'track')

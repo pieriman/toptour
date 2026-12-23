@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   ensureBuildingClassification,
+  isPointInPolygonXZ,
   type BuildingFootprintMetrics,
 } from './buildingClassification';
 import type { CompiledBuildingCollider } from './realTrackPhysics';
@@ -228,6 +229,255 @@ function addPitchedRoof(
   g.rotateY(-m.yawRad);
   g.translate(m.centerX, baseY, m.centerZ);
   target.push(makeSolidColoredGeom(g, color, 0.90));
+}
+
+function cleanPolygonRingXZ(
+  poly: ReadonlyArray<{ x: number; z: number }>
+): Array<{ x: number; z: number }> {
+  const out: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    if (out.length === 0) {
+      out.push({ x: p.x, z: p.z });
+      continue;
+    }
+    const prev = out[out.length - 1];
+    if (Math.hypot(p.x - prev.x, p.z - prev.z) > 0.12) {
+      out.push({ x: p.x, z: p.z });
+    }
+  }
+  if (out.length >= 2) {
+    const first = out[0];
+    const last = out[out.length - 1];
+    if (Math.hypot(first.x - last.x, first.z - last.z) <= 0.12) {
+      out.pop();
+    }
+  }
+  return out;
+}
+
+function signedAreaXZ(poly: ReadonlyArray<{ x: number; z: number }>): number {
+  let a = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    const q = poly[(i + 1) % poly.length];
+    a += p.x * q.z - q.x * p.z;
+  }
+  return a * 0.5;
+}
+
+export function isBoxStrictlyInsidePolygonXZ(
+  cx: number,
+  cz: number,
+  w: number,
+  d: number,
+  yawRad: number,
+  poly: ReadonlyArray<{ x: number; z: number }>,
+  padM = 0.2
+): boolean {
+  if (!isPointInPolygonXZ(cx, cz, poly)) return false;
+  const hw = w * 0.5 + padM;
+  const hd = d * 0.5 + padM;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const lx = sx * hw;
+      const lz = sz * hd;
+      const wx = cx + lx * cosY - lz * sinY;
+      const wz = cz + lx * sinY + lz * cosY;
+      if (!isPointInPolygonXZ(wx, wz, poly)) return false;
+    }
+  }
+  return true;
+}
+
+function extrudePolygonCap(
+  target: THREE.BufferGeometry[],
+  poly: ReadonlyArray<{ x: number; z: number }>,
+  baseY: number,
+  heightM: number,
+  color: THREE.Color,
+  bottomAoMul = 0.94
+): boolean {
+  const ring = cleanPolygonRingXZ(poly);
+  if (ring.length < 3) return false;
+  const shape = new THREE.Shape();
+  shape.moveTo(ring[0].x, -ring[0].z);
+  for (let i = 1; i < ring.length; i++) {
+    shape.lineTo(ring[i].x, -ring[i].z);
+  }
+  shape.closePath();
+  let eg: THREE.ExtrudeGeometry;
+  try {
+    eg = new THREE.ExtrudeGeometry(shape, {
+      depth: Math.max(0.08, heightM),
+      bevelEnabled: false,
+      steps: 1,
+    });
+  } catch {
+    return false;
+  }
+  eg.rotateX(-Math.PI / 2);
+  eg.translate(0, baseY, 0);
+  target.push(makeSolidColoredGeom(eg, color, bottomAoMul));
+  return true;
+}
+
+function addPolygonParapet(
+  target: THREE.BufferGeometry[],
+  poly: ReadonlyArray<{ x: number; z: number }>,
+  topY: number,
+  parapetH: number,
+  thicknessM: number,
+  color: THREE.Color
+): void {
+  const ring = cleanPolygonRingXZ(poly);
+  if (ring.length < 3) return;
+  const area = signedAreaXZ(ring);
+  const inwardSign = area >= 0 ? 1 : -1;
+  const cy = topY + parapetH * 0.44;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.35) continue;
+    const nx = (-dz / len) * inwardSign;
+    const nz = (dx / len) * inwardSign;
+    const mx = (a.x + b.x) * 0.5 + nx * thicknessM * 0.48;
+    const mz = (a.z + b.z) * 0.5 + nz * thicknessM * 0.48;
+    const yaw = Math.atan2(dz, dx);
+    addOrientedBox(target, len, parapetH, thicknessM, mx, cy, mz, yaw, color, 0.94);
+  }
+}
+
+/**
+ * Safely insets a polygon ring inward along its true inward edge normals.
+ * Returns null if the inset collapses, flips winding, jumps wildly on acute spikes,
+ * or leaves any vertex outside the original polygon.
+ */
+export function shrinkPolygonInwardXZ(
+  poly: ReadonlyArray<{ x: number; z: number }>,
+  insetM: number
+): Array<{ x: number; z: number }> | null {
+  const ring = cleanPolygonRingXZ(poly);
+  if (ring.length < 3) return null;
+  const area = signedAreaXZ(ring);
+  if (Math.abs(area) < 16) return null;
+  const inwardSign = area >= 0 ? 1 : -1;
+
+  const shrunk: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < ring.length; i++) {
+    const prev = ring[(i - 1 + ring.length) % ring.length];
+    const curr = ring[i];
+    const next = ring[(i + 1) % ring.length];
+
+    const d1x = curr.x - prev.x;
+    const d1z = curr.z - prev.z;
+    const l1 = Math.hypot(d1x, d1z);
+    const d2x = next.x - curr.x;
+    const d2z = next.z - curr.z;
+    const l2 = Math.hypot(d2x, d2z);
+    if (l1 < 0.1 || l2 < 0.1) return null;
+
+    const n1x = (-d1z / l1) * inwardSign;
+    const n1z = (d1x / l1) * inwardSign;
+    const n2x = (-d2z / l2) * inwardSign;
+    const n2z = (d2x / l2) * inwardSign;
+
+    let bx = n1x + n2x;
+    let bz = n1z + n2z;
+    const bLen = Math.hypot(bx, bz);
+    if (bLen < 0.2) {
+      shrunk.push({ x: curr.x + n2x * insetM, z: curr.z + n2z * insetM });
+      continue;
+    }
+    bx /= bLen;
+    bz /= bLen;
+    const cosHalf = bx * n1x + bz * n1z;
+    const miter = Math.min(2.0, insetM / Math.max(0.45, Math.abs(cosHalf)));
+    const px = curr.x + bx * miter;
+    const pz = curr.z + bz * miter;
+    if (!isPointInPolygonXZ(px, pz, ring)) return null;
+    shrunk.push({ x: px, z: pz });
+  }
+
+  const newArea = signedAreaXZ(shrunk);
+  if (newArea * area <= 0 || Math.abs(newArea) < Math.abs(area) * 0.12) {
+    return null;
+  }
+  // Ensure no shrunk edge flipped opposite to its original edge
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    const sa = shrunk[i];
+    const sb = shrunk[(i + 1) % shrunk.length];
+    const dot = (b.x - a.x) * (sb.x - sa.x) + (b.z - a.z) * (sb.z - sa.z);
+    if (dot <= 0) return null;
+  }
+  return shrunk;
+}
+
+/**
+ * Polygon-conforming pitched/hipped roof:
+ * - Genuinely rectangular buildings (rectangularity >= 0.80): classic ridge/hipped roof with tight eaves (<= 0.22m).
+ * - Irregular / L-shaped / curved / terraced buildings: flush exact-polygon base cap + inward-sloped hipped skirt
+ *   that stays 100% strictly inside the wall silhouette (zero floating umbrella overhang!).
+ */
+function addPolygonHippedRoof(
+  target: THREE.BufferGeometry[],
+  poly: ReadonlyArray<{ x: number; z: number }>,
+  m: BuildingFootprintMetrics,
+  baseY: number,
+  roofHeightM: number,
+  overhangM: number,
+  color: THREE.Color
+): void {
+  const rectangularity = m.areaM2 / Math.max(1, m.majorLenM * m.minorLenM);
+  if (rectangularity >= 0.80) {
+    addPitchedRoof(target, m, baseY - 0.12, roofHeightM, Math.min(0.22, overhangM), color);
+    return;
+  }
+
+  const ring = cleanPolygonRingXZ(poly);
+  if (ring.length < 3) return;
+  // Flush base terracotta eaves cap matching exact wall footprint
+  extrudePolygonCap(target, ring, baseY - 0.12, 0.28, color, 0.90);
+
+  const inset = Math.min(2.8, Math.max(0.95, m.minorLenM * 0.24));
+  const inner = shrinkPolygonInwardXZ(ring, inset);
+  if (inner && inner.length === ring.length) {
+    const area = signedAreaXZ(ring);
+    const pts: number[] = [];
+    const y0 = baseY + 0.14;
+    const y1 = baseY + Math.max(0.9, roofHeightM * 0.82);
+    for (let i = 0; i < ring.length; i++) {
+      const a0 = ring[i];
+      const b0 = ring[(i + 1) % ring.length];
+      const a1 = inner[i];
+      const b1 = inner[(i + 1) % inner.length];
+      if (area >= 0) {
+        pts.push(
+          a0.x, y0, a0.z, a1.x, y1, a1.z, b0.x, y0, b0.z,
+          b0.x, y0, b0.z, a1.x, y1, a1.z, b1.x, y1, b1.z
+        );
+      } else {
+        pts.push(
+          a0.x, y0, a0.z, b0.x, y0, b0.z, a1.x, y1, a1.z,
+          b0.x, y0, b0.z, b1.x, y1, b1.z, a1.x, y1, a1.z
+        );
+      }
+    }
+    const skirt = new THREE.BufferGeometry();
+    skirt.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    target.push(makeSolidColoredGeom(skirt, color, 0.90));
+    extrudePolygonCap(target, inner, y1 - 0.08, 0.18, color.clone().multiplyScalar(0.96), 0.94);
+  } else {
+    // Fallback for very thin/spiky concave polygons: subtle flush terracotta roof parapet
+    addPolygonParapet(target, ring, baseY + 0.12, 0.42, 0.36, color);
+  }
 }
 
 /**
@@ -879,43 +1129,33 @@ export function buildArtOfRallyBuildingMeshes(params: {
       );
       if (body) warmMasonryGeoms.push(body);
 
-      // Projecting historic stone cornice rim
+      // Flush polygon-exact historic stone cornice rim (never an oversized OBB box!)
       if (m.majorLenM >= 5 && m.minorLenM >= 4) {
-        addOrientedBox(
-          stoneAccentGeoms,
-          m.majorLenM + 0.7,
-          0.55,
-          m.minorLenM + 0.7,
-          m.centerX,
-          topY + 0.12,
-          m.centerZ,
-          m.yawRad,
-          stoneTrimCol,
-          0.92
-        );
+        extrudePolygonCap(stoneAccentGeoms, b.polygon, topY - 0.08, 0.48, stoneTrimCol, 0.92);
       }
 
       if (roofStyle === 'dome') {
         const domeCol = new THREE.Color(
           DOME_PALETTE[Math.floor(seed * DOME_PALETTE.length) % DOME_PALETTE.length]
         );
-        // Subtle low sloped roof base + sculpted octagonal drum & dome
         const baseRoofH = Math.max(1.2, Math.min(2.6, m.minorLenM * 0.14));
-        addPitchedRoof(terracottaRoofGeoms, m, topY + 0.28, baseRoofH, 0.35, roofTileCol);
-        const domeRadius = Math.max(2.6, Math.min(9.5, m.minorLenM * 0.36));
-        addChurchDomeAndLantern(
-          stoneAccentGeoms,
-          stoneAccentGeoms,
-          m.centerX,
-          topY + baseRoofH * 0.38,
-          m.centerZ,
-          domeRadius,
-          stoneTrimCol,
-          domeCol
-        );
+        addPolygonHippedRoof(terracottaRoofGeoms, b.polygon, m, topY + 0.34, baseRoofH, 0.20, roofTileCol);
+        const domeRadius = Math.max(2.4, Math.min(9.0, m.minorLenM * 0.34));
+        if (isPointInPolygonXZ(m.centerX, m.centerZ, b.polygon)) {
+          addChurchDomeAndLantern(
+            stoneAccentGeoms,
+            stoneAccentGeoms,
+            m.centerX,
+            topY + 0.34 + baseRoofH * 0.32,
+            m.centerZ,
+            domeRadius,
+            stoneTrimCol,
+            domeCol
+          );
+        }
       } else {
-        const roofH = Math.max(2.2, Math.min(4.8, m.minorLenM * 0.26));
-        addPitchedRoof(terracottaRoofGeoms, m, topY + 0.28, roofH, 0.50, roofTileCol);
+        const roofH = Math.max(2.0, Math.min(4.2, m.minorLenM * 0.25));
+        addPolygonHippedRoof(terracottaRoofGeoms, b.polygon, m, topY + 0.34, roofH, 0.22, roofTileCol);
       }
       continue;
     }
@@ -931,16 +1171,46 @@ export function buildArtOfRallyBuildingMeshes(params: {
       );
       if (body) industrialMetalGeoms.push(body);
 
-      if (m.majorLenM >= 9 && m.minorLenM >= 6) {
+      const rectangularity = m.areaM2 / Math.max(1, m.majorLenM * m.minorLenM);
+      if (rectangularity >= 0.76 && m.majorLenM >= 9 && m.minorLenM >= 6) {
+        const insetMetrics: BuildingFootprintMetrics = {
+          ...m,
+          majorLenM: Math.max(4, m.majorLenM - 0.3),
+          minorLenM: Math.max(4, m.minorLenM - 0.3),
+        };
         addFactoryRoofAndChimneys(
           industrialMetalGeoms,
           glassGeoms,
-          m,
+          insetMetrics,
           topY,
           wallCol,
           chimneyCount,
           seed
         );
+      } else {
+        // Irregular industrial footprint: polygon-exact parapet + flush recessed skylight + safe chimney
+        addPolygonParapet(industrialMetalGeoms, b.polygon, topY, 0.75, 0.38, wallCol.clone().multiplyScalar(0.84));
+        if (isBoxStrictlyInsidePolygonXZ(m.centerX, m.centerZ, 5.5, 3.2, m.yawRad, b.polygon, 0.4)) {
+          addOrientedBox(
+            glassGeoms,
+            5.5,
+            0.55,
+            3.2,
+            m.centerX,
+            topY + 0.28,
+            m.centerZ,
+            m.yawRad,
+            new THREE.Color(0xc2d8e6),
+            0.95
+          );
+        }
+        if (chimneyCount > 0 && isPointInPolygonXZ(b.centroidX, b.centroidZ, b.polygon)) {
+          const chH = 6.5 + seed * 3.5;
+          const rBot = 0.95;
+          const stack = new THREE.CylinderGeometry(rBot * 0.62, rBot, chH, 8, 1);
+          stack.translate(b.centroidX, topY + chH * 0.5, b.centroidZ);
+          industrialMetalGeoms.push(makeSolidColoredGeom(stack, new THREE.Color(0x6c747e), 0.85));
+        }
       }
       continue;
     }
@@ -956,9 +1226,9 @@ export function buildArtOfRallyBuildingMeshes(params: {
       );
       if (body) warmMasonryGeoms.push(body);
 
-      // Sloped pitched/hipped terracotta roof with clean eaves overhang
-      const roofH = Math.max(1.8, Math.min(3.8, m.minorLenM * 0.32));
-      addPitchedRoof(terracottaRoofGeoms, m, topY - 0.05, roofH, 0.45, roofTileCol);
+      // Polygon-hugging terracotta roof (tight <= 0.22m eaves on rectangles; zero overhang on L/curved blocks!)
+      const roofH = Math.max(1.6, Math.min(3.5, m.minorLenM * 0.28));
+      addPolygonHippedRoof(terracottaRoofGeoms, b.polygon, m, topY, roofH, 0.22, roofTileCol);
       continue;
     }
 
@@ -974,76 +1244,61 @@ export function buildArtOfRallyBuildingMeshes(params: {
       );
       if (body) glassGeoms.push(body);
 
-      // Clean architectural crown cornice slab + rooftop mechanical penthouse
+      // Exact-polygon architectural crown cornice slab (never an oversized gray OBB rectangle!)
       const crownCol = new THREE.Color(0xc5ced6);
       const pentCol = new THREE.Color(0x97a2ad);
-      addOrientedBox(
-        stoneAccentGeoms,
-        m.majorLenM + 0.35,
-        0.55,
-        m.minorLenM + 0.35,
-        m.centerX,
-        topY + 0.22,
-        m.centerZ,
-        m.yawRad,
-        crownCol,
-        0.95
-      );
+      extrudePolygonCap(stoneAccentGeoms, b.polygon, topY - 0.06, 0.48, crownCol, 0.95);
+      addPolygonParapet(stoneAccentGeoms, b.polygon, topY + 0.38, 0.52, 0.32, crownCol.clone().multiplyScalar(0.95));
+
       if (m.majorLenM >= 8 && m.minorLenM >= 7) {
-        const pw = Math.max(3.6, m.majorLenM * 0.48);
-        const pd = Math.max(3.2, m.minorLenM * 0.44);
-        const ph = Math.max(2.0, Math.min(4.8, b.heightM * 0.09));
-        addOrientedBox(
-          stoneAccentGeoms,
-          pw,
-          ph,
-          pd,
-          m.centerX,
-          topY + 0.45 + ph * 0.5,
-          m.centerZ,
-          m.yawRad,
-          pentCol,
-          0.90
-        );
+        const pw = Math.max(3.4, m.majorLenM * 0.42);
+        const pd = Math.max(3.0, m.minorLenM * 0.40);
+        const ph = Math.max(1.8, Math.min(4.4, b.heightM * 0.085));
+        if (isBoxStrictlyInsidePolygonXZ(m.centerX, m.centerZ, pw, pd, m.yawRad, b.polygon, 0.5)) {
+          addOrientedBox(
+            stoneAccentGeoms,
+            pw,
+            ph,
+            pd,
+            m.centerX,
+            topY + 0.42 + ph * 0.5,
+            m.centerZ,
+            m.yawRad,
+            pentCol,
+            0.90
+          );
+        }
       }
       continue;
     }
 
-    // Default: 'apartment' (medium residential city block with horizontal bands & flat parapet roof)
+    // Default: 'apartment' (medium residential city block with horizontal bands & exact-polygon parapet)
     const flatGravelCol = new THREE.Color(0xb8b5ae);
     const body = extrudeBuildingBody(b, wallCol, flatGravelCol, 13.0, 13.0, true);
     if (body) apartmentGeoms.push(body);
 
-    // Raised parapet rim + occasional tiny rooftop stair/elevator block
+    // Raised parapet rim tracing the actual polygon edges + safe rooftop stair/elevator block
     if (m.majorLenM >= 6 && m.minorLenM >= 5) {
-      const parapetCol = wallCol.clone().multiplyScalar(0.95);
-      const pH = 0.72;
-      const pT = 0.42;
-      const cosY = Math.cos(m.yawRad);
-      const sinY = Math.sin(m.yawRad);
-      const placeLocal = (lx: number, lz: number, bw: number, bd: number) => {
-        const wx = m.centerX + lx * cosY - lz * sinY;
-        const wz = m.centerZ + lx * sinY + lz * cosY;
-        addOrientedBox(stoneAccentGeoms, bw, pH, bd, wx, topY + pH * 0.45, wz, m.yawRad, parapetCol, 0.94);
-      };
-      placeLocal(0, m.minorLenM * 0.5 - pT * 0.5, m.majorLenM, pT);
-      placeLocal(0, -m.minorLenM * 0.5 + pT * 0.5, m.majorLenM, pT);
-      placeLocal(m.majorLenM * 0.5 - pT * 0.5, 0, pT, m.minorLenM - pT * 2);
-      placeLocal(-m.majorLenM * 0.5 + pT * 0.5, 0, pT, m.minorLenM - pT * 2);
+      const parapetCol = wallCol.clone().multiplyScalar(0.94);
+      addPolygonParapet(stoneAccentGeoms, b.polygon, topY, 0.68, 0.40, parapetCol);
 
       if (b.heightM >= 13 && seed > 0.48) {
-        addOrientedBox(
-          stoneAccentGeoms,
-          Math.min(4.2, m.majorLenM * 0.28),
-          1.7,
-          Math.min(3.6, m.minorLenM * 0.28),
-          m.centerX,
-          topY + 0.85,
-          m.centerZ,
-          m.yawRad,
-          new THREE.Color(0xc9c4bc),
-          0.92
-        );
+        const sw = Math.min(4.0, m.majorLenM * 0.28);
+        const sd = Math.min(3.4, m.minorLenM * 0.28);
+        if (isBoxStrictlyInsidePolygonXZ(m.centerX, m.centerZ, sw, sd, m.yawRad, b.polygon, 0.4)) {
+          addOrientedBox(
+            stoneAccentGeoms,
+            sw,
+            1.65,
+            sd,
+            m.centerX,
+            topY + 0.82,
+            m.centerZ,
+            m.yawRad,
+            new THREE.Color(0xc9c4bc),
+            0.92
+          );
+        }
       }
     }
   }

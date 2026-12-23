@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { VehicleAudioEngine } from '../audio/vehicleAudio';
+import {
+  stepPedalRamp,
+  type SharedVirtualInputRefState,
+} from '../input/mobileControlsModel';
 import { VehicleInputManager } from '../input/vehicleControls';
 import type { EnvironmentConfig, WiperMode } from '../physics/environment';
 import {
@@ -203,6 +207,8 @@ interface SimulationCanvasProps {
   academyFinishSignal: number;
   realWorldTrack?: RealWorldTrackData | null;
   roadImperfections?: RoadImperfectionSettings;
+  showPoiSigns?: boolean;
+  virtualInputRef?: MutableRefObject<SharedVirtualInputRefState>;
   onTelemetry: (telemetry: VehicleTelemetry) => void;
   onAvgConsumption?: (avgPer100Km: number | null) => void;
   onRaceLiveState?: (state: RaceLiveState) => void;
@@ -328,6 +334,8 @@ export function SimulationCanvas({
   academyFinishSignal,
   realWorldTrack = null,
   roadImperfections = DEFAULT_ROAD_IMPERFECTION_SETTINGS,
+  showPoiSigns = true,
+  virtualInputRef,
   onTelemetry,
   onAvgConsumption,
   onRaceLiveState,
@@ -396,6 +404,11 @@ export function SimulationCanvas({
   const academyConfigRef = useRef<AcademyCanvasConfig | null>(academyConfig);
   const realWorldTrackRef = useRef<RealWorldTrackData | null>(realWorldTrack);
   const roadImperfectionsRef = useRef<RoadImperfectionSettings>(roadImperfections);
+  const showPoiSignsRef = useRef<boolean>(showPoiSigns);
+  const virtualInputHolderRef = useRef<MutableRefObject<SharedVirtualInputRefState> | undefined>(
+    virtualInputRef
+  );
+  virtualInputHolderRef.current = virtualInputRef;
   const realTrackCompiledRef = useRef<CompiledRealWorldTrack | null>(null);
   const realTrackRigRef = useRef<RealTrackSceneRig | null>(null);
   const cameraObjRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -767,6 +780,7 @@ export function SimulationCanvas({
     realTrackCompiledRef.current = compiled;
     if (rwRig) {
       rwRig.setRoadImperfectionSettings(roadImperfectionsRef.current);
+      rwRig.setShowPoiSigns(showPoiSignsRef.current);
       rwRig.updateEnvironmentVisuals(
         environmentConfigRef.current,
         physics ? physics.getTelemetrySnapshot().surfaceWetness : 0,
@@ -929,6 +943,11 @@ export function SimulationCanvas({
     roadImperfectionsRef.current = roadImperfections;
     realTrackRigRef.current?.setRoadImperfectionSettings(roadImperfections);
   }, [roadImperfections]);
+
+  useEffect(() => {
+    showPoiSignsRef.current = showPoiSigns;
+    realTrackRigRef.current?.setShowPoiSigns(showPoiSigns);
+  }, [showPoiSigns]);
 
   useEffect(() => {
     const prevCfg = academyConfigRef.current;
@@ -1533,6 +1552,23 @@ export function SimulationCanvas({
         lastTimeMs = nowMs;
         const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
+        const vRef = virtualInputHolderRef.current?.current;
+        if (vRef && vRef.mobileActive) {
+          vRef.throttleValue = stepPedalRamp(vRef.throttleValue, vRef.gasPressed, dt);
+          vRef.brakeValue = stepPedalRamp(vRef.brakeValue, vRef.brakePressed, dt);
+          const arrowSteer = (vRef.rightPressed ? 1 : 0) - (vRef.leftPressed ? 1 : 0);
+          inputManager.setVirtualAxes({
+            throttle: vRef.throttleValue,
+            brake: vRef.brakeValue,
+            handbrake: vRef.handbrakePressed,
+            steer: arrowSteer !== 0 ? arrowSteer : vRef.useArrows ? 0 : undefined,
+          });
+          inputManager.setGyroSteer(vRef.useArrows ? null : vRef.gyroSteer);
+        } else {
+          inputManager.setVirtualAxes({});
+          inputManager.setGyroSteer(null);
+        }
+
         if (simActiveRef.current && !pausedRef.current) {
           physics.step(dt, inputManager.readControlInput());
         }
@@ -1671,6 +1707,7 @@ export function SimulationCanvas({
     const realTrackRig = buildRealTrackSceneRig(maxAnisotropy, isSoftwareGl);
     realTrackRig.setGraphicStyle(graphicStyleRef.current);
     realTrackRig.setRoadImperfectionSettings(roadImperfectionsRef.current);
+    realTrackRig.setShowPoiSigns(showPoiSignsRef.current);
     const initUseReal = isUsingRealWorldMode(appModeRef.current, realWorldTrackRef.current);
     realTrackRig.group.visible = initUseReal;
     if (initUseReal && realWorldTrackRef.current) {
@@ -2279,6 +2316,23 @@ export function SimulationCanvas({
         (academyRt.phase === 'brief' || academyRt.phase === 'completed');
       const isPausedSim =
         isTrackEditor || isShowroomOrbit || isLaunchLocked || isAcademyLocked || isMenuPaused;
+      const vRef = virtualInputHolderRef.current?.current;
+      if (vRef && vRef.mobileActive) {
+        vRef.throttleValue = stepPedalRamp(vRef.throttleValue, vRef.gasPressed, dt);
+        vRef.brakeValue = stepPedalRamp(vRef.brakeValue, vRef.brakePressed, dt);
+        const arrowSteer = (vRef.rightPressed ? 1 : 0) - (vRef.leftPressed ? 1 : 0);
+        inputManager.setVirtualAxes({
+          throttle: vRef.throttleValue,
+          brake: vRef.brakeValue,
+          handbrake: vRef.handbrakePressed,
+          steer: arrowSteer !== 0 ? arrowSteer : vRef.useArrows ? 0 : undefined,
+        });
+        inputManager.setGyroSteer(vRef.useArrows ? null : vRef.gyroSteer);
+      } else {
+        inputManager.setVirtualAxes({});
+        inputManager.setGyroSteer(null);
+      }
+
       const input = inputManager.readControlInput();
       if (simActiveRef.current && !isPausedSim) {
         physics.step(dt, input);
@@ -2831,6 +2885,10 @@ export function SimulationCanvas({
           camera.fov = THREE.MathUtils.damp(camera.fov, 56, 8, dt);
           camera.updateProjectionMatrix();
         }
+      }
+
+      if (isUsingRealWorldMode(appModeRef.current, realWorldTrackRef.current)) {
+        realTrackRig.updateAnimation(nowMs * 0.001);
       }
 
       // Throttle HUD numeric text updates & proving ground/track wetness visuals to 10 Hz

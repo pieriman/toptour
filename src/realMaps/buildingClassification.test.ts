@@ -53,7 +53,7 @@ test('Torre del Mangia-style slim tall building classifies as historic_tower eve
   assert.equal(res.isChurchLike, false);
 });
 
-test('historic tower with Overpass tower tag classifies as historic_tower', () => {
+test('historic tower with Overpass tower tag (height >= 18m) classifies as historic_tower and rejects < 18m', () => {
   const poly = makeRectXZ(0, 0, 14, 14);
   const hint = classifyPoiHint({
     x: 2,
@@ -72,7 +72,26 @@ test('historic tower with Overpass tower tag classifies as historic_tower', () =
     poiHints: [hint!],
   });
   assert.equal(res.buildingCategory, 'historic_tower');
+  assert.equal(res.isTrueMonument, true);
   assert.equal(res.roofStyle, 'spire_belfry');
+
+  // Short 12m building with pure man_made=tower (no historic=monument tag) is rejected (< 18m)
+  const pureTowerHint = classifyPoiHint({
+    x: 2,
+    z: -1,
+    manMade: 'tower',
+    name: 'Torretta Bassa',
+  });
+  const shortRes = classifyRealWorldBuilding({
+    pointsXZ: poly,
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 12,
+    minHeightM: 0,
+    poiHints: [pureTowerHint!],
+  });
+  assert.notEqual(shortRes.isTrueMonument, true);
+  assert.notEqual(shortRes.buildingCategory, 'historic_tower');
 });
 
 test('church/cathedral classifies as historic_monument with dome roofStyle', () => {
@@ -98,24 +117,112 @@ test('church/cathedral classifies as historic_monument with dome roofStyle', () 
   assert.equal(res.roofStyle, 'dome');
 });
 
-test('castle/town_hall historic monument uses pitched historic roof', () => {
+test('universal monument filter rejects small museums/residential blocks and propagates to monument building:part', () => {
   const poly = makeRectXZ(0, 0, 32, 22);
-  const hint = classifyPoiHint({
+  const castleHint = classifyPoiHint({
     x: 0,
     z: 0,
     historic: 'castle',
   });
-  const res = classifyRealWorldBuilding({
+  const castleRes = classifyRealWorldBuilding({
     pointsXZ: poly,
     centroidX: 0,
     centroidZ: 0,
     heightM: 16,
     minHeightM: 0,
-    poiHints: [hint!],
+    poiHints: [castleHint!],
   });
-  assert.equal(res.buildingCategory, 'historic_monument');
-  assert.equal(res.isChurchLike, false);
-  assert.equal(res.roofStyle, 'pitched');
+  assert.equal(castleRes.buildingCategory, 'historic_monument');
+  assert.equal(castleRes.isTrueMonument, true);
+  assert.equal(castleRes.roofStyle, 'pitched');
+
+  // Small museum / attraction (<22m and <800m²) stays a normal Art of Rally building!
+  const smallAttraction = classifyPoiHint({
+    x: 0,
+    z: 0,
+    tourism: 'attraction',
+    name: 'Piccolo Museo',
+  });
+  const smallRes = classifyRealWorldBuilding({
+    pointsXZ: makeRectXZ(0, 0, 14, 12), // 168 m²
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 10,
+    minHeightM: 0,
+    poiHints: [smallAttraction!],
+  });
+  assert.equal(smallRes.buildingCategory, 'apartment');
+  assert.notEqual(smallRes.isTrueMonument, true);
+
+  // Monumental attraction (Colosseo scale >= 800m²) passes as true monument
+  const colosseoHint = classifyPoiHint({
+    x: 0,
+    z: 0,
+    tourism: 'attraction',
+    name: 'Colosseo',
+  });
+  const colosseoBase: RealWorldBuildingPolygon = {
+    id: 'col_base',
+    pointsXZ: makeRectXZ(0, 0, 42, 30), // 1260 m²
+    pointsLatLon: [],
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 18,
+    minHeightM: 0,
+    isPart: false,
+  };
+  const colosseoUpper: RealWorldBuildingPolygon = {
+    id: 'col_tier2',
+    pointsXZ: makeRectXZ(0, 0, 28, 20), // upper building:part with no direct POI tag
+    pointsLatLon: [],
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 32,
+    minHeightM: 18,
+    isPart: true,
+  };
+  const normalNeighbor: RealWorldBuildingPolygon = {
+    id: 'siena_house',
+    pointsXZ: makeRectXZ(26, 0, 10, 10), // adjacent non-part normal house
+    pointsLatLon: [],
+    centroidX: 26,
+    centroidZ: 0,
+    heightM: 9,
+    minHeightM: 0,
+    isPart: false,
+  };
+  classifyExtractedBuildings([colosseoBase, colosseoUpper, normalNeighbor], [colosseoHint!], []);
+  assert.equal(colosseoBase.isTrueMonument, true);
+  assert.equal(colosseoUpper.isTrueMonument, true);
+  assert.equal(colosseoUpper.buildingCategory, 'historic_monument');
+  assert.equal(colosseoUpper.name, 'Colosseo');
+  assert.equal(normalNeighbor.isTrueMonument, false);
+  assert.equal(normalNeighbor.buildingCategory, 'apartment');
+
+  // Explicit residential tag never becomes a monument even next to a castle/monument hint
+  const resPalazzo = classifyRealWorldBuilding({
+    pointsXZ: poly,
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 16,
+    minHeightM: 0,
+    osmKind: 'apartments',
+    poiHints: [castleHint!],
+  });
+  assert.equal(resPalazzo.buildingCategory, 'apartment');
+
+  // Legacy saved Siena false-positive monument is demoted back to apartment
+  const demoted = ensureBuildingClassification({
+    polygon: makeRectXZ(0, 0, 16, 14), // 224 m²
+    centroidX: 0,
+    centroidZ: 0,
+    heightM: 12,
+    minHeightM: 0,
+    buildingCategory: 'historic_monument',
+    osmKind: 'historic',
+  });
+  assert.equal(demoted.buildingCategory, 'apartment');
+  assert.equal(demoted.isTrueMonument, false);
 });
 
 test('factory requires industrial signal or huge standalone warehouse; Italian rowhouses stay residential', () => {

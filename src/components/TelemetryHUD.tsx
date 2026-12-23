@@ -34,6 +34,8 @@ interface TelemetryHUDProps {
   onToggleTcs: () => void;
   onToggleEsp: () => void;
   hasExtraTopRow?: boolean;
+  mobileControlsActive?: boolean;
+  mobileArrowsShown?: boolean;
 }
 
 const WHEEL_ORDER: WheelId[] = ['FL', 'FR', 'RL', 'RR'];
@@ -120,6 +122,8 @@ export function TelemetryHUD({
   onToggleTcs,
   onToggleEsp,
   hasExtraTopRow = false,
+  mobileControlsActive = false,
+  mobileArrowsShown = false,
 }: TelemetryHUDProps) {
   const speedRounded = Math.round(telemetry.speedKmh);
   const isElectric = telemetry.engineType === 'electric';
@@ -256,7 +260,13 @@ export function TelemetryHUD({
         {cameraMode === 'external' && (
           <div
             data-testid="essential-external-bar"
-            className="fixed bottom-2 left-1/2 -translate-x-1/2 z-20 pointer-events-auto h-[46px] max-w-[calc(100vw-24px)] overflow-x-auto rounded-xl bg-[#0b0f17]/84 border border-slate-400/25 px-3 text-slate-100 shadow-xl flex items-center gap-2.5 whitespace-nowrap"
+            className={`fixed left-1/2 -translate-x-1/2 z-20 pointer-events-auto h-[42px] overflow-x-auto rounded-xl bg-[#0b0f17]/84 border border-slate-400/25 px-2.5 text-slate-100 shadow-xl flex items-center gap-2 whitespace-nowrap ${
+              mobileControlsActive
+                ? mobileArrowsShown
+                  ? 'bottom-[74px] max-w-[calc(100vw-248px)] sm:max-w-[calc(100vw-280px)]'
+                  : 'bottom-[52px] max-w-[calc(100vw-248px)] sm:max-w-[calc(100vw-280px)]'
+                : 'bottom-2 h-[46px] max-w-[calc(100vw-24px)] px-3 gap-2.5'
+            }`}
           >
             {/* Speed & Gear */}
             <div className="flex items-baseline gap-1.5 shrink-0">

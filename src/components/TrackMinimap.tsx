@@ -28,6 +28,7 @@ interface TrackMinimapProps {
   envOpen: boolean;
   streetName?: string | null;
   rallyPaceNote?: RallyPaceNote | null;
+  mobileControlsActive?: boolean;
 }
 
 const MAP_SIZE_PX = 148;
@@ -44,7 +45,9 @@ export function TrackMinimap({
   envOpen,
   streetName = null,
   rallyPaceNote = null,
+  mobileControlsActive = false,
 }: TrackMinimapProps) {
+  const mapSizePx = mobileControlsActive ? 104 : MAP_SIZE_PX;
   const [collapsed, setCollapsed] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -66,8 +69,8 @@ export function TrackMinimap({
 
   const projection = useMemo(() => {
     const bounds = isTrackMode && trackGeom ? trackGeom.bounds : provingData.bounds;
-    return computeMinimapProjection(bounds, MAP_SIZE_PX, MAP_SIZE_PX, 13);
-  }, [isTrackMode, trackGeom, provingData]);
+    return computeMinimapProjection(bounds, mapSizePx, mapSizePx, mobileControlsActive ? 9 : 13);
+  }, [isTrackMode, trackGeom, provingData, mapSizePx, mobileControlsActive]);
 
   // Hide only when EnvironmentPanel sits on the right side in essential/slim mode
   const hiddenForEnvPanel = envOpen && hudMode !== 'extended';
@@ -81,22 +84,23 @@ export function TrackMinimap({
 
     ctx.save();
     ctx.setTransform(MAP_DPR, 0, 0, MAP_DPR, 0, 0);
-    ctx.clearRect(0, 0, MAP_SIZE_PX, MAP_SIZE_PX);
+    ctx.clearRect(0, 0, mapSizePx, mapSizePx);
 
     // Subtle dark navigator background + grid
     ctx.fillStyle = '#0a101d';
-    ctx.fillRect(0, 0, MAP_SIZE_PX, MAP_SIZE_PX);
+    ctx.fillRect(0, 0, mapSizePx, mapSizePx);
 
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
     ctx.lineWidth = 1;
-    for (let g = 37; g < MAP_SIZE_PX; g += 37) {
+    const step = Math.round(mapSizePx / 4);
+    for (let g = step; g < mapSizePx; g += step) {
       ctx.beginPath();
       ctx.moveTo(g, 0);
-      ctx.lineTo(g, MAP_SIZE_PX);
+      ctx.lineTo(g, mapSizePx);
       ctx.stroke();
       ctx.beginPath();
       ctx.moveTo(0, g);
-      ctx.lineTo(MAP_SIZE_PX, g);
+      ctx.lineTo(mapSizePx, g);
       ctx.stroke();
     }
 
@@ -221,7 +225,7 @@ export function TrackMinimap({
     // Subtle North indicator
     ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
     ctx.font = 'bold 9px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText('N', MAP_SIZE_PX - 12, 11);
+    ctx.fillText('N', mapSizePx - 11, 10);
 
     ctx.restore();
   }, [
@@ -232,6 +236,7 @@ export function TrackMinimap({
     provingData,
     trackGeom,
     projection,
+    mapSizePx,
     ghostVisible,
     raceLiveState.ghostWorldPos,
     telemetry.posX,
@@ -245,15 +250,19 @@ export function TrackMinimap({
 
   // Zero-overlap HUD corner placement across all layouts
   const positionClass =
-    hudMode === 'extended'
-      ? 'bottom-3 left-3'
-      : hudMode === 'slim'
-        ? isTrackMode
-          ? 'top-[86px] right-3'
-          : 'top-3 right-3'
-        : isTrackMode
-          ? 'top-12 right-3'
-          : 'top-3 right-3';
+    mobileControlsActive
+      ? isTrackMode
+        ? 'top-12 right-2'
+        : 'top-2 right-2'
+      : hudMode === 'extended'
+        ? 'bottom-3 left-3'
+        : hudMode === 'slim'
+          ? isTrackMode
+            ? 'top-[86px] right-3'
+            : 'top-3 right-3'
+          : isTrackMode
+            ? 'top-12 right-3'
+            : 'top-3 right-3';
 
   const paceNoteBadgeClass =
     rallyPaceNote?.urgency === 'danger'
@@ -356,16 +365,17 @@ export function TrackMinimap({
         </div>
         <canvas
           ref={canvasRef}
-          width={MAP_SIZE_PX * MAP_DPR}
-          height={MAP_SIZE_PX * MAP_DPR}
-          style={{ width: `${MAP_SIZE_PX}px`, height: `${MAP_SIZE_PX}px` }}
+          width={mapSizePx * MAP_DPR}
+          height={mapSizePx * MAP_DPR}
+          style={{ width: `${mapSizePx}px`, height: `${mapSizePx}px` }}
           className="block"
         />
         {streetName && (
           <div
             data-testid="hud-street-name"
             title={streetName}
-            className="flex items-center gap-1.5 px-2 py-1 border-t border-slate-700/60 bg-[#0d1321]/95 text-[10px] font-semibold text-sky-200 max-w-[148px]"
+            style={{ maxWidth: `${mapSizePx}px` }}
+            className="flex items-center gap-1.5 px-2 py-1 border-t border-slate-700/60 bg-[#0d1321]/95 text-[10px] font-semibold text-sky-200"
           >
             <Navigation className="w-2.5 h-2.5 text-sky-400 shrink-0" />
             <span className="truncate">{streetName}</span>

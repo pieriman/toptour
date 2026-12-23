@@ -29,6 +29,7 @@ import {
   type RoadImperfectionSettings,
 } from './types';
 import { buildArtOfRallyBuildingMeshes } from './realBuildings3D';
+import { buildPoiSignsGroup } from './poiSigns';
 
 export interface RealTrackSceneRig {
   group: THREE.Group;
@@ -36,11 +37,13 @@ export interface RealTrackSceneRig {
   getCompiledTrack: () => CompiledRealWorldTrack | null;
   setGraphicStyle: (style: GraphicStyle) => void;
   setRoadImperfectionSettings: (settings: RoadImperfectionSettings) => void;
+  setShowPoiSigns: (show: boolean) => void;
   updateEnvironmentVisuals: (
     env: EnvironmentConfig,
     surfaceWetness: number,
     lampsOnFactor?: number
   ) => void;
+  updateAnimation: (elapsedSec: number) => void;
   dispose: () => void;
 }
 
@@ -1269,14 +1272,16 @@ function buildBuildingsBatchMeshes(
   compiled: CompiledRealWorldTrack,
   maxAnisotropy: number,
   isSoftwareGl: boolean,
-  onDisposableTexture?: (tex: THREE.Texture) => void
-): THREE.Mesh[] {
+  onDisposableTexture?: (tex: THREE.Texture) => void,
+  onAnimatedUpdate?: (fn: (elapsedSec: number) => void) => void
+): THREE.Object3D[] {
   return buildArtOfRallyBuildingMeshes({
     buildings: compiled.buildings,
     maxAnisotropy,
     isSoftwareGl,
     mergeGeometries: mergeSimpleBufferGeometries,
     onDisposableTexture,
+    onAnimatedUpdate,
   });
 }
 
@@ -2981,8 +2986,11 @@ export function buildRealTrackSceneRig(
   let currentWetness = 0;
   let currentLampsOnFactor = 0;
   let currentImperfections: RoadImperfectionSettings = { ...DEFAULT_ROAD_IMPERFECTION_SETTINGS };
+  let currentShowPoiSigns = true;
+  let poiSignsGroup: THREE.Group | null = null;
   let imperfectionController: RoadImperfectionController | null = null;
   let streetLampRefs: StreetLampRigRefs | null = null;
+  const animatedUpdateCallbacks: Array<(elapsedSec: number) => void> = [];
 
   let asphaltMat: THREE.MeshStandardMaterial | null = null;
   let dirtMat: THREE.MeshStandardMaterial | null = null;
@@ -3012,11 +3020,13 @@ export function buildRealTrackSceneRig(
     dirtMat = null;
     imperfectionController = null;
     streetLampRefs = null;
+    poiSignsGroup = null;
+    animatedUpdateCallbacks.length = 0;
   };
 
   const trackAndRegister = (obj: THREE.Object3D) => {
     obj.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
+      if ((child as THREE.Mesh).isMesh || (child as THREE.LineSegments).isLineSegments) {
         const m = child as THREE.Mesh;
         disposableObjects.push({
           geometry: m.geometry,
@@ -3192,8 +3202,12 @@ export function buildRealTrackSceneRig(
     }
 
     // 7. Real OSM buildings ('circuit' and 'rally'; removed in 'track')
-    for (const bMesh of buildBuildingsBatchMeshes(compiled, maxAnisotropy, isSoftwareGl, (tex) =>
-      disposableTextures.push(tex)
+    for (const bMesh of buildBuildingsBatchMeshes(
+      compiled,
+      maxAnisotropy,
+      isSoftwareGl,
+      (tex) => disposableTextures.push(tex),
+      (fn) => animatedUpdateCallbacks.push(fn)
     )) {
       trackAndRegister(bMesh);
     }
@@ -3201,6 +3215,15 @@ export function buildRealTrackSceneRig(
     // 7b. Historic city walls (barrier=city_wall) & ancient arched city gates (historic=city_gate)
     for (const wObj of buildCityWallsAndGatesMeshes(compiled, isSoftwareGl)) {
       trackAndRegister(wObj);
+    }
+
+    // 7c. Ultra-lightweight real POI name signs (1 single 1024×1536 atlas mesh, 'circuit'/'rally' only)
+    poiSignsGroup = buildPoiSignsGroup(compiled, maxAnisotropy, (tex) =>
+      disposableTextures.push(tex)
+    );
+    if (poiSignsGroup) {
+      poiSignsGroup.visible = currentShowPoiSigns && compiled.scenario !== 'track';
+      trackAndRegister(poiSignsGroup);
     }
 
     // 8. Scenario-specific props (urban streetlamps in 'circuit', grandstands & pit boxes in 'track')
@@ -3269,6 +3292,13 @@ export function buildRealTrackSceneRig(
       };
       imperfectionController?.applySettings(currentImperfections);
     },
+    setShowPoiSigns(show: boolean) {
+      currentShowPoiSigns = Boolean(show);
+      if (poiSignsGroup) {
+        poiSignsGroup.visible =
+          currentShowPoiSigns && Boolean(currentCompiled && currentCompiled.scenario !== 'track');
+      }
+    },
     updateEnvironmentVisuals(
       env: EnvironmentConfig,
       surfaceWetness: number,
@@ -3286,6 +3316,11 @@ export function buildRealTrackSceneRig(
       }
       applyWetnessMaterials(surfaceWetness);
       applyLampLighting(currentLampsOnFactor);
+    },
+    updateAnimation(elapsedSec: number) {
+      for (let i = 0; i < animatedUpdateCallbacks.length; i++) {
+        animatedUpdateCallbacks[i](elapsedSec);
+      }
     },
     dispose() {
       clearCurrentMeshes();

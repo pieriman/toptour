@@ -51,6 +51,7 @@ export class VehicleInputManager {
     window.addEventListener('keydown', this.handleKeyDown, { passive: false });
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('pointerdown', this.handlePointerDown, { passive: true });
+    window.addEventListener('touchstart', this.handlePointerDown, { passive: true });
     window.addEventListener('blur', this.clearKeys);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
@@ -61,6 +62,7 @@ export class VehicleInputManager {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('touchstart', this.handlePointerDown);
     window.removeEventListener('blur', this.clearKeys);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.keysDown.clear();

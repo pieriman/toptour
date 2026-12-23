@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CloudRain,
@@ -65,11 +65,25 @@ import {
 } from './components/hudLayoutModel';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { MainMenuOverlay, type MenuInitialView } from './components/MainMenuOverlay';
+import { MobileDrivingOverlay } from './components/MobileDrivingOverlay';
+import { MobileTopBar } from './components/MobileTopBar';
 import { PauseMenuModal } from './components/PauseMenuModal';
 import { SurfaceControlDock } from './components/SurfaceControlDock';
 import { TelemetryHUD } from './components/TelemetryHUD';
 import { TimeAttackHUD, type LapBannerDisplay } from './components/TimeAttackHUD';
 import { TrackMinimap } from './components/TrackMinimap';
+import {
+  createInitialSharedVirtualInputState,
+  detectTouchCapableDevice,
+  isPortraitViewport,
+  loadMobileControlsSettings,
+  resolveMobileControlsActive,
+  saveMobileControlsSettings,
+  shouldShowArrowFallback,
+  type MobileControlsSettings,
+  type SharedVirtualInputRefState,
+} from './input/mobileControlsModel';
+import { useGyroscopeSteering } from './input/useGyroscopeSteering';
 import {
   TrackEditorPanel,
   type EditorHoverStatus,
@@ -228,7 +242,36 @@ export default function App() {
   const [appMode, setAppMode] = useState<AppMode>('proving_ground');
   const [graphicStyle, setGraphicStyle] = useState<GraphicStyle>('motorsport_pro');
   const [cameraMode, setCameraMode] = useState<CameraViewMode>('cockpit');
-  const [hudMode, setHudMode] = useState<HudLayoutMode>('slim');
+  const [mobileSettings, setMobileSettings] = useState<MobileControlsSettings>(() =>
+    loadMobileControlsSettings()
+  );
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() =>
+    detectTouchCapableDevice()
+  );
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
+  const mobileControlsActive = useMemo(
+    () =>
+      resolveMobileControlsActive(
+        mobileSettings.controlMode,
+        isTouchDevice,
+        viewportSize.width
+      ),
+    [mobileSettings.controlMode, isTouchDevice, viewportSize.width]
+  );
+  const isPortrait = isPortraitViewport(viewportSize.width, viewportSize.height);
+  const virtualInputRef = useRef<SharedVirtualInputRefState>(
+    createInitialSharedVirtualInputState()
+  );
+  const [hudMode, setHudMode] = useState<HudLayoutMode>(() => {
+    const settings = loadMobileControlsSettings();
+    const touch = detectTouchCapableDevice();
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    return resolveMobileControlsActive(settings.controlMode, touch, w) ? 'essential' : 'slim';
+  });
+  const prevMobileActiveRef = useRef<boolean>(mobileControlsActive);
   const [activeStudioView, setActiveStudioView] = useState<'none' | 'garage' | 'workshop'>('none');
   const [studioReturnTarget, setStudioReturnTarget] = useState<'menu' | 'sim'>('menu');
   const [realMapOpen, setRealMapOpen] = useState<boolean>(false);
@@ -243,6 +286,7 @@ export default function App() {
   const [roadImperfections, setRoadImperfections] = useState<RoadImperfectionSettings>(
     DEFAULT_ROAD_IMPERFECTION_SETTINGS
   );
+  const [showPoiSigns, setShowPoiSigns] = useState<boolean>(true);
   const [envOpen, setEnvOpen] = useState<boolean>(false);
   const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const [wiperMode, setWiperMode] = useState<WiperMode>('off');
@@ -1153,6 +1197,70 @@ export default function App() {
   const handleToggleMute = useCallback(() => {
     setAudioMuted((prev) => !prev);
   }, []);
+
+  const handleChangeMobileSettings = useCallback(
+    (patch: Partial<MobileControlsSettings>) => {
+      setMobileSettings((prev) => {
+        const next: MobileControlsSettings = { ...prev, ...patch };
+        saveMobileControlsSettings(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  // Track viewport resize & orientation changes cleanly for Auto mobile detection & portrait banner
+  useEffect(() => {
+    const updateViewport = () => {
+      setIsTouchDevice(detectTouchCapableDevice());
+      setViewportSize({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
+    };
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
+    window.screen?.orientation?.addEventListener?.('change', updateViewport);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
+      window.screen?.orientation?.removeEventListener?.('change', updateViewport);
+    };
+  }, []);
+
+  // Automatically default HUD to 'essential' whenever mobile controls turn ON
+  useEffect(() => {
+    if (mobileControlsActive && !prevMobileActiveRef.current) {
+      setHudMode('essential');
+    }
+    prevMobileActiveRef.current = mobileControlsActive;
+  }, [mobileControlsActive]);
+
+  const gyroEnabled =
+    simActive &&
+    mobileControlsActive &&
+    appMode !== 'track_editor' &&
+    activeStudioView === 'none' &&
+    !realMapOpen;
+
+  const {
+    gyroStatus,
+    calibrated: gyroCalibrated,
+    requestGyroPermission,
+    recenterGyro,
+    gyroSteerReadoutRef,
+  } = useGyroscopeSteering({
+    enabled: gyroEnabled,
+    steerMode: mobileSettings.steerMode,
+    sensitivity: mobileSettings.gyroSensitivity,
+    virtualInputRef,
+  });
+
+  const mobileArrowsShown =
+    mobileControlsActive && shouldShowArrowFallback(mobileSettings.steerMode, gyroStatus);
+
+  virtualInputRef.current.mobileActive = mobileControlsActive;
+  virtualInputRef.current.useArrows = mobileArrowsShown;
 
   const handleToggleAbs = useCallback(() => {
     setVehicleSetup((prev) => ({
@@ -2381,6 +2489,8 @@ export default function App() {
         academyFinishSignal={academyFinishSignal}
         realWorldTrack={activeRealWorldTrack}
         roadImperfections={roadImperfections}
+        showPoiSigns={showPoiSigns}
+        virtualInputRef={virtualInputRef}
         onTelemetry={setTelemetry}
         onAvgConsumption={setAvgConsumptionPer100Km}
         onRaceLiveState={setRaceLiveState}
@@ -2540,16 +2650,81 @@ export default function App() {
         />
       ) : (
         <>
-          {/* Compact Top-Left Corner Bar: Always accessible in Proving Ground, Custom Track Drive & Time Attack */}
-          <div
-            className={`fixed top-3 left-3 z-30 flex flex-wrap items-center gap-1 pointer-events-auto ${
-              hudMode === 'extended'
-                ? 'max-w-[calc(100vw-468px)]'
-                : hudMode === 'essential' && (isCustomDriveMode || isTimeAttackMode)
-                  ? 'max-w-[calc(100vw-280px)]'
-                  : 'max-w-[calc(100vw-24px)]'
-            }`}
-          >
+          {mobileControlsActive ? (
+            <MobileTopBar
+              appMode={appMode}
+              cameraMode={cameraMode}
+              hudMode={hudMode}
+              audioMuted={audioMuted}
+              wiperMode={wiperMode}
+              headlightsOn={headlightsOn}
+              damageEnabled={damageEnabled}
+              envOpen={envOpen}
+              gyroStatus={gyroStatus}
+              gyroCalibrated={gyroCalibrated}
+              mobileSettings={mobileSettings}
+              isRealWorldDriveMode={isRealWorldDriveMode}
+              isUsingRealWorldTrack={isUsingRealWorldTrack}
+              isTimeAttackMode={isTimeAttackMode}
+              isAcademyMode={isAcademyMode}
+              isCustomDriveMode={isCustomDriveMode}
+              realScenario={activeRealWorldTrack?.config.scenario}
+              hasRealWeather={Boolean(activeRealWorldTrack?.weather)}
+              realWeatherSyncEnabled={realWeatherSyncEnabled}
+              realWeatherTempC={activeRealWorldTrack?.weather?.temperatureC}
+              realTrackSaveFlash={realTrackSaveFlash}
+              roadImperfections={roadImperfections}
+              showPoiSigns={showPoiSigns}
+              onOpenPause={handleOpenPauseMenu}
+              onToggleCamera={handleToggleCamera}
+              onRightVehicle={handleRightVehicle}
+              onRecenterGyro={recenterGyro}
+              onOpenWorkshop={handleToggleGarage}
+              onToggleEnvironment={handleToggleEnvironment}
+              onToggleHeadlights={handleToggleHeadlights}
+              onCycleWipers={handleCycleWipers}
+              onResetVehicle={handleResetVehicle}
+              onToggleHud={handleToggleHud}
+              onToggleMute={handleToggleMute}
+              onToggleDamage={handleToggleDamage}
+              onChangeMobileSettings={handleChangeMobileSettings}
+              onChangeRealScenario={
+                isRealWorldDriveMode
+                  ? (sc) => {
+                      setActiveRealWorldTrack((prev) => {
+                        if (!prev) return prev;
+                        const next: RealWorldTrackData = {
+                          ...prev,
+                          config: { ...prev.config, scenario: sc },
+                        };
+                        return { ...next, layoutHash: computeRealTrackLayoutHash(next) };
+                      });
+                    }
+                  : undefined
+              }
+              onToggleRealWeatherSync={handleToggleRealWeatherSync}
+              onSaveRealTrack={handleSaveActiveRealWorldTrack}
+              onBackToRealMap={() => setRealMapOpen(true)}
+              onTogglePoiSigns={() => setShowPoiSigns((prev) => !prev)}
+              onChangeRoadImperfections={(patch) =>
+                setRoadImperfections((prev) => ({ ...prev, ...patch }))
+              }
+              onOpenAcademyCurriculum={() => handleOpenMainMenu('academy_curriculum')}
+              onChangeTimeAttackTrack={() => handleOpenMainMenu('time_attack_setup')}
+              onOpenEditor={handleOpenEditor}
+              onReturnToProvingGround={handleReturnToProvingGround}
+            />
+          ) : (
+            /* Compact Top-Left Corner Bar: Always accessible in Proving Ground, Custom Track Drive & Time Attack */
+            <div
+              className={`fixed top-3 left-3 z-30 flex flex-wrap items-center gap-1 pointer-events-auto ${
+                hudMode === 'extended'
+                  ? 'max-w-[calc(100vw-468px)]'
+                  : hudMode === 'essential' && (isCustomDriveMode || isTimeAttackMode)
+                    ? 'max-w-[calc(100vw-280px)]'
+                    : 'max-w-[calc(100vw-24px)]'
+              }`}
+            >
             <button
               type="button"
               tabIndex={-1}
@@ -2933,6 +3108,38 @@ export default function App() {
                       : `${roadImperfections.roughnessPct}%`}
                   </span>
                 </div>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-real-world-poi-signs-toggle"
+                  disabled={activeRealWorldTrack?.config.scenario === 'track'}
+                  aria-pressed={
+                    showPoiSigns && activeRealWorldTrack?.config.scenario !== 'track'
+                  }
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setShowPoiSigns((prev) => !prev);
+                  }}
+                  title={
+                    activeRealWorldTrack?.config.scenario === 'track'
+                      ? 'Insegne POI disattive in Pista pura'
+                      : 'Mostra/nascondi insegne reali di negozi, locali e monumenti vicino alla strada'
+                  }
+                  className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors shadow-md whitespace-nowrap shrink-0 ${
+                    activeRealWorldTrack?.config.scenario === 'track'
+                      ? 'bg-[#0b0f17]/55 text-slate-400 border-slate-500/20 opacity-60 cursor-not-allowed'
+                      : showPoiSigns
+                        ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-200/80 cursor-pointer'
+                        : 'bg-[#0b0f17]/88 hover:bg-slate-800 text-slate-200 border-slate-400/30 cursor-pointer'
+                  }`}
+                >
+                  <span>
+                    Insegne:{' '}
+                    {showPoiSigns && activeRealWorldTrack?.config.scenario !== 'track'
+                      ? 'ON'
+                      : 'OFF'}
+                  </span>
+                </button>
                 {activeRealWorldTrack?.weather && (
                   <button
                     type="button"
@@ -3046,7 +3253,8 @@ export default function App() {
                 <span>Editor Piste</span>
               </button>
             )}
-          </div>
+            </div>
+          )}
 
           {envOpen && (
             <EnvironmentPanel
@@ -3184,8 +3392,11 @@ export default function App() {
             onToggleTcs={handleToggleTcs}
             onToggleEsp={handleToggleEsp}
             hasExtraTopRow={
-              isRealWorldDriveMode || (isTimeAttackMode && isUsingRealWorldTrack)
+              !mobileControlsActive &&
+              (isRealWorldDriveMode || (isTimeAttackMode && isUsingRealWorldTrack))
             }
+            mobileControlsActive={mobileControlsActive}
+            mobileArrowsShown={mobileArrowsShown}
           />
 
           {!isAcademyMode && activeStudioView === 'none' && (
@@ -3200,8 +3411,31 @@ export default function App() {
               envOpen={envOpen}
               streetName={currentStreetName}
               rallyPaceNote={isUsingRealWorldTrack ? realTrackNav?.pacenote ?? null : null}
+              mobileControlsActive={mobileControlsActive}
             />
           )}
+
+          <MobileDrivingOverlay
+            visible={
+              mobileControlsActive &&
+              simActive &&
+              !pauseMenuOpen &&
+              !simPaused &&
+              !envOpen &&
+              activeStudioView === 'none' &&
+              !realMapOpen &&
+              !isEditorMode
+            }
+            isPortrait={isPortrait}
+            gyroStatus={gyroStatus}
+            showArrows={mobileArrowsShown}
+            virtualInputRef={virtualInputRef}
+            gyroSteerReadoutRef={gyroSteerReadoutRef}
+            onRequestGyroPermission={() => {
+              void requestGyroPermission();
+            }}
+            onRecenterGyro={recenterGyro}
+          />
 
           {hudMode !== 'essential' &&
             !isCustomDriveMode &&
@@ -3282,6 +3516,14 @@ export default function App() {
           }
           academyLessonTitle={activeAcademyLesson.title}
           vehicleLabel={formatSetupGhostLabel(vehicleSetup)}
+          mobileSettings={mobileSettings}
+          mobileControlsActive={mobileControlsActive}
+          gyroStatus={gyroStatus}
+          onChangeMobileSettings={handleChangeMobileSettings}
+          onRecenterGyro={recenterGyro}
+          onRequestGyroPermission={() => {
+            void requestGyroPermission();
+          }}
           onResume={() => {
             setPauseMenuOpen(false);
             setSimPaused(false);

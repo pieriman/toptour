@@ -92,8 +92,10 @@ export interface RealWorldBuildingPolygon {
   buildingCategory?: RealWorldBuildingCategory;
   roofStyle?: RealWorldBuildingRoofStyle;
   isChurchLike?: boolean;
+  isTrueMonument?: boolean;
   chimneyCount?: number;
   osmKind?: string;
+  name?: string;
 }
 
 export interface RealWorldWaterPolygon {
@@ -162,6 +164,23 @@ export interface RealWorldCityGate {
   name?: string;
 }
 
+export type RealWorldPoiCategory =
+  | 'food'
+  | 'pharmacy'
+  | 'fuel'
+  | 'hotel'
+  | 'shop'
+  | 'monument';
+
+export interface RealWorldRoadPoi {
+  id: string;
+  name: string;
+  category: RealWorldPoiCategory;
+  x: number;
+  z: number;
+  distanceToRoadM: number;
+}
+
 export interface RealWorldTrackData {
   id: string;
   version: 1;
@@ -178,6 +197,7 @@ export interface RealWorldTrackData {
   sideStreets?: RealWorldSideStreet[];
   cityWalls?: RealWorldCityWall[];
   cityGates?: RealWorldCityGate[];
+  roadPois?: RealWorldRoadPoi[];
   weather: RealWorldWeatherData | null;
   stats: RealWorldTrackStats;
   layoutHash?: string;

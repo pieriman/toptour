@@ -5,6 +5,7 @@ import {
   type BuildingFootprintMetrics,
 } from './buildingClassification';
 import type { CompiledBuildingCollider } from './realTrackPhysics';
+import { buildMonumentNamePlaquesMesh, type MonumentPlaqueInput } from './poiSigns';
 import type { RealWorldBuildingCategory } from './types';
 
 function hash2D(x: number, z: number): number {
@@ -66,13 +67,6 @@ const TERRACOTTA_ROOF_PALETTE = [
   0xad4f31, // aged burnt sienna
   0xa65c3b, // warm brown clay
   0xb96840, // soft ochre tile
-];
-
-const DOME_PALETTE = [
-  0x6d9387, // rich muted verdigris copper
-  0x6b7a87, // classic lead-slate dome
-  0xb95f3c, // Florentine terracotta dome
-  0xd0be9f, // warm travertine dome
 ];
 
 function resolveWallColor(
@@ -542,7 +536,7 @@ function addHistoricTowerCrown(
   shaftColor: THREE.Color,
   roofColor: THREE.Color,
   seed: number
-): void {
+): number {
   const w = Math.max(3.6, Math.min(12.0, m.majorLenM));
   const d = Math.max(3.6, Math.min(12.0, m.minorLenM));
   const stoneTrim = new THREE.Color(0xe6dfd2); // pale Siena travertine crown
@@ -700,6 +694,7 @@ function addHistoricTowerCrown(
     minorLenM: belfryD + 0.65,
   };
   addPitchedRoof(roofTarget, spireMetrics, capY + 0.46, spireH, 0.15, roofColor);
+  return capY + 0.46 + spireH - topY;
 }
 
 /**
@@ -1043,15 +1038,146 @@ function extrudeBuildingBody(
   return nonIdx;
 }
 
+export const MONUMENT_LIMESTONE_HEX = 0xf5f0e6; // warm sunlit limestone / matte ivory
+export const MONUMENT_PLINTH_HEX = 0xebe4d6; // subtle pale socle plinth
+export const MONUMENT_EDGE_HEX = 0x3b3833; // restrained warm charcoal architectural linework
+export const MONUMENT_DIAMOND_CORAL_HEX = 0xf45d48; // Art of Rally coral landmark diamond
+
+interface MonumentMarkerAnchor {
+  x: number;
+  y: number;
+  z: number;
+  name?: string;
+  isTower: boolean;
+}
+
+function expandPolygonOutwardXZ(
+  poly: ReadonlyArray<{ x: number; z: number }>,
+  expandM: number
+): Array<{ x: number; z: number }> {
+  const ring = cleanPolygonRingXZ(poly);
+  if (ring.length < 3) return ring;
+  const area = signedAreaXZ(ring);
+  if (Math.abs(area) < 4) return ring;
+  const outwardSign = area >= 0 ? -1 : 1;
+
+  const out: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < ring.length; i++) {
+    const prev = ring[(i - 1 + ring.length) % ring.length];
+    const curr = ring[i];
+    const next = ring[(i + 1) % ring.length];
+
+    const d1x = curr.x - prev.x;
+    const d1z = curr.z - prev.z;
+    const l1 = Math.hypot(d1x, d1z);
+    const d2x = next.x - curr.x;
+    const d2z = next.z - curr.z;
+    const l2 = Math.hypot(d2x, d2z);
+    if (l1 < 0.1 || l2 < 0.1) return ring;
+
+    const n1x = (-d1z / l1) * outwardSign;
+    const n1z = (d1x / l1) * outwardSign;
+    const n2x = (-d2z / l2) * outwardSign;
+    const n2z = (d2x / l2) * outwardSign;
+
+    let bx = n1x + n2x;
+    let bz = n1z + n2z;
+    const bLen = Math.hypot(bx, bz);
+    if (bLen < 0.2) {
+      out.push({ x: curr.x + n2x * expandM, z: curr.z + n2z * expandM });
+      continue;
+    }
+    bx /= bLen;
+    bz /= bLen;
+    const cosHalf = bx * n1x + bz * n1z;
+    const miter = Math.min(2.0 * expandM, expandM / Math.max(0.5, Math.abs(cosHalf)));
+    out.push({ x: curr.x + bx * miter, z: curr.z + bz * miter });
+  }
+  const newArea = signedAreaXZ(out);
+  if (newArea * area <= 0) return ring;
+  return out;
+}
+
+function buildMergedArchitecturalEdges(
+  sourceGeoms: ReadonlyArray<THREE.BufferGeometry>,
+  thresholdAngleDeg = 22
+): THREE.LineSegments | null {
+  const posChunks: number[] = [];
+
+  for (let i = 0; i < sourceGeoms.length; i++) {
+    const src = sourceGeoms[i];
+    let edges: THREE.EdgesGeometry;
+    try {
+      edges = new THREE.EdgesGeometry(src, thresholdAngleDeg);
+    } catch {
+      continue;
+    }
+    const pos = edges.getAttribute('position');
+    if (pos && pos.count > 0) {
+      for (let v = 0; v < pos.count; v++) {
+        posChunks.push(pos.getX(v), pos.getY(v), pos.getZ(v));
+      }
+    }
+    edges.dispose();
+  }
+
+  if (posChunks.length === 0) return null;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(posChunks, 3));
+  const mat = new THREE.LineBasicMaterial({
+    color: MONUMENT_EDGE_HEX,
+    transparent: true,
+    opacity: 0.22,
+  });
+  const lines = new THREE.LineSegments(geom, mat);
+  lines.name = 'monuments_maquette_edges';
+  return lines;
+}
+
+function buildCoralLandmarkDiamonds(
+  markers: ReadonlyArray<MonumentMarkerAnchor>
+): { mesh: THREE.InstancedMesh; updateAnimation: (elapsedSec: number) => void } | null {
+  if (markers.length === 0) return null;
+  const geom = new THREE.OctahedronGeometry(1.05, 0);
+  geom.scale(0.84, 1.48, 0.84);
+  const mat = new THREE.MeshStandardMaterial({
+    color: MONUMENT_DIAMOND_CORAL_HEX,
+    emissive: MONUMENT_DIAMOND_CORAL_HEX,
+    emissiveIntensity: 0.22,
+    roughness: 0.42,
+    metalness: 0.08,
+    flatShading: true,
+  });
+  const mesh = new THREE.InstancedMesh(geom, mat, markers.length);
+  mesh.name = 'monuments_maquette_diamonds';
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.frustumCulled = false;
+
+  const dummy = new THREE.Object3D();
+  const updateAnimation = (elapsedSec: number) => {
+    for (let i = 0; i < markers.length; i++) {
+      const mk = markers[i];
+      const phase = i * 1.17;
+      dummy.position.set(mk.x, mk.y + Math.sin(elapsedSec * 1.85 + phase) * 0.42, mk.z);
+      dummy.rotation.set(0, elapsedSec * 1.15 + phase, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  };
+  updateAnimation(0);
+  return { mesh, updateAnimation };
+}
+
 /**
- * Builds all real-world OSM buildings in a sculpted, harmonious Art of Rally style
- * differentiated into 6 architectural types, merged into at most 6 batched meshes:
- * 1. warmMasonry (houses & historic monument bodies)
- * 2. apartmentFacade (mid-rise city apartment blocks)
- * 3. skyscraperGlass (modern satin curtain-wall towers + factory north-light skylights)
- * 4. stoneAccent (historic brick/stone towers, crenellated galleries, belfries, cornices, domes, parapets, penthouses)
- * 5. terracottaRoof (pitched/hipped house & monument roofs, tower spires)
- * 6. industrialMetal (factory steel walls, saw-tooth shed roofs, tall tapering chimneys)
+ * Builds all real-world OSM buildings:
+ * - Normal buildings (houses, apartments, skyscrapers, factories) keep the sculpted Art of Rally style.
+ * - Verified true monuments & historic towers use the sunlit Art of Rally 'Maquette Architettonica Solare':
+ *   matte warm ivory limestone (#f5f0e6, flatShading: true, ZERO fake window/brick textures), delicate
+ *   warm-charcoal EdgesGeometry linework (~22% opacity), clean light base plinth socles, gently rotating
+ *   Coral (#f45d48) geometric diamond landmark markers, and crisp ivory architectural name plaques.
  */
 export function buildArtOfRallyBuildingMeshes(params: {
   buildings: CompiledBuildingCollider[];
@@ -1059,8 +1185,16 @@ export function buildArtOfRallyBuildingMeshes(params: {
   isSoftwareGl: boolean;
   mergeGeometries: (geometries: THREE.BufferGeometry[]) => THREE.BufferGeometry | null;
   onDisposableTexture?: (tex: THREE.Texture) => void;
-}): THREE.Mesh[] {
-  const { buildings, maxAnisotropy, isSoftwareGl, mergeGeometries, onDisposableTexture } = params;
+  onAnimatedUpdate?: (fn: (elapsedSec: number) => void) => void;
+}): THREE.Object3D[] {
+  const {
+    buildings,
+    maxAnisotropy,
+    isSoftwareGl,
+    mergeGeometries,
+    onDisposableTexture,
+    onAnimatedUpdate,
+  } = params;
   if (buildings.length === 0) return [];
 
   const limit = isSoftwareGl ? 1500 : 2200;
@@ -1072,6 +1206,45 @@ export function buildArtOfRallyBuildingMeshes(params: {
   const stoneAccentGeoms: THREE.BufferGeometry[] = [];
   const terracottaRoofGeoms: THREE.BufferGeometry[] = [];
   const industrialMetalGeoms: THREE.BufferGeometry[] = [];
+  const monumentMaquetteGeoms: THREE.BufferGeometry[] = [];
+  const monumentPlinthGeoms: THREE.BufferGeometry[] = [];
+  const monumentMarkers: MonumentMarkerAnchor[] = [];
+
+  const registerMonumentAnchor = (
+    rawName: string | undefined,
+    cx: number,
+    peakY: number,
+    cz: number,
+    isTower: boolean
+  ) => {
+    const cleaned = rawName?.trim() || '';
+    const norm = cleaned.toLowerCase();
+    // Deduplicate multi-part monuments by matching name OR close horizontal proximity (<= 24m)
+    for (let k = 0; k < monumentMarkers.length; k++) {
+      const existing = monumentMarkers[k];
+      const sameName = norm.length >= 2 && existing.name && existing.name.toLowerCase() === norm;
+      const dSq = (existing.x - cx) ** 2 + (existing.z - cz) ** 2;
+      if (sameName || dSq <= 24 * 24) {
+        if (peakY > existing.y) {
+          existing.x = cx;
+          existing.y = peakY;
+          existing.z = cz;
+          existing.isTower = isTower;
+        }
+        if (!existing.name && cleaned.length >= 2) {
+          existing.name = cleaned;
+        }
+        return;
+      }
+    }
+    monumentMarkers.push({
+      x: cx,
+      y: peakY,
+      z: cz,
+      ...(cleaned.length >= 2 ? { name: cleaned } : {}),
+      isTower,
+    });
+  };
 
   for (let i = 0; i < count; i++) {
     const b = buildings[i];
@@ -1087,7 +1260,10 @@ export function buildArtOfRallyBuildingMeshes(params: {
       buildingCategory: b.buildingCategory,
       roofStyle: b.roofStyle,
       isChurchLike: b.isChurchLike,
+      isTrueMonument: b.isTrueMonument,
       chimneyCount: b.chimneyCount,
+      osmKind: b.osmKind,
+      name: b.name,
     });
     const { buildingCategory, roofStyle, chimneyCount, metrics: m } = info;
     const seed = hash2D(b.centroidX, b.centroidZ);
@@ -1099,64 +1275,132 @@ export function buildArtOfRallyBuildingMeshes(params: {
     const stoneTrimCol = new THREE.Color(0xdcd3c4);
 
     if (buildingCategory === 'historic_tower') {
-      // Deep Tuscan red-ochre brick or warm ancient stone shaft — NEVER modern glass!
+      // Maquette Architettonica Solare: pure matte limestone ivory (#f5f0e6), flatShading sculptural tiers
+      const tierShade = b.isPart ? Math.min(1.03, 0.96 + b.minHeightM * 0.0025) : 1.0;
+      const limeCol = new THREE.Color(MONUMENT_LIMESTONE_HEX).multiplyScalar(tierShade);
       const body = extrudeBuildingBody(
         b,
-        wallCol,
-        wallCol.clone().multiplyScalar(0.86),
-        8.0,
-        8.0,
-        false
+        limeCol,
+        limeCol.clone().multiplyScalar(1.02),
+        12.0,
+        12.0,
+        true
       );
-      if (body) stoneAccentGeoms.push(body);
+      if (body) monumentMaquetteGeoms.push(body);
 
-      // Skip crown on lower sub-parts so only the top volume wears the crenellations & belfry
-      if (!b.isPart || b.heightM >= 22) {
-        const capCol = seed > 0.35 ? roofTileCol : new THREE.Color(0x6b747d);
-        addHistoricTowerCrown(stoneAccentGeoms, terracottaRoofGeoms, m, topY, b.groundY, wallCol, capCol, seed);
+      // Subtle architectural base socle / plinth wrapping footprint at ground level
+      if (b.minHeightM < 0.8) {
+        const plinthPoly = expandPolygonOutwardXZ(b.polygon, 0.40);
+        extrudePolygonCap(
+          monumentPlinthGeoms,
+          plinthPoly,
+          b.groundY - 0.8,
+          1.22,
+          new THREE.Color(MONUMENT_PLINTH_HEX),
+          0.95
+        );
       }
+
+      let peakTopY = topY;
+      // Only top tower volume wears the sculpted gallery, belfry & spire
+      if (!b.isPart || b.heightM >= 22) {
+        const crownCol = limeCol.clone().multiplyScalar(0.99);
+        const capCol = limeCol.clone().multiplyScalar(0.96);
+        const crownH = addHistoricTowerCrown(
+          monumentMaquetteGeoms,
+          monumentMaquetteGeoms,
+          m,
+          topY,
+          b.groundY,
+          crownCol,
+          capCol,
+          seed
+        );
+        peakTopY = topY + crownH;
+      }
+      registerMonumentAnchor(b.name, m.centerX, peakTopY + 3.0, m.centerZ, true);
       continue;
     }
 
     if (buildingCategory === 'historic_monument') {
+      // Maquette Architettonica Solare: pure matte limestone ivory (#f5f0e6), zero repetitive textures
+      const tierShade = b.isPart ? Math.min(1.03, 0.96 + b.minHeightM * 0.003) : 1.0;
+      const limeCol = new THREE.Color(MONUMENT_LIMESTONE_HEX).multiplyScalar(tierShade);
       const body = extrudeBuildingBody(
         b,
-        wallCol,
-        wallCol.clone().multiplyScalar(0.80),
+        limeCol,
+        limeCol.clone().multiplyScalar(1.02),
         14.0,
         14.0,
         true
       );
-      if (body) warmMasonryGeoms.push(body);
+      if (body) monumentMaquetteGeoms.push(body);
 
-      // Flush polygon-exact historic stone cornice rim (never an oversized OBB box!)
-      if (m.majorLenM >= 5 && m.minorLenM >= 4) {
-        extrudePolygonCap(stoneAccentGeoms, b.polygon, topY - 0.08, 0.48, stoneTrimCol, 0.92);
+      // Subtle architectural base socle / plinth wrapping footprint at ground level
+      if (b.minHeightM < 0.8) {
+        const plinthPoly = expandPolygonOutwardXZ(b.polygon, 0.42);
+        extrudePolygonCap(
+          monumentPlinthGeoms,
+          plinthPoly,
+          b.groundY - 0.8,
+          1.18,
+          new THREE.Color(MONUMENT_PLINTH_HEX),
+          0.95
+        );
       }
 
-      if (roofStyle === 'dome') {
-        const domeCol = new THREE.Color(
-          DOME_PALETTE[Math.floor(seed * DOME_PALETTE.length) % DOME_PALETTE.length]
+      // Clean architectural cornice rim tracing exact polygon silhouette
+      if (m.majorLenM >= 5 && m.minorLenM >= 4) {
+        extrudePolygonCap(
+          monumentMaquetteGeoms,
+          b.polygon,
+          topY - 0.08,
+          0.42,
+          limeCol.clone().multiplyScalar(0.98),
+          0.98
         );
+      }
+
+      let peakTopY = topY + 0.42;
+      if (roofStyle === 'dome') {
         const baseRoofH = Math.max(1.2, Math.min(2.6, m.minorLenM * 0.14));
-        addPolygonHippedRoof(terracottaRoofGeoms, b.polygon, m, topY + 0.34, baseRoofH, 0.20, roofTileCol);
+        addPolygonHippedRoof(
+          monumentMaquetteGeoms,
+          b.polygon,
+          m,
+          topY + 0.34,
+          baseRoofH,
+          0.18,
+          limeCol.clone().multiplyScalar(0.96)
+        );
         const domeRadius = Math.max(2.4, Math.min(9.0, m.minorLenM * 0.34));
         if (isPointInPolygonXZ(m.centerX, m.centerZ, b.polygon)) {
           addChurchDomeAndLantern(
-            stoneAccentGeoms,
-            stoneAccentGeoms,
+            monumentMaquetteGeoms,
+            monumentMaquetteGeoms,
             m.centerX,
             topY + 0.34 + baseRoofH * 0.32,
             m.centerZ,
             domeRadius,
-            stoneTrimCol,
-            domeCol
+            limeCol.clone().multiplyScalar(1.02),
+            limeCol.clone().multiplyScalar(0.97)
           );
+          peakTopY = topY + baseRoofH + domeRadius * 1.55;
         }
       } else {
-        const roofH = Math.max(2.0, Math.min(4.2, m.minorLenM * 0.25));
-        addPolygonHippedRoof(terracottaRoofGeoms, b.polygon, m, topY + 0.34, roofH, 0.22, roofTileCol);
+        const roofH = Math.max(1.8, Math.min(3.8, m.minorLenM * 0.22));
+        addPolygonHippedRoof(
+          monumentMaquetteGeoms,
+          b.polygon,
+          m,
+          topY + 0.34,
+          roofH,
+          0.18,
+          limeCol.clone().multiplyScalar(0.96)
+        );
+        peakTopY = topY + roofH;
       }
+      registerMonumentAnchor(b.name, m.centerX, peakTopY + 3.0, m.centerZ, false);
       continue;
     }
 
@@ -1303,11 +1547,12 @@ export function buildArtOfRallyBuildingMeshes(params: {
     }
   }
 
-  const out: THREE.Mesh[] = [];
+  const out: THREE.Object3D[] = [];
   const finalizeBatch = (
     geoms: THREE.BufferGeometry[],
-    matFactory: () => THREE.MeshStandardMaterial
+    matFactory: () => THREE.Material
   ) => {
+    if (geoms.length === 0) return;
     const merged = mergeGeometries(geoms);
     for (let i = 0; i < geoms.length; i++) geoms[i].dispose();
     if (!merged) return;
@@ -1316,6 +1561,76 @@ export function buildArtOfRallyBuildingMeshes(params: {
     mesh.receiveShadow = true;
     out.push(mesh);
   };
+
+  // Subtle architectural charcoal EdgesGeometry linework (~22% opacity, zero neon)
+  const archEdges = buildMergedArchitecturalEdges(monumentMaquetteGeoms, 22);
+  if (archEdges) out.push(archEdges);
+
+  // Pure matte warm limestone/ivory sculpture body (#f5f0e6, flatShading: true, zero repetitive textures)
+  if (monumentMaquetteGeoms.length > 0) {
+    finalizeBatch(
+      monumentMaquetteGeoms,
+      () =>
+        new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.90,
+          metalness: 0.02,
+          flatShading: true,
+        })
+    );
+  }
+
+  // Light stone plinth socle around the base of each monument
+  if (monumentPlinthGeoms.length > 0) {
+    const mergedPlinths = mergeGeometries(monumentPlinthGeoms);
+    for (let i = 0; i < monumentPlinthGeoms.length; i++) monumentPlinthGeoms[i].dispose();
+    if (mergedPlinths) {
+      const plinthMesh = new THREE.Mesh(
+        mergedPlinths,
+        new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.92,
+          metalness: 0.01,
+          flatShading: true,
+        })
+      );
+      plinthMesh.name = 'monuments_maquette_plinths';
+      plinthMesh.castShadow = !isSoftwareGl;
+      plinthMesh.receiveShadow = true;
+      out.push(plinthMesh);
+    }
+  }
+
+  // Rotating minimalist Coral (#f45d48) geometric diamond landmark markers (1 InstancedMesh draw call)
+  if (monumentMarkers.length > 0) {
+    const diamondsRig = buildCoralLandmarkDiamonds(monumentMarkers);
+    if (diamondsRig) {
+      out.push(diamondsRig.mesh);
+      onAnimatedUpdate?.(diamondsRig.updateAnimation);
+    }
+
+    // Crisp warm ivory architectural name plaques positioned gracefully above each named diamond
+    const plaqueInputs: MonumentPlaqueInput[] = [];
+    for (let i = 0; i < monumentMarkers.length; i++) {
+      const mk = monumentMarkers[i];
+      if (!mk.name) continue;
+      plaqueInputs.push({
+        name: mk.name,
+        x: mk.x,
+        y: mk.y + 3.0,
+        z: mk.z,
+        isTower: mk.isTower,
+      });
+    }
+    if (plaqueInputs.length > 0) {
+      const plaqueMesh = buildMonumentNamePlaquesMesh(
+        plaqueInputs,
+        maxAnisotropy,
+        onDisposableTexture
+      );
+      if (plaqueMesh) out.push(plaqueMesh);
+    }
+  }
 
   finalizeBatch(warmMasonryGeoms, () => {
     const tex = createSubtleWallTexture('warm_masonry', maxAnisotropy);

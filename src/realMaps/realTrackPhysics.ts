@@ -124,8 +124,10 @@ export interface CompiledBuildingCollider {
   buildingCategory?: RealWorldBuildingCategory;
   roofStyle?: RealWorldBuildingRoofStyle;
   isChurchLike?: boolean;
+  isTrueMonument?: boolean;
   chimneyCount?: number;
   osmKind?: string;
+  name?: string;
 }
 
 export interface CompiledBridgePier {
@@ -2129,8 +2131,10 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
         buildingCategory: b.buildingCategory,
         roofStyle: b.roofStyle,
         isChurchLike: b.isChurchLike,
+        ...(b.isTrueMonument !== undefined ? { isTrueMonument: b.isTrueMonument } : {}),
         chimneyCount: b.chimneyCount,
         osmKind: b.osmKind,
+        ...(b.name ? { name: b.name } : {}),
       });
       addBoxToGrid(buildingGrid, colIdx, bMinX, bMaxX, bMinZ, bMaxZ, 2);
     }

@@ -23,6 +23,7 @@ import {
   type BuildingLanduseZone,
   type BuildingPoiHint,
 } from './buildingClassification';
+import { selectRoadPoisForSigns, type RawPoiCandidate } from './poiSigns';
 import type {
   RealMapExtractionConfig,
   RealMapExtractionProgress,
@@ -31,6 +32,7 @@ import type {
   RealWorldBuildingPolygon,
   RealWorldCityGate,
   RealWorldCityWall,
+  RealWorldRoadPoi,
   RealWorldSideStreet,
   RealWorldTrackData,
   RealWorldTrackPoint,
@@ -953,7 +955,7 @@ export async function fetchOverpassCityData(params: {
   }
 
   const bbox = `${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)}`;
-  const query = `[out:json][timeout:4];(nwr["historic"](${bbox});nwr["man_made"="tower"](${bbox});nwr["amenity"="place_of_worship"](${bbox});nwr["building"~"^(cathedral|church|tower|castle|industrial|warehouse)$"](${bbox});)->.pois;.pois out center tags 350;way["barrier"="city_wall"](${bbox});out geom tags 80;`;
+  const query = `[out:json][timeout:4];(nwr["historic"](${bbox});nwr["tourism"~"^(attraction|museum|artwork)$"](${bbox});nwr["man_made"~"^(tower|obelisk)$"](${bbox});nwr["amenity"="place_of_worship"](${bbox});nwr["building"~"^(cathedral|basilica|temple|church|tower|castle|industrial|warehouse)$"](${bbox});)->.pois;.pois out center tags 380;way["barrier"="city_wall"](${bbox});out geom tags 80;`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1047,6 +1049,7 @@ export async function fetchOverpassCityData(params: {
         x: xz.x,
         z: xz.z,
         historic: el.tags.historic,
+        tourism: el.tags.tourism,
         manMade: el.tags.man_made,
         amenity: el.tags.amenity,
         buildingTag: el.tags.building,
@@ -1085,13 +1088,22 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
   sideStreets: RealWorldSideStreet[];
   cityWalls: RealWorldCityWall[];
   cityGates: RealWorldCityGate[];
+  roadPois: RealWorldRoadPoi[];
   tileCount: number;
   warning?: string;
 }> {
   const { routeCoords, routePointsXZ, originLat, originLon, fetchImpl } = params;
   const tiles = listTilesForRouteBBox(routeCoords, 0.0022, 14, 24);
   if (tiles.length === 0) {
-    return { buildings: [], waterPolygons: [], sideStreets: [], cityWalls: [], cityGates: [], tileCount: 0 };
+    return {
+      buildings: [],
+      waterPolygons: [],
+      sideStreets: [],
+      cityWalls: [],
+      cityGates: [],
+      roadPois: [],
+      tileCount: 0,
+    };
   }
 
   // Launch optional non-blocking Overpass query in parallel with tile resolution & downloads
@@ -1108,10 +1120,12 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
   const waterPolygons: RealWorldWaterPolygon[] = [];
   const sideRoadLines: RawSideRoadCandidateLine[] = [];
   const tilePoiHints: BuildingPoiHint[] = [];
+  const rawRoadPoiCandidates: RawPoiCandidate[] = [];
   const landuseZones: BuildingLanduseZone[] = [];
   const seenBuildingKeys = new Set<string>();
   const seenWaterKeys = new Set<string>();
   const seenPoiKeys = new Set<string>();
+  const seenRoadPoiKeys = new Set<string>();
   let failedTiles = 0;
 
   const CONCURRENCY = 6;
@@ -1225,6 +1239,13 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
                 const distM = Math.sqrt(minCenterDistSq);
                 if (!Number.isFinite(distM) || distM < 0.4 || distM > 165) continue;
 
+                const rawBuildingKind =
+                  typeof props.building === 'string' && props.building.trim()
+                    ? props.building.trim().toLowerCase()
+                    : typeof props.class === 'string' && props.class.trim()
+                      ? props.class.trim().toLowerCase()
+                      : undefined;
+
                 const candidate: RealWorldBuildingPolygon = {
                   id: `ofm_b_${tile.x}_${tile.y}_${i}_${rIdx}`,
                   pointsXZ,
@@ -1235,6 +1256,7 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
                   minHeightM,
                   color,
                   isPart,
+                  ...(rawBuildingKind ? { osmKind: rawBuildingKind } : {}),
                 };
 
                 seenBuildingKeys.add(dedupKey);
@@ -1324,7 +1346,7 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
             }
           }
 
-          // 4. POIs for historic/religious/monument/tower classification (reusing z=14 tile)
+          // 4. POIs for historic/religious/monument/tower classification + real roadside signage (reusing z=14 tile)
           const poiLayer = vt.layers.poi;
           if (poiLayer) {
             const extent = poiLayer.extent || 4096;
@@ -1337,12 +1359,31 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
               const p = pts[0][0];
               const ll = tilePixelToLatLon(tile.x, tile.y, tile.z, extent, p.x, p.y);
               const xz = latLonToLocalXZ(ll.lat, ll.lon, originLat, originLon);
+              const clsName = typeof props.class === 'string' ? props.class : undefined;
+              const subName = typeof props.subclass === 'string' ? props.subclass : undefined;
+              const poiName = typeof props.name === 'string' ? props.name.trim() : '';
+
+              if (poiName.length >= 2) {
+                const rpKey = `${Math.round(xz.x * 0.4)}_${Math.round(xz.z * 0.4)}_${poiName.toLowerCase().slice(0, 14)}`;
+                if (!seenRoadPoiKeys.has(rpKey)) {
+                  seenRoadPoiKeys.add(rpKey);
+                  rawRoadPoiCandidates.push({
+                    id: `ofm_poi_${tile.x}_${tile.y}_${i}`,
+                    name: poiName,
+                    className: clsName,
+                    subclass: subName,
+                    x: xz.x,
+                    z: xz.z,
+                  });
+                }
+              }
+
               const hint = classifyPoiHint({
                 x: xz.x,
                 z: xz.z,
-                className: typeof props.class === 'string' ? props.class : undefined,
-                subclass: typeof props.subclass === 'string' ? props.subclass : undefined,
-                name: typeof props.name === 'string' ? props.name : undefined,
+                className: clsName,
+                subclass: subName,
+                name: poiName || undefined,
               });
               if (!hint) continue;
               const dedupKey = `p_${Math.round(xz.x * 0.25)}_${Math.round(xz.z * 0.25)}_${hint.kind}`;
@@ -1416,6 +1457,22 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
     overpassData.hints.length > 0 ? [...tilePoiHints, ...overpassData.hints] : tilePoiHints;
   classifyExtractedBuildings(buildings, allPoiHints, landuseZones);
 
+  // Merge named Overpass historic/landmark hints into road sign candidates so famous monuments always appear
+  for (let i = 0; i < overpassData.hints.length; i++) {
+    const h = overpassData.hints[i];
+    if (!h.name || h.isIndustrial) continue;
+    rawRoadPoiCandidates.push({
+      id: `osm_poi_${i}_${Math.round(h.x)}_${Math.round(h.z)}`,
+      name: h.name,
+      historic: h.isHistoric ? h.kind : undefined,
+      manMade: h.isTower ? 'tower' : undefined,
+      amenity: h.isChurchLike ? 'place_of_worship' : undefined,
+      x: h.x,
+      z: h.z,
+    });
+  }
+  const roadPois = selectRoadPoisForSigns(rawRoadPoiCandidates, routePointsXZ);
+
   const sideStreets = extractDivergingSideStreetsFromPolylines(sideRoadLines, routePointsXZ, {
     junctionRadiusM: 12.0,
     minReachFromRouteM: 20.0,
@@ -1429,6 +1486,7 @@ async function fetchOpenFreeMapBuildingsAndWater(params: {
     sideStreets,
     cityWalls: overpassData.cityWalls,
     cityGates: overpassData.cityGates,
+    roadPois,
     tileCount: tiles.length,
     ...(failedTiles === tiles.length
       ? { warning: 'Tile vettoriali OpenFreeMap non raggiungibili: edifici/acqua 0.' }
@@ -1629,6 +1687,7 @@ export async function extractRealWorldTrackData(params: {
     sideStreets: vectorRes.sideStreets,
     ...(vectorRes.cityWalls.length > 0 ? { cityWalls: vectorRes.cityWalls } : {}),
     ...(vectorRes.cityGates.length > 0 ? { cityGates: vectorRes.cityGates } : {}),
+    ...(vectorRes.roadPois.length > 0 ? { roadPois: vectorRes.roadPois } : {}),
     weather,
     stats,
     readyForStep2: false,

@@ -15,11 +15,20 @@ import {
   Play,
   Save,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Volume2,
   VolumeX,
   Wrench,
 } from 'lucide-react';
+import {
+  DEFAULT_AUDIO_MIXER_SETTINGS,
+  loadAudioMixerSettings,
+  normalizeAudioMixerSettings,
+  saveAudioMixerSettings,
+  type AudioMixerSettings,
+} from './audio/audioMixer';
+import { AudioMixerPopover } from './components/AudioMixerPopover';
 import {
   DEFAULT_ENVIRONMENT_CONFIG,
   type EnvironmentConfig,
@@ -289,6 +298,10 @@ export default function App() {
   const [showPoiSigns, setShowPoiSigns] = useState<boolean>(true);
   const [envOpen, setEnvOpen] = useState<boolean>(false);
   const [audioMuted, setAudioMuted] = useState<boolean>(false);
+  const [audioMixer, setAudioMixer] = useState<AudioMixerSettings>(() =>
+    loadAudioMixerSettings()
+  );
+  const [audioMixerOpen, setAudioMixerOpen] = useState<boolean>(false);
   const [wiperMode, setWiperMode] = useState<WiperMode>('off');
   const [headlightsOn, setHeadlightsOn] = useState<boolean>(false);
   const [vehicleSetup, setVehicleSetup] = useState<VehicleSetup>(DEFAULT_VEHICLE_SETUP);
@@ -606,6 +619,7 @@ export default function App() {
     }
     setActiveStudioView('none');
     setEnvOpen(false);
+    setAudioMixerOpen(false);
     setPauseMenuOpen(true);
   }, []);
 
@@ -2441,6 +2455,7 @@ export default function App() {
         showroomOrbit={false}
         cameraMode={cameraMode}
         audioMuted={audioMuted}
+        audioMixerSettings={audioMixer}
         surfaceConfig={surfaceConfig}
         vehicleSetup={vehicleSetup}
         environmentConfig={environmentConfig}
@@ -2556,7 +2571,13 @@ export default function App() {
           onLaunchRealWorldDrive={handleDriveRealWorldTrack}
           onDeleteRealWorldTrack={handleDeleteRealWorldTrack}
           onImportJsonText={handleImportJsonText}
-          onOpenLeaderboard={(track) => setLeaderboardTrackTarget(cloneTrack(track))}
+          onOpenLeaderboard={(track) =>
+            setLeaderboardTrackTarget(
+              'isRealWorldProxy' in track && track.isRealWorldProxy
+                ? track
+                : cloneTrack(track)
+            )
+          }
           onLaunchAcademyLesson={handleLaunchAcademyLesson}
         />
       ) : isEditorMode ? (
@@ -2788,28 +2809,64 @@ export default function App() {
               <span>{getHudButtonLabel(hudMode)}</span>
             </button>
 
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-toggle-audio"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleToggleMute();
-              }}
-              className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-            >
-              {audioMuted ? (
-                <>
-                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
-                  <span>Muto [V]</span>
-                </>
-              ) : (
-                <>
-                  <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Audio [V]</span>
-                </>
+            <div className="relative flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-toggle-audio"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleToggleMute();
+                }}
+                className="flex items-center gap-1 px-1.5 py-1 rounded-l-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+              >
+                {audioMuted ? (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                    <span>Muto [V]</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Audio [V]</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-toggle-audio-mixer"
+                title="Apri Mixer Audio (Master, Motore, Gomme, Vento & Pioggia)"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setAudioMixerOpen((v) => !v);
+                }}
+                className={`flex items-center justify-center px-1.5 py-1 rounded-r-lg border transition-colors cursor-pointer shadow-md shrink-0 ${
+                  audioMixerOpen
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                    : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-200'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+              </button>
+              {audioMixerOpen && (
+                <AudioMixerPopover
+                  settings={audioMixer}
+                  onChange={(patch) => {
+                    setAudioMixer((prev) => {
+                      const next = normalizeAudioMixerSettings({ ...prev, ...patch });
+                      saveAudioMixerSettings(next);
+                      return next;
+                    });
+                  }}
+                  onReset={() => {
+                    const next = { ...DEFAULT_AUDIO_MIXER_SETTINGS };
+                    setAudioMixer(next);
+                    saveAudioMixerSettings(next);
+                  }}
+                />
               )}
-            </button>
+            </div>
 
             <button
               type="button"
@@ -3524,6 +3581,19 @@ export default function App() {
           onRequestGyroPermission={() => {
             void requestGyroPermission();
           }}
+          audioMixer={audioMixer}
+          onChangeAudioMixer={(patch) => {
+            setAudioMixer((prev) => {
+              const next = normalizeAudioMixerSettings({ ...prev, ...patch });
+              saveAudioMixerSettings(next);
+              return next;
+            });
+          }}
+          onResetAudioMixer={() => {
+            const next = { ...DEFAULT_AUDIO_MIXER_SETTINGS };
+            setAudioMixer(next);
+            saveAudioMixerSettings(next);
+          }}
           onResume={() => {
             setPauseMenuOpen(false);
             setSimPaused(false);
@@ -3545,7 +3615,11 @@ export default function App() {
           }}
           onOpenLeaderboard={() => {
             setPauseMenuOpen(false);
-            setLeaderboardTrackTarget(cloneTrack(customTrack));
+            setLeaderboardTrackTarget(
+              isUsingRealWorldTrack && activeRealWorldTrack
+                ? createRealTrackMetadataProxy(activeRealWorldTrack)
+                : cloneTrack(customTrack)
+            );
           }}
           onBackToRealMap={
             isRealWorldDriveMode

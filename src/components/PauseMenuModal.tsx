@@ -18,6 +18,8 @@ import type {
   MobileControlsSettings,
   MobileSteerInputMode,
 } from '../input/mobileControlsModel';
+import type { AudioMixerSettings } from '../audio/audioMixer';
+import { AudioMixerSliders } from './AudioMixerPopover';
 import type { AppMode } from '../scene/SimulationCanvas';
 
 interface PauseMenuModalProps {
@@ -31,6 +33,9 @@ interface PauseMenuModalProps {
   onChangeMobileSettings: (patch: Partial<MobileControlsSettings>) => void;
   onRecenterGyro: () => void;
   onRequestGyroPermission: () => void;
+  audioMixer?: AudioMixerSettings;
+  onChangeAudioMixer?: (patch: Partial<AudioMixerSettings>) => void;
+  onResetAudioMixer?: () => void;
   onResume: () => void;
   onOpenWorkshop: () => void;
   onRetrySession: () => void;
@@ -53,6 +58,9 @@ export function PauseMenuModal({
   onChangeMobileSettings,
   onRecenterGyro,
   onRequestGyroPermission,
+  audioMixer,
+  onChangeAudioMixer,
+  onResetAudioMixer,
   onResume,
   onOpenWorkshop,
   onRetrySession,
@@ -265,6 +273,21 @@ export function PauseMenuModal({
             </div>
           )}
         </div>
+
+        {audioMixer && onChangeAudioMixer && (
+          <div
+            data-testid="pause-audio-mixer"
+            className="rounded-xl bg-slate-900/90 border border-slate-700/70 p-3"
+          >
+            <AudioMixerSliders
+              settings={audioMixer}
+              onChange={onChangeAudioMixer}
+              onReset={onResetAudioMixer}
+              compact
+              testIdPrefix="pause-audio-mixer"
+            />
+          </div>
+        )}
 
         <div className="flex flex-col gap-2">
           <button

@@ -22,6 +22,7 @@ import {
   computeTrackStats,
   type CustomTrack,
 } from '../tracks/trackModel';
+import type { RealWorldTrackProxy } from '../realMaps/realTrackNavModel';
 
 interface LeaderboardModalProps {
   open: boolean;
@@ -74,8 +75,18 @@ export function LeaderboardModal({
   const [onlineEntries, setOnlineEntries] = useState<LeaderboardEntry[]>([]);
   const [onlineLoading, setOnlineLoading] = useState(false);
 
-  const trackStats = useMemo(() => computeTrackStats(track), [track]);
-  const layoutHash = useMemo(() => computeTrackLayoutHash(track), [track]);
+  const trackStats = useMemo(() => {
+    if ('realWorldStats' in track && track.realWorldStats) {
+      return (track as RealWorldTrackProxy).realWorldStats;
+    }
+    return computeTrackStats(track);
+  }, [track]);
+  const layoutHash = useMemo(() => {
+    if ('realWorldLayoutHash' in track && typeof track.realWorldLayoutHash === 'string') {
+      return (track as RealWorldTrackProxy).realWorldLayoutHash;
+    }
+    return computeTrackLayoutHash(track);
+  }, [track]);
   const onlineStatus = useMemo(() => onlineLeaderboardRepository.getStatus(), []);
 
   useEffect(() => {

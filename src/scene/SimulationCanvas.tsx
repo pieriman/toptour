@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  DEFAULT_AUDIO_MIXER_SETTINGS,
+  type AudioMixerSettings,
+} from '../audio/audioMixer';
 import { VehicleAudioEngine } from '../audio/vehicleAudio';
 import {
   stepPedalRamp,
@@ -13,7 +17,10 @@ import {
   DEFAULT_SOLAR_LON_DEG,
 } from '../physics/solarLighting';
 import type { ProvingGroundConfig } from '../physics/surfaces';
-import type { VehicleSetup } from '../physics/vehicleConfig';
+import {
+  computeVehicleEngineeringEstimate,
+  type VehicleSetup,
+} from '../physics/vehicleConfig';
 import {
   VehiclePhysicsEngine,
   type VehicleTelemetry,
@@ -180,6 +187,7 @@ interface SimulationCanvasProps {
   showroomOrbit: boolean;
   cameraMode: CameraViewMode;
   audioMuted: boolean;
+  audioMixerSettings?: AudioMixerSettings;
   surfaceConfig: ProvingGroundConfig;
   vehicleSetup: VehicleSetup;
   environmentConfig: EnvironmentConfig;
@@ -307,6 +315,7 @@ export function SimulationCanvas({
   showroomOrbit,
   cameraMode,
   audioMuted,
+  audioMixerSettings = DEFAULT_AUDIO_MIXER_SETTINGS,
   surfaceConfig,
   vehicleSetup,
   environmentConfig,
@@ -383,6 +392,10 @@ export function SimulationCanvas({
   const showroomOrbitRef = useRef(showroomOrbit);
   const cameraModeRef = useRef(cameraMode);
   const audioMutedRef = useRef(audioMuted);
+  const audioMixerRef = useRef<AudioMixerSettings>(audioMixerSettings);
+  const dragAreaCdARef = useRef<number>(
+    computeVehicleEngineeringEstimate(vehicleSetup).dragAreaCdA
+  );
   const surfaceConfigRef = useRef(surfaceConfig);
   const vehicleSetupRef = useRef(vehicleSetup);
   const environmentConfigRef = useRef(environmentConfig);
@@ -907,8 +920,12 @@ export function SimulationCanvas({
   }, [appMode]);
 
   useEffect(() => {
-    const prevId = realWorldTrackRef.current?.id ?? null;
-    const prevScenario = realWorldTrackRef.current?.config.scenario ?? null;
+    const prevTrack = realWorldTrackRef.current;
+    const prevId = prevTrack?.id ?? null;
+    const prevScenario = prevTrack?.config.scenario ?? null;
+    const prevLayoutHash = prevTrack
+      ? prevTrack.layoutHash ?? computeRealTrackLayoutHash(prevTrack)
+      : null;
     realWorldTrackRef.current = realWorldTrack;
     const useReal = isUsingRealWorldMode(appModeRef.current, realWorldTrack);
     if (realTrackRigRef.current) {
@@ -918,15 +935,18 @@ export function SimulationCanvas({
       trackRendererRef.current.group.visible = !useReal;
     }
     if (useReal && realWorldTrack) {
+      const nextLayoutHash =
+        realWorldTrack.layoutHash ?? computeRealTrackLayoutHash(realWorldTrack);
       const idChanged = prevId !== realWorldTrack.id || !realTrackCompiledRef.current;
       const scenarioChanged = prevScenario !== realWorldTrack.config.scenario;
-      if (idChanged || scenarioChanged) {
-        if (idChanged) {
+      const layoutChanged = prevLayoutHash !== nextLayoutHash;
+      if (idChanged || scenarioChanged || layoutChanged) {
+        if (idChanged || layoutChanged) {
           tireEffectsRigRef.current?.clear();
         }
-        applyRealWorldTrackSession(realWorldTrack, idChanged);
+        applyRealWorldTrackSession(realWorldTrack, idChanged || layoutChanged);
         resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false);
-        if (physicsRef.current && idChanged) {
+        if (physicsRef.current && (idChanged || layoutChanged)) {
           consumptionNonceRef.current += 1;
           lastAvgConsumptionRef.current = null;
           onAvgConsumptionRef.current?.(null);
@@ -1004,6 +1024,11 @@ export function SimulationCanvas({
   }, [audioMuted]);
 
   useEffect(() => {
+    audioMixerRef.current = audioMixerSettings;
+    audioRef.current?.setMixerSettings(audioMixerSettings);
+  }, [audioMixerSettings]);
+
+  useEffect(() => {
     surfaceConfigRef.current = surfaceConfig;
     physicsRef.current?.setSurfaceConfig(surfaceConfig);
     provingGroundRef.current?.updateConfig(surfaceConfig);
@@ -1018,6 +1043,7 @@ export function SimulationCanvas({
 
   useEffect(() => {
     vehicleSetupRef.current = vehicleSetup;
+    dragAreaCdARef.current = computeVehicleEngineeringEstimate(vehicleSetup).dragAreaCdA;
     vehicleRigRef.current?.applySetup(vehicleSetup);
     if (physicsRef.current) {
       physicsRef.current.setVehicleSetup(vehicleSetup);
@@ -1475,6 +1501,7 @@ export function SimulationCanvas({
 
     const audioEngine = new VehicleAudioEngine();
     audioEngine.setMuted(audioMutedRef.current);
+    audioEngine.setMixerSettings(audioMixerRef.current);
     audioRef.current = audioEngine;
 
     const initialTelemetry = physics.getTelemetrySnapshot();
@@ -1573,7 +1600,16 @@ export function SimulationCanvas({
           physics.step(dt, inputManager.readControlInput());
         }
         const telemetry = physics.getTelemetrySnapshot();
-        audioEngine.update(telemetry, simActiveRef.current && !pausedRef.current);
+        audioEngine.update(telemetry, simActiveRef.current && !pausedRef.current, {
+          dt,
+          dragAreaCdA: dragAreaCdARef.current,
+          isCockpit: cameraModeRef.current === 'cockpit',
+          wiperMode: wiperModeRef.current,
+          roadRoughnessPct: roadImperfectionsRef.current.enabled
+            ? roadImperfectionsRef.current.roughnessPct
+            : 0,
+          curbIntensity: 0,
+        });
 
         telemetryTimer += dt;
         if (telemetryTimer >= 0.10) {
@@ -2361,9 +2397,55 @@ export function SimulationCanvas({
       consumptionMeterRef.current = consStep.state;
       lastAvgConsumptionRef.current = consStep.avgPer100Km;
 
+      const usingRealInFrame = isUsingRealWorldMode(mode, realWorldTrackRef.current);
+      const rwCompiled = usingRealInFrame ? realTrackCompiledRef.current : null;
+      const customTrk =
+        !usingRealInFrame && (mode === 'track_drive' || mode === 'time_attack')
+          ? customTrackRef.current
+          : null;
+
+      // Lightweight zero-allocation curb/shoulder detection for rhythmic curb rumble audio
+      let curbIntensity = 0;
+      const asphaltWheels =
+        (telemetry.wheels.FL.surfaceType === 'dry_asphalt' ? 1 : 0) +
+        (telemetry.wheels.FR.surfaceType === 'dry_asphalt' ? 1 : 0) +
+        (telemetry.wheels.RL.surfaceType === 'dry_asphalt' ? 1 : 0) +
+        (telemetry.wheels.RR.surfaceType === 'dry_asphalt' ? 1 : 0);
+      if (asphaltWheels > 0 && asphaltWheels < 4) {
+        curbIntensity = 0.72;
+      }
+      if (rwCompiled && rwCompiled.stations.length > 1) {
+        const navApprox = queryRealTrackNavigationAt(
+          rwCompiled,
+          telemetry.posX,
+          telemetry.posZ,
+          telemetry.yawRad
+        );
+        const st = navApprox ? rwCompiled.stations[navApprox.stationIndex] : null;
+        if (st && st.hasCurbs) {
+          const halfTrack = Math.max(0.65, telemetry.trackWidthM * 0.5);
+          const latDist = Math.abs(
+            (telemetry.posX - st.x) * st.rightX + (telemetry.posZ - st.z) * st.rightZ
+          );
+          if (latDist + halfTrack > st.halfW + 0.08 && latDist - halfTrack < st.halfW + 1.25) {
+            curbIntensity = Math.max(curbIntensity, 0.92);
+          }
+        }
+      }
+
       audioEngine.update(
         telemetry,
-        simActiveRef.current && !isTrackEditor && !isShowroomOrbit && !isMenuPaused
+        simActiveRef.current && !isTrackEditor && !isShowroomOrbit && !isMenuPaused,
+        {
+          dt,
+          dragAreaCdA: dragAreaCdARef.current,
+          isCockpit: cameraModeRef.current === 'cockpit',
+          wiperMode: isTrackEditor || isShowroomOrbit ? 'off' : wiperModeRef.current,
+          roadRoughnessPct: roadImperfectionsRef.current.enabled
+            ? roadImperfectionsRef.current.roughnessPct
+            : 0,
+          curbIntensity,
+        }
       );
 
       const isBraking = !isPausedSim && input.brake > 0.05 && telemetry.gear !== -1;
@@ -2376,12 +2458,6 @@ export function SimulationCanvas({
         isShowroomOrbit ? 0 : latestNightFactorRef.current
       );
 
-      const usingRealInFrame = isUsingRealWorldMode(mode, realWorldTrackRef.current);
-      const rwCompiled = usingRealInFrame ? realTrackCompiledRef.current : null;
-      const customTrk =
-        !usingRealInFrame && (mode === 'track_drive' || mode === 'time_attack')
-          ? customTrackRef.current
-          : null;
       tireEffectsRig.update(
         dt,
         telemetry,

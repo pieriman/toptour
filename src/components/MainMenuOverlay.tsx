@@ -53,6 +53,7 @@ import { BUILTIN_TRACKS } from '../tracks/trackPresets';
 import {
   computeRealTrackLayoutHash,
   createRealTrackMetadataProxy,
+  type RealWorldTrackProxy,
 } from '../realMaps/realTrackNavModel';
 import type { RealWorldTrackData } from '../realMaps/types';
 
@@ -192,7 +193,10 @@ export function MainMenuOverlay({
   const selectedTrackHash = selectedRealWorld
     ? selectedRealWorld.layoutHash ?? computeRealTrackLayoutHash(selectedRealWorld)
     : computeTrackLayoutHash(selectedTrack);
-  const selectedTrackStats = computeTrackStats(selectedTrack);
+  const selectedTrackStats =
+    'realWorldStats' in selectedTrack && selectedTrack.realWorldStats
+      ? (selectedTrack as RealWorldTrackProxy).realWorldStats
+      : computeTrackStats(selectedTrack);
   const selectedDualRecords = getTrackDualRecords(
     leaderboardEntries,
     selectedTrack.id,
@@ -1020,26 +1024,22 @@ export function MainMenuOverlay({
             })}
           </div>
 
-          <div className="mb-3">
-            {selectedRealWorld ? (
-              <div
-                data-testid="menu-selected-track-spec-sheet"
-                className="rounded-xl bg-sky-950/35 border border-sky-400/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200"
-              >
+          <div className="mb-3 space-y-2">
+            <TrackSpecSheet
+              stats={selectedTrackStats}
+              trackName={selectedTrack.name}
+              compact
+              testId="menu-selected-track-spec-sheet"
+              archivedRecordCount={selectedArchivedCount}
+            />
+            {selectedRealWorld && (
+              <div className="rounded-lg bg-sky-950/30 border border-sky-400/25 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
                 <div className="flex flex-wrap items-center gap-3">
-                  <span className="font-bold text-sky-200">
-                    🗺️ {selectedRealWorld.config.name}
+                  <span className="font-semibold text-sky-200">
+                    Mappa reale · {selectedRealWorld.stats.buildingCount} edifici
                   </span>
-                  <span className="font-mono text-slate-300">
-                    {selectedRealWorld.stats.totalLengthKm.toFixed(2)} km
-                  </span>
-                  <span className="font-mono text-slate-300">
-                    +{Math.round(selectedRealWorld.stats.elevationGainM)} / -
-                    {Math.round(selectedRealWorld.stats.elevationLossM)} m
-                  </span>
-                  <span className="text-slate-300">
-                    {selectedRealWorld.stats.buildingCount} edifici · Asfalto{' '}
-                    {selectedRealWorld.stats.asphaltPct}%
+                  <span className="font-mono">
+                    -{Math.round(selectedRealWorld.stats.elevationLossM)} m discesa
                   </span>
                   {selectedRealWorld.weather && (
                     <span className="text-sky-300">
@@ -1052,14 +1052,6 @@ export function MainMenuOverlay({
                   Hash {selectedTrackHash}
                 </span>
               </div>
-            ) : (
-              <TrackSpecSheet
-                stats={selectedTrackStats}
-                trackName={selectedTrack.name}
-                compact
-                testId="menu-selected-track-spec-sheet"
-                archivedRecordCount={selectedArchivedCount}
-              />
             )}
           </div>
 

@@ -1,4 +1,5 @@
 import type { EnvironmentConfig } from '../physics/environment';
+import { SURFACE_CATALOG } from '../physics/surfaces';
 import type {
   TrackCheckpointGate,
   TrackCheckpointsPlan,
@@ -7,6 +8,9 @@ import type {
 import type {
   CustomTrack,
   RoadWidthOption,
+  TrackBarrierMode,
+  TrackStats,
+  TrackSurfaceStat,
   TrackTerrainProfile,
 } from '../tracks/trackModel';
 import type {
@@ -43,7 +47,84 @@ export type RealWorldTrackProxy = CustomTrack & {
   isRealWorldProxy: true;
   realWorldTrackId: string;
   realWorldLayoutHash: string;
+  realWorldStats: TrackStats;
 };
+
+/**
+ * Projects a RealWorldTrackData into the shared TrackStats format used by
+ * TrackSpecSheet in menus and LeaderboardModal (preserving exact real metrics).
+ */
+export function computeRealTrackStats(track: RealWorldTrackData): TrackStats {
+  const s = track.stats;
+  const totalLengthM = Math.max(0, Number.isFinite(s.totalLengthM) ? s.totalLengthM : 0);
+  const totalLengthKm =
+    Number.isFinite(s.totalLengthKm) && s.totalLengthKm > 0
+      ? s.totalLengthKm
+      : totalLengthM / 1000;
+  const barrierMode: TrackBarrierMode =
+    track.config.scenario === 'circuit' ? 'circuit' : 'road';
+  const barrierLabel =
+    barrierMode === 'circuit' ? 'Pista (Racing)' : 'Strada (Guardrail)';
+  const topologyLabel: TrackStats['topologyLabel'] =
+    totalLengthM <= 0
+      ? 'Pista Vuota'
+      : s.isClosedLoop
+        ? 'Circuito Chiuso'
+        : 'Tappa Aperta';
+
+  const rawAsphaltPct = Number.isFinite(s.asphaltPct) ? Math.max(0, Math.min(100, s.asphaltPct)) : 0;
+  const rawDirtPct = Number.isFinite(s.dirtPct) ? Math.max(0, Math.min(100, s.dirtPct)) : 0;
+  const pctSum = rawAsphaltPct + rawDirtPct;
+  const asphaltPct =
+    pctSum > 0
+      ? (rawAsphaltPct / pctSum) * 100
+      : totalLengthM > 0
+        ? 100
+        : 0;
+  const dirtPct = pctSum > 0 ? (rawDirtPct / pctSum) * 100 : 0;
+
+  const surfaces: TrackSurfaceStat[] = [];
+  if (totalLengthM > 0 && asphaltPct > 0.05) {
+    const cat = SURFACE_CATALOG.dry_asphalt;
+    surfaces.push({
+      surfaceType: 'dry_asphalt',
+      surfaceLevel: 2,
+      label: cat?.label ?? 'Asfalto Asciutto',
+      accentHex: cat?.accentHex ?? '#94a3b8',
+      lengthM: (totalLengthM * asphaltPct) / 100,
+      percentage: asphaltPct,
+    });
+  }
+  if (totalLengthM > 0 && dirtPct > 0.05) {
+    const cat = SURFACE_CATALOG.dirt_mud;
+    surfaces.push({
+      surfaceType: 'dirt_mud',
+      surfaceLevel: 2,
+      label: cat?.label ?? 'Terra / Fango',
+      accentHex: cat?.accentHex ?? '#d97706',
+      lengthM: (totalLengthM * dirtPct) / 100,
+      percentage: dirtPct,
+    });
+  }
+  surfaces.sort((a, b) => b.lengthM - a.lengthM);
+
+  return {
+    blockCount: 0,
+    totalLengthM,
+    totalLengthKm,
+    minElevationM: Number.isFinite(s.minElevationM) ? s.minElevationM : 0,
+    maxElevationM: Number.isFinite(s.maxElevationM) ? s.maxElevationM : 0,
+    elevationGainM: Math.max(0, Number.isFinite(s.elevationGainM) ? s.elevationGainM : 0),
+    maxSlopePct: Math.max(0, Number.isFinite(s.maxSlopePct) ? s.maxSlopePct : 0),
+    minWidthM: Number.isFinite(s.minWidthM) ? s.minWidthM : 8,
+    maxWidthM: Number.isFinite(s.maxWidthM) ? s.maxWidthM : 8,
+    barrierMode,
+    barrierLabel,
+    isClosedCircuit: Boolean(s.isClosedLoop),
+    topologyLabel,
+    surfaces,
+  };
+}
 
 /**
  * Deterministic FNV-1a layout hash for a real-world track so Time Attack records
@@ -110,6 +191,7 @@ export function createRealTrackMetadataProxy(
   const roadWidthOption: RoadWidthOption =
     avgWidth <= 10 ? 8 : avgWidth <= 15.5 ? 13 : 18;
   const realWorldLayoutHash = track.layoutHash ?? computeRealTrackLayoutHash(track);
+  const realWorldStats = computeRealTrackStats(track);
 
   return {
     id: track.id,
@@ -127,6 +209,7 @@ export function createRealTrackMetadataProxy(
     isRealWorldProxy: true,
     realWorldTrackId: track.id,
     realWorldLayoutHash,
+    realWorldStats,
   };
 }
 

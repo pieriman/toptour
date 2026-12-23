@@ -8,6 +8,8 @@ import {
   buildRealTrackMinimapGeometry,
   computeRallyPaceNoteAtStation,
   computeRealTrackLayoutHash,
+  computeRealTrackStats,
+  createRealTrackMetadataProxy,
   queryRealTrackNavigationAt,
   realWeatherToEnvironmentConfig,
 } from './realTrackNavModel';
@@ -245,4 +247,47 @@ test('isGhostMatchingTrack validates real-world, scenario-isolated, and custom/e
   assert.equal(isGhostMatchingTrack(exportedGhost, 'custom_exp_1', 'lh_abc123'), true);
   assert.equal(isGhostMatchingTrack(exportedGhost, 'custom_exp_1', 'lh_other'), false);
 });
+
+test('computeRealTrackStats and createRealTrackMetadataProxy expose accurate real-world metrics and layout hash', () => {
+  const { track } = makeTrackStub(true);
+  track.config.scenario = 'rally';
+  track.stats = {
+    ...track.stats,
+    totalLengthM: 1250,
+    totalLengthKm: 1.25,
+    minElevationM: 180,
+    maxElevationM: 245,
+    elevationGainM: 65,
+    maxSlopePct: 12.4,
+    minWidthM: 7.5,
+    maxWidthM: 11,
+    asphaltPct: 60,
+    dirtPct: 40,
+  };
+
+  const stats = computeRealTrackStats(track);
+  assert.equal(stats.totalLengthM, 1250);
+  assert.equal(stats.totalLengthKm, 1.25);
+  assert.equal(stats.minElevationM, 180);
+  assert.equal(stats.maxElevationM, 245);
+  assert.equal(stats.elevationGainM, 65);
+  assert.equal(stats.maxSlopePct, 12.4);
+  assert.equal(stats.minWidthM, 7.5);
+  assert.equal(stats.maxWidthM, 11);
+  assert.equal(stats.isClosedCircuit, true);
+  assert.equal(stats.topologyLabel, 'Circuito Chiuso');
+  assert.equal(stats.barrierMode, 'road');
+  assert.equal(stats.surfaces.length, 2);
+  assert.equal(stats.surfaces[0].surfaceType, 'dry_asphalt');
+  assert.equal(Math.round(stats.surfaces[0].percentage), 60);
+  assert.equal(stats.surfaces[1].surfaceType, 'dirt_mud');
+  assert.equal(Math.round(stats.surfaces[1].percentage), 40);
+
+  const proxy = createRealTrackMetadataProxy(track);
+  assert.equal(proxy.isRealWorldProxy, true);
+  assert.equal(proxy.realWorldLayoutHash, computeRealTrackLayoutHash(track));
+  assert.equal(proxy.realWorldStats.totalLengthM, 1250);
+  assert.equal(proxy.realWorldStats.surfaces.length, 2);
+});
+
 

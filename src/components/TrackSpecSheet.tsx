@@ -56,7 +56,7 @@ export function TrackSpecSheet({
         </span>
       </div>
 
-      {stats.blockCount === 0 ? (
+      {stats.blockCount === 0 && stats.totalLengthM <= 0 ? (
         <p className="text-[11px] text-slate-400 py-1">
           Aggiungi almeno un blocco per calcolare lunghezza, dislivelli e superfici della pista.
         </p>
@@ -78,7 +78,9 @@ export function TrackSpecSheet({
                   : `${Math.round(stats.totalLengthM)} m`}
               </span>
               <span className="font-mono text-[10px] text-slate-400">
-                {Math.round(stats.totalLengthM)} m · {stats.blockCount} blocchi
+                {stats.blockCount > 0
+                  ? `${Math.round(stats.totalLengthM)} m · ${stats.blockCount} blocchi`
+                  : `${Math.round(stats.totalLengthM)} m · Tracciato reale`}
               </span>
             </div>
 

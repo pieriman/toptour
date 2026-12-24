@@ -177,6 +177,12 @@ export class VehicleAudioEngine {
     RL: -10,
     RR: -10,
   };
+  private prevWheelSurfaceLabel: Record<WheelId, string> = {
+    FL: '',
+    FR: '',
+    RL: '',
+    RR: '',
+  };
   private prevImpactCooldown = 0;
   private prevGLat = 0;
   private prevGLong = 0;
@@ -1071,26 +1077,56 @@ export class VehicleAudioEngine {
       this.grassGain.gain.setTargetAtTime(tireMix.grassGain, t, 0.05);
     }
 
-    // --- Suspension Thumps (65-110 Hz, stereo L/R) ---
+    // --- Suspension Thumps (65-110 Hz, stereo L/R) + Manhole / Patch Contact Clacks ---
     if (this.initializedWheelState) {
       for (const id of WHEEL_IDS) {
         const w = telemetry.wheels[id];
         const prevComp = this.prevWheelCompression[id];
+        const prevLabel = this.prevWheelSurfaceLabel[id];
         const impact = computeSuspensionImpact(
           prevComp,
           w.suspensionCompression,
           audioCtx.dt,
           telemetry.speedKmh
         );
-        if (impact.triggered && t - this.lastWheelThumpTime[id] > 0.12) {
+        const enteringManhole =
+          w.surfaceLabel === 'Tombino Ghisa' &&
+          prevLabel !== 'Tombino Ghisa' &&
+          telemetry.speedKmh > 6;
+        const enteringPatch =
+          w.surfaceLabel === 'Toppa Asfalto' &&
+          prevLabel !== 'Toppa Asfalto' &&
+          telemetry.speedKmh > 14;
+
+        if ((impact.triggered || enteringManhole || enteringPatch) && t - this.lastWheelThumpTime[id] > 0.11) {
           this.lastWheelThumpTime[id] = t;
-          this.triggerSuspensionThump(impact.strength, impact.freqHz, w.isLeft ? -0.35 : 0.35);
+          const speedScale = Math.min(1, Math.max(0.35, telemetry.speedKmh / 65));
+          const panSide = w.isLeft ? -0.38 : 0.38;
+          if (enteringManhole) {
+            // Crisp cast-iron manhole clack + low suspension thump
+            this.triggerSuspensionThump(
+              Math.max(impact.strength, 0.58 * speedScale),
+              98,
+              panSide
+            );
+          } else if (enteringPatch) {
+            // Softer tar seam bump
+            this.triggerSuspensionThump(
+              Math.max(impact.strength, 0.30 * speedScale),
+              74,
+              panSide
+            );
+          } else {
+            this.triggerSuspensionThump(impact.strength, impact.freqHz, panSide);
+          }
         }
         this.prevWheelCompression[id] = w.suspensionCompression;
+        this.prevWheelSurfaceLabel[id] = w.surfaceLabel;
       }
     } else {
       for (const id of WHEEL_IDS) {
         this.prevWheelCompression[id] = telemetry.wheels[id].suspensionCompression;
+        this.prevWheelSurfaceLabel[id] = telemetry.wheels[id].surfaceLabel;
       }
       this.initializedWheelState = true;
     }

@@ -4,10 +4,13 @@ import {
   GYRO_DEADZONE_DEG,
   MultiTouchControlTracker,
   applyGyroDeadzoneAndCurve,
+  computeDeviceOrientationUpVector,
   computeGyroMaxAngleDeg,
   computeOrientationRollDeg,
+  computeRollDegFromGravity,
   isPortraitViewport,
   lowPassFilter,
+  lowPassFilterAngleDeg,
   normalizeScreenOrientationAngle,
   resolveMobileControlsActive,
   sanitizeMobileControlsSettings,
@@ -43,38 +46,96 @@ test('computeOrientationRollDeg keeps right/left sign consistent in landscape-pr
   assert.ok(Math.abs(portraitLevel.rollDeg) < 0.01);
   assert.ok(portraitLevel.reliability > 0.99);
 
-  // Landscape-primary (90°): top/+Y on screen-LEFT. Tilting RIGHT lifts +Y -> positive beta
-  const land90Level = computeOrientationRollDeg(0, 90, 90);
-  assert.ok(Math.abs(land90Level.rollDeg) < 0.01);
+  // Landscape-primary (90°): top/+Y on screen-LEFT, +X on screen-UP -> upright is gamma = -90°.
+  // Tilting RIGHT (clockwise) lifts +Y -> positive beta.
+  const land90Level = computeOrientationRollDeg(0, -90, 90);
+  assert.ok(Math.abs(land90Level.rollDeg) < 0.01, `expected 0° level, got ${land90Level.rollDeg}`);
 
-  const land90Right = computeOrientationRollDeg(30, 90, 90);
+  const land90ComfortLevel = computeOrientationRollDeg(0, -45, 90);
+  assert.ok(
+    Math.abs(land90ComfortLevel.rollDeg) < 0.01,
+    `expected 0° at 45° handheld pitch, got ${land90ComfortLevel.rollDeg}`
+  );
+
+  const land90Right = computeOrientationRollDeg(30, -90, 90);
   assert.ok(Math.abs(land90Right.rollDeg - 30) < 0.5, `expected +30°, got ${land90Right.rollDeg}`);
 
-  const land90Left = computeOrientationRollDeg(-25, 90, 90);
+  const land90Left = computeOrientationRollDeg(-25, -90, 90);
   assert.ok(Math.abs(land90Left.rollDeg - -25) < 0.5, `expected -25°, got ${land90Left.rollDeg}`);
 
-  // Gimbal-flip invariance: phone leans slightly backward across vertical (gamma flips +90 -> -90, beta flips 30 -> 150)
-  const land90Flipped = computeOrientationRollDeg(150, -90, 90);
+  // Gimbal-flip invariance: phone leans slightly backward across vertical (gamma flips -90 -> +90, beta flips 30 -> 150)
+  const land90Flipped = computeOrientationRollDeg(150, 90, 90);
   assert.ok(
     Math.abs(land90Flipped.rollDeg - 30) < 0.5,
     `expected +30° across vertical flip, got ${land90Flipped.rollDeg}`
   );
 
-  // Landscape-secondary (270° / -90°): top/+Y on screen-RIGHT. Tilting RIGHT lowers +Y -> negative beta
-  const land270Level = computeOrientationRollDeg(0, -90, 270);
-  assert.ok(Math.abs(land270Level.rollDeg) < 0.01);
+  // Landscape-secondary (270° / -90°): top/+Y on screen-RIGHT, -X on screen-UP -> upright is gamma = +90°.
+  // Tilting RIGHT (clockwise) lowers +Y -> negative beta.
+  const land270Level = computeOrientationRollDeg(0, 90, 270);
+  assert.ok(Math.abs(land270Level.rollDeg) < 0.01, `expected 0° level, got ${land270Level.rollDeg}`);
 
-  const land270Right = computeOrientationRollDeg(-30, -90, -90);
+  const land270Right = computeOrientationRollDeg(-30, 90, -90);
   assert.ok(
     Math.abs(land270Right.rollDeg - 30) < 0.5,
     `expected +30° in -90° landscape, got ${land270Right.rollDeg}`
   );
 
-  const land270Left = computeOrientationRollDeg(20, -90, 270);
+  const land270Left = computeOrientationRollDeg(20, 90, 270);
   assert.ok(
     Math.abs(land270Left.rollDeg - -20) < 0.5,
     `expected -20° in 270° landscape, got ${land270Left.rollDeg}`
   );
+
+  // Gimbal-flip invariance in landscape-secondary (gamma flips +90 -> -90, beta flips -30 -> -150)
+  const land270Flipped = computeOrientationRollDeg(-150, -90, 270);
+  assert.ok(
+    Math.abs(land270Flipped.rollDeg - 30) < 0.5,
+    `expected +30° across vertical flip in 270°, got ${land270Flipped.rollDeg}`
+  );
+});
+
+test('computeRollDegFromGravity is immune to vertical gimbal lock and backward lean past vertical', () => {
+  const sin30 = Math.sin((30 * Math.PI) / 180);
+  const cos30 = Math.cos((30 * Math.PI) / 180);
+
+  // Landscape-primary (90°): strictly upright (gx=+9.81, gy=0, gz=0) -> exact 0°
+  const up90 = computeRollDegFromGravity(9.81, 0, 90);
+  assert.ok(Math.abs(up90.rollDeg) < 0.01);
+  assert.ok(up90.reliability > 9.8);
+
+  // Landscape-primary (90°), tilted RIGHT 30° while leaning 10° backward past vertical (gz < 0!)
+  // Gravity X stays +positive (NO 180° Euler flip!)
+  const leanBack90Right = computeRollDegFromGravity(9.66 * cos30, 9.66 * sin30, 90);
+  assert.ok(
+    Math.abs(leanBack90Right.rollDeg - 30) < 0.1,
+    `expected +30° leaning back past vertical, got ${leanBack90Right.rollDeg}`
+  );
+
+  // Landscape-primary (90°), tilted LEFT 30° while leaning 10° backward past vertical
+  const leanBack90Left = computeRollDegFromGravity(9.66 * cos30, -9.66 * sin30, 90);
+  assert.ok(
+    Math.abs(leanBack90Left.rollDeg - -30) < 0.1,
+    `expected -30° leaning back past vertical, got ${leanBack90Left.rollDeg}`
+  );
+
+  // Landscape-secondary (270°): strictly upright (gx=-9.81, gy=0) -> 0°
+  const up270 = computeRollDegFromGravity(-9.81, 0, 270);
+  assert.ok(Math.abs(up270.rollDeg) < 0.01);
+
+  // Landscape-secondary (270°), tilted RIGHT 30° while leaning backward past vertical
+  const leanBack270Right = computeRollDegFromGravity(-9.66 * cos30, -9.66 * sin30, 270);
+  assert.ok(
+    Math.abs(leanBack270Right.rollDeg - 30) < 0.1,
+    `expected +30° in 270° leaning back, got ${leanBack270Right.rollDeg}`
+  );
+
+  // Dot product between DeviceOrientation up-vector and W3C/iOS gravity cleanly identifies hardware sign
+  const uOrient = computeDeviceOrientationUpVector(60, 15);
+  const androidDot = uOrient.ux * uOrient.ux + uOrient.uy * uOrient.uy + uOrient.uz * uOrient.uz;
+  const iosDot = -(androidDot);
+  assert.ok(androidDot > 0.99);
+  assert.ok(iosDot < -0.99);
 });
 
 test('computeOrientationRollDeg flags flat-table orientation as low reliability', () => {
@@ -120,6 +181,12 @@ test('lowPassFilter reduces jitter smoothly and stepPedalRamp ramps progressivel
   assert.equal(smoothed, 2.5);
   smoothed = lowPassFilter(smoothed, 10, 0.25);
   assert.ok(smoothed > 2.5 && smoothed < 5);
+
+  // Angular low-pass wraps smoothly across ±180° seam without swinging through 0°
+  const wrapped = lowPassFilterAngleDeg(178, -178, 0.25);
+  assert.ok(Math.abs(wrapped - 179) < 1e-6, `expected +179°, got ${wrapped}`);
+  const wrappedBack = lowPassFilterAngleDeg(-178, 178, 0.25);
+  assert.ok(Math.abs(wrappedBack - -179) < 1e-6, `expected -179°, got ${wrappedBack}`);
 
   let gas = 0;
   gas = stepPedalRamp(gas, true, 0.05);

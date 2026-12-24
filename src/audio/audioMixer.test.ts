@@ -232,7 +232,7 @@ test('computeSuspensionImpact fires damped 65-110Hz thump only on crisp compress
   assert.ok(pothole.freqHz >= 65 && pothole.freqHz <= 110);
 });
 
-test('computeSurfaceRumbleMix responds to curb contact and rough asphalt', () => {
+test('computeSurfaceRumbleMix responds to curb contact, rough asphalt, manholes, and patches', () => {
   const smooth = makeTelemetryStub({ speedKmh: 90 });
   assert.equal(computeSurfaceRumbleMix(smooth, 0, 0).gain, 0);
 
@@ -242,6 +242,17 @@ test('computeSurfaceRumbleMix responds to curb contact and rough asphalt', () =>
   const rough = makeTelemetryStub({ speedKmh: 90 });
   for (const w of rough.allWheels) w.surfaceLevel = 3;
   assert.ok(computeSurfaceRumbleMix(rough, 50, 0).gain > 0.08);
+
+  const manhole = makeTelemetryStub({ speedKmh: 70 });
+  manhole.wheels.FL.surfaceLabel = 'Tombino Ghisa';
+  const manholeRumble = computeSurfaceRumbleMix(manhole, 30, 0);
+  assert.ok(manholeRumble.gain > 0.11);
+  assert.ok(manholeRumble.freqHz >= 112);
+
+  const patch = makeTelemetryStub({ speedKmh: 70 });
+  patch.wheels.FL.surfaceLabel = 'Toppa Asfalto';
+  patch.wheels.RL.surfaceLabel = 'Toppa Asfalto';
+  assert.ok(computeSurfaceRumbleMix(patch, 30, 0).gain > 0.09);
 });
 
 test('computeShiftCutGain dips thermal engines ~80ms and leaves electric seamless', () => {

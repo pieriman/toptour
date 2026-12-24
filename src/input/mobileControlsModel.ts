@@ -97,40 +97,49 @@ export interface OrientationRollSample {
 }
 
 /**
- * Computes gimbal-lock-free steering wheel roll angle from W3C DeviceOrientationEvent
- * (beta, gamma) by projecting the device-frame world-up vector onto the active screen plane.
- * Handles 0, 90, 180 and 270 (-90) landscape/portrait orientations cleanly.
+ * Returns the device-frame unit world-up vector from W3C DeviceOrientationEvent (beta, gamma)
+ * under intrinsic Z-X'-Y'' rotation order: u = Ry(-gamma) * Rx(-beta) * (0, 0, 1).
  */
-export function computeOrientationRollDeg(
+export function computeDeviceOrientationUpVector(
   betaDeg: number,
-  gammaDeg: number,
-  rawScreenAngleDeg: number
-): OrientationRollSample {
+  gammaDeg: number
+): { ux: number; uy: number; uz: number } {
   const beta = (betaDeg * Math.PI) / 180;
   const gamma = (gammaDeg * Math.PI) / 180;
-
-  // World-up unit vector in device coordinates under Z-X'-Y'' rotation order:
-  // u = Ry(-gamma) * Rx(-beta) * (0, 0, 1)
   const cosB = Math.cos(beta);
-  const ux = -Math.sin(gamma) * cosB;
-  const uy = Math.sin(beta);
+  return {
+    ux: -Math.sin(gamma) * cosB,
+    uy: Math.sin(beta),
+    uz: Math.cos(gamma) * cosB,
+  };
+}
 
+/**
+ * Computes gimbal-lock-free steering wheel roll directly from a 3D world-up/gravity vector
+ * (gx, gy) in the W3C device frame (where +X = physical right, +Y = physical top).
+ * Immune to Euler beta/gamma gimbal lock at ±90° in landscape mode.
+ */
+export function computeRollDegFromGravity(
+  gx: number,
+  gy: number,
+  rawScreenAngleDeg: number
+): OrientationRollSample {
   const angle = normalizeScreenOrientationAngle(rawScreenAngleDeg);
-  let screenRight = ux;
-  let screenUp = uy;
+  let screenRight = gx;
+  let screenUp = gy;
 
   if (angle === 90) {
-    // Landscape-primary (device rotated 90° CCW; top/+Y is screen-left, +X is screen-down)
-    screenRight = -uy;
-    screenUp = -ux;
+    // Landscape-primary (device rotated 90° CCW; top/+Y is screen-left, +X is screen-up)
+    screenRight = -gy;
+    screenUp = gx;
   } else if (angle === 270) {
-    // Landscape-secondary (device rotated 90° CW; top/+Y is screen-right, +X is screen-up)
-    screenRight = uy;
-    screenUp = ux;
+    // Landscape-secondary (device rotated 90° CW; top/+Y is screen-right, -X is screen-up)
+    screenRight = gy;
+    screenUp = -gx;
   } else if (angle === 180) {
     // Portrait upside-down
-    screenRight = -ux;
-    screenUp = -uy;
+    screenRight = -gx;
+    screenUp = -gy;
   }
 
   const reliability = Math.hypot(screenRight, screenUp);
@@ -146,9 +155,92 @@ export function computeOrientationRollDeg(
   };
 }
 
+/**
+ * Fallback roll calculation from W3C DeviceOrientationEvent (beta, gamma).
+ * Used only when DeviceMotionEvent.accelerationIncludingGravity is unavailable.
+ */
+export function computeOrientationRollDeg(
+  betaDeg: number,
+  gammaDeg: number,
+  rawScreenAngleDeg: number
+): OrientationRollSample {
+  const { ux, uy } = computeDeviceOrientationUpVector(betaDeg, gammaDeg);
+  return computeRollDegFromGravity(ux, uy, rawScreenAngleDeg);
+}
+
+/** Heuristic default for WebKit iOS accelerationIncludingGravity sign inversion. */
+export function isLikelyIosWebKit(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const platform = navigator.platform || '';
+  const touchPoints = navigator.maxTouchPoints ?? 0;
+  return /iPad|iPhone|iPod/.test(ua) || (platform === 'MacIntel' && touchPoints > 1);
+}
+
+export async function toggleLandscapeOrientationLock(): Promise<
+  'locked' | 'unlocked' | 'unsupported'
+> {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return 'unsupported';
+  }
+  const orientation = window.screen?.orientation as
+    | (ScreenOrientation & {
+        lock?: (o: string) => Promise<void>;
+        unlock?: () => void;
+      })
+    | undefined;
+
+  const isFullscreen = Boolean(document.fullscreenElement);
+  const currentAngle = getScreenOrientationAngle();
+  const isAlreadyLandscape = currentAngle === 90 || currentAngle === 270;
+
+  if (isFullscreen && isAlreadyLandscape) {
+    try {
+      orientation?.unlock?.();
+    } catch {
+      // Ignore unlock errors
+    }
+    try {
+      await document.exitFullscreen?.();
+    } catch {
+      // Ignore exit errors
+    }
+    return 'unlocked';
+  }
+
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    }
+  } catch {
+    // Some browsers allow orientation lock without fullscreen, others require it
+  }
+
+  if (typeof orientation?.lock === 'function') {
+    try {
+      await orientation.lock('landscape');
+      return 'locked';
+    } catch {
+      return 'unsupported';
+    }
+  }
+  return 'unsupported';
+}
+
 export function lowPassFilter(prev: number, next: number, alpha = GYRO_LOW_PASS_ALPHA): number {
   const k = clamp(alpha, 0.01, 1);
   return prev + (next - prev) * k;
+}
+
+/** Shortest-path low-pass filter for angles in [-180, 180] degrees (avoids ±180° jump). */
+export function lowPassFilterAngleDeg(
+  prevDeg: number,
+  nextDeg: number,
+  alpha = GYRO_LOW_PASS_ALPHA
+): number {
+  const k = clamp(alpha, 0.01, 1);
+  const diff = wrapAngleDiffDeg(nextDeg, prevDeg);
+  return ((((prevDeg + diff * k + 180) % 360) + 360) % 360) - 180;
 }
 
 export function computeGyroMaxAngleDeg(sensitivity: number): number {

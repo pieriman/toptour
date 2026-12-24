@@ -20,6 +20,8 @@ import {
 } from '../scene/tireEffects';
 import {
   MAX_ASPHALT_UNDULATION_M,
+  MAX_MANHOLE_BUMP_M,
+  MAX_PATCH_BUMP_M,
   compileRealWorldTrack,
   createRealWorldGroundSampler,
   createRealWorldObstacleCollider,
@@ -1198,29 +1200,91 @@ test('Manholes, asphalt patches & roughness physics: urban density, Rally/Circui
     assert.ok(p.endStationIdx > p.startStationIdx, 'Patch must span >= 1 road station');
   }
 
-  // Ground sampler: OFF / 0% -> 100% smooth asphalt; 100% -> bounded <= 0.014m continuous undulation
+  // Ground sampler: OFF / 0% -> 100% smooth asphalt; 100% -> bounded continuous undulation + patches + manholes
   const offSampler = createRealWorldGroundSampler(circuitUrban, () => ({ enabled: false, roughnessPct: 100 }));
   const zeroSampler = createRealWorldGroundSampler(circuitUrban, () => ({ enabled: true, roughnessPct: 0 }));
   const fullSampler = createRealWorldGroundSampler(circuitUrban, () => ({ enabled: true, roughnessPct: 100 }), () => 0);
   const wetSampler = createRealWorldGroundSampler(circuitUrban, () => ({ enabled: true, roughnessPct: 100 }), () => 1);
+  const maxSafeDelta = MAX_ASPHALT_UNDULATION_M + MAX_PATCH_BUMP_M + MAX_MANHOLE_BUMP_M + 0.002;
 
   for (let z = -20; z >= -240; z -= 10) {
     const base = sampleCompiledRoadLayerAt(circuitUrban, 0, z, 0).height;
     assert.equal(offSampler(0, z, 0, 20).height, base);
     assert.equal(zeroSampler(0, z, 0, 20).height, base);
     const dFull = Math.abs(fullSampler(0, z, 0, 20).height - base);
-    assert.ok(dFull <= MAX_ASPHALT_UNDULATION_M + 0.011, `Unexpected spike ${dFull.toFixed(4)}m at z=${z}`);
+    assert.ok(dFull <= maxSafeDelta, `Unexpected spike ${dFull.toFixed(4)}m at z=${z}`);
   }
 
-  // Exact manhole contact check: bump (~1cm) + reduced grip, even lower when wet
+  // Exact manhole contact check: recessed/proud bump + Tombino Ghisa label + slippery dry/wet cast-iron grip
   const m = circuitUrban.manholes[0];
   const baseAtM = sampleCompiledRoadLayerAt(circuitUrban, m.x, m.z, m.y).height;
   const smoothMu = offSampler(m.x, m.z, m.y, 20).surface.peakGripMu;
   const dryManhole = fullSampler(m.x, m.z, m.y, 20);
   const wetManhole = wetSampler(m.x, m.z, m.y, 20);
-  assert.ok(dryManhole.surface.peakGripMu < smoothMu * 0.80, 'Dry manhole should lower grip');
-  assert.ok(wetManhole.surface.peakGripMu < dryManhole.surface.peakGripMu * 0.72, 'Wet manhole should be even slipperier');
-  assert.ok(dryManhole.height - baseAtM > -MAX_ASPHALT_UNDULATION_M && dryManhole.height - baseAtM < MAX_ASPHALT_UNDULATION_M + 0.012);
+  assert.equal(dryManhole.surface.label, 'Tombino Ghisa');
+  assert.ok(dryManhole.surface.peakGripMu < smoothMu * 0.75, 'Dry manhole should lower grip');
+  assert.ok(wetManhole.surface.peakGripMu < dryManhole.surface.peakGripMu * 0.65, 'Wet manhole should be even slipperier');
+  assert.ok(Math.abs(dryManhole.height - baseAtM) <= maxSafeDelta);
+
+  // Exact asphalt patch check: active O(1) asphaltPatchGrid, height change & Toppa Asfalto label
+  assert.ok(circuitUrban.asphaltPatchGrid.size > 0, 'asphaltPatchGrid must be populated');
+  const p = circuitUrban.asphaltPatches[0];
+  const stStart = circuitUrban.stations[p.startStationIdx];
+  const stEnd = circuitUrban.stations[p.endStationIdx];
+  const midX = (stStart.x + stEnd.x) * 0.5 + stStart.rightX * ((p.latOffsetStartM + p.latOffsetEndM) * 0.5);
+  const midZ = (stStart.z + stEnd.z) * 0.5 + stStart.rightZ * ((p.latOffsetStartM + p.latOffsetEndM) * 0.5);
+  const midY = (stStart.y + stEnd.y) * 0.5;
+  const dryPatch = fullSampler(midX, midZ, midY, 20);
+  assert.ok(
+    dryPatch.surface.label === 'Toppa Asfalto' || dryPatch.surface.label === 'Tombino Ghisa',
+    `Expected physical patch/manhole hit at patch midpoint, got "${dryPatch.surface.label}"`
+  );
+  const baseAtPatch = sampleCompiledRoadLayerAt(circuitUrban, midX, midZ, midY).height;
+  assert.ok(
+    Math.abs(dryPatch.height - baseAtPatch) > 0.002,
+    `Expected tangible vertical deflection on patch, got ${(dryPatch.height - baseAtPatch).toFixed(4)}m`
+  );
+
+  // End-to-end VehiclePhysicsEngine: default 30% city road produces real L/R suspension work & vertical G activity
+  const driveAndMeasure = (enabled: boolean, roughnessPct: number) => {
+    const sampler = createRealWorldGroundSampler(
+      circuitUrban,
+      () => ({ enabled, roughnessPct }),
+      () => 0
+    );
+    const eng = new VehiclePhysicsEngine();
+    eng.setVehicleSetup(DEFAULT_VEHICLE_SETUP);
+    eng.setCustomGroundSampler(sampler);
+    eng.reset(0, -10, 0, 0);
+    let maxLRDiff = 0;
+    let maxVertGDev = 0;
+    const hitLabels = new Set<string>();
+    for (let step = 0; step < 360; step++) {
+      eng.step(1 / 60, { throttle: 0.65, brake: 0, steer: 0, handbrake: false });
+      const snap = eng.getTelemetrySnapshot();
+      if (snap.speedKmh > 25) {
+        const diff = Math.abs(
+          snap.wheels.FL.suspensionCompression - snap.wheels.FR.suspensionCompression
+        );
+        if (diff > maxLRDiff) maxLRDiff = diff;
+        const gDev = Math.abs(snap.gVertical - 1.0);
+        if (gDev > maxVertGDev) maxVertGDev = gDev;
+        for (const w of snap.allWheels) hitLabels.add(w.surfaceLabel);
+      }
+    }
+    return { maxLRDiff, maxVertGDev, hitLabels };
+  };
+
+  const smoothRun = driveAndMeasure(false, 0);
+  const roughDefaultRun = driveAndMeasure(true, 30);
+  assert.ok(
+    roughDefaultRun.maxLRDiff > smoothRun.maxLRDiff + 0.008,
+    `Expected tangible L/R suspension differential on default 30% city road: rough=${roughDefaultRun.maxLRDiff.toFixed(4)} smooth=${smoothRun.maxLRDiff.toFixed(4)}`
+  );
+  assert.ok(
+    roughDefaultRun.maxVertGDev > smoothRun.maxVertGDev + 0.015,
+    `Expected tangible vertical G response on default 30% city road: rough=${roughDefaultRun.maxVertGDev.toFixed(4)} smooth=${smoothRun.maxVertGDev.toFixed(4)}`
+  );
 });
 
 test('Smooth bounce-free uphill driving across track, circuit and rally (no segment-snap steps)', () => {

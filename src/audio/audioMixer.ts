@@ -373,17 +373,17 @@ export function computeSuspensionImpact(
 ): SuspensionImpact {
   const safeDt = Math.max(1 / 240, Math.min(0.08, dt));
   const delta = currCompression - prevCompression;
-  if (delta <= 0.032) {
+  if (delta <= 0.020) {
     return { triggered: false, strength: 0, freqHz: 85 };
   }
   const vel = delta / safeDt; // normalized travel / sec
-  // Ignore ultra-slow weight transfer; fire on crisp bumps/potholes/landings
-  const threshold = speedKmh > 12 ? 1.55 : 2.1;
+  // Ignore gentle weight transfer; fire on crisp bumps, manholes, patch seams & landings
+  const threshold = speedKmh > 12 ? 1.12 : 1.8;
   if (vel < threshold) {
     return { triggered: false, strength: 0, freqHz: 85 };
   }
-  const norm = Math.max(0, Math.min(1, (vel - threshold) / 5.2));
-  const strength = Math.pow(norm, 0.85);
+  const norm = Math.max(0, Math.min(1, (vel - threshold) / 4.8));
+  const strength = Math.pow(norm, 0.82);
   // Harder hits sound slightly tighter/higher within 65..110 Hz
   const freqHz = 66 + strength * 42;
   return { triggered: true, strength, freqHz };
@@ -396,7 +396,7 @@ export interface SurfaceRumbleMix {
 }
 
 /**
- * Computes rhythmic low-frequency rumble for curbs (cordoli) and rough/patched asphalt.
+ * Computes rhythmic low-frequency rumble for curbs (cordoli), rough/patched asphalt, and manholes.
  */
 export function computeSurfaceRumbleMix(
   telemetry: VehicleTelemetry,
@@ -412,17 +412,29 @@ export function computeSurfaceRumbleMix(
   const clampedCurb = Math.max(0, Math.min(1, curbIntensity));
 
   let roughSurfaceCount = 0;
+  let patchCount = 0;
+  let manholeCount = 0;
   for (const id of WHEEL_IDS) {
     const w = telemetry.wheels[id];
     if (w.surfaceType === 'dry_asphalt' && w.surfaceLevel === 3) {
       roughSurfaceCount++;
     }
+    if (w.surfaceLabel === 'Toppa Asfalto') {
+      patchCount++;
+    } else if (w.surfaceLabel === 'Tombino Ghisa') {
+      manholeCount++;
+    } else if (w.surfaceLabel === 'Asfalto Dissestato') {
+      roughSurfaceCount++;
+    }
   }
-  const roughLevelFactor = roughSurfaceCount / 4;
+  const roughLevelFactor = Math.min(1, roughSurfaceCount / 4);
+  const patchFactor = Math.min(1, patchCount / 2);
 
   const roughDemand = Math.max(
-    roughLevelFactor * 0.62,
-    clampedRough > 0.2 ? ((clampedRough - 0.2) / 0.8) * 0.32 : 0
+    roughLevelFactor * 0.68,
+    patchFactor * 0.56,
+    manholeCount > 0 ? 0.65 : 0,
+    clampedRough > 0.12 ? Math.pow((clampedRough - 0.12) / 0.88, 0.8) * 0.44 : 0
   );
   const combined = Math.min(1, Math.max(clampedCurb * 0.95, roughDemand));
 
@@ -431,9 +443,14 @@ export function computeSurfaceRumbleMix(
   }
 
   return {
-    gain: combined * (0.28 + 0.72 * speedNorm) * 0.20,
-    freqHz: clampedCurb > roughDemand ? 96 + speedNorm * 36 : 74 + speedNorm * 28,
-    modHz: clampedCurb > roughDemand ? 20 + speedNorm * 24 : 14 + speedNorm * 14,
+    gain: combined * (0.30 + 0.70 * speedNorm) * 0.24,
+    freqHz:
+      manholeCount > 0
+        ? 112 + speedNorm * 32
+        : clampedCurb > roughDemand
+          ? 96 + speedNorm * 36
+          : 74 + speedNorm * 34,
+    modHz: clampedCurb > roughDemand ? 20 + speedNorm * 24 : 15 + speedNorm * 16,
   };
 }
 

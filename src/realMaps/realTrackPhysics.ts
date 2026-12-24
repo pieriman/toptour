@@ -260,6 +260,7 @@ export interface CompiledRealWorldTrack {
   waterGrid: Map<number, number[]>;
   pierGrid: Map<number, number[]>;
   manholeGrid: Map<number, number[]>;
+  asphaltPatchGrid: Map<number, number[]>;
   idwAnchors: Array<{ x: number; y: number; z: number }>;
   splineClearance: SplineClearanceIndex;
 }
@@ -2358,6 +2359,7 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
   const manholes: CompiledManhole[] = [];
   const asphaltPatches: CompiledAsphaltPatch[] = [];
   const manholeGrid = new Map<number, number[]>();
+  const asphaltPatchGrid = new Map<number, number[]>();
 
   if ((scenario === 'circuit' || scenario === 'rally') && stations.length > 2) {
     const detRand = (seed: number): number => {
@@ -2548,18 +2550,43 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
     // Sort by severity so InstancedMesh / bucket visibility can slice active count in O(1)
     manholes.sort((a, b) => a.severity - b.severity);
     asphaltPatches.sort((a, b) => a.severity - b.severity);
-    // Build manholeGrid indices matching sorted manholes array
+    // Build manholeGrid & asphaltPatchGrid indices matching sorted arrays
     manholeGrid.clear();
     for (let mIdx = 0; mIdx < manholes.length; mIdx++) {
       const m = manholes[mIdx];
       addBoxToGrid(
         manholeGrid,
         mIdx,
-        m.x - m.radiusM - 0.3,
-        m.x + m.radiusM + 0.3,
-        m.z - m.radiusM - 0.3,
-        m.z + m.radiusM + 0.3
+        m.x - m.radiusM - 0.35,
+        m.x + m.radiusM + 0.35,
+        m.z - m.radiusM - 0.35,
+        m.z + m.radiusM + 0.35
       );
+    }
+    asphaltPatchGrid.clear();
+    for (let pIdx = 0; pIdx < asphaltPatches.length; pIdx++) {
+      const p = asphaltPatches[pIdx];
+      const sStart = Math.max(0, Math.min(stations.length - 1, p.startStationIdx));
+      const sEnd = Math.max(sStart, Math.min(stations.length - 1, p.endStationIdx));
+      let pMinX = Infinity;
+      let pMaxX = -Infinity;
+      let pMinZ = Infinity;
+      let pMaxZ = -Infinity;
+      const pad = p.widthM * 0.65 + 1.2;
+      for (let si = sStart; si <= sEnd; si++) {
+        const st = stations[si];
+        const u = sEnd > sStart ? (si - sStart) / (sEnd - sStart) : 0;
+        const lat = p.latOffsetStartM + (p.latOffsetEndM - p.latOffsetStartM) * u;
+        const cx = st.x + st.rightX * lat;
+        const cz = st.z + st.rightZ * lat;
+        if (cx - pad < pMinX) pMinX = cx - pad;
+        if (cx + pad > pMaxX) pMaxX = cx + pad;
+        if (cz - pad < pMinZ) pMinZ = cz - pad;
+        if (cz + pad > pMaxZ) pMaxZ = cz + pad;
+      }
+      if (Number.isFinite(pMinX)) {
+        addBoxToGrid(asphaltPatchGrid, pIdx, pMinX, pMaxX, pMinZ, pMaxZ);
+      }
     }
   }
 
@@ -2601,6 +2628,7 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
     buildingGrid,
     pierGrid,
     manholeGrid,
+    asphaltPatchGrid,
     splineClearance,
   };
 }
@@ -3282,21 +3310,32 @@ export function sampleCompiledRoadLayerAt(
   };
 }
 
-/** Max soft continuous micro-undulation amplitude on real asphalt at 100% Dissesto (<= 1.4 cm). */
-export const MAX_ASPHALT_UNDULATION_M = 0.014;
+/** Max continuous asphalt undulation & micro-breakup amplitude at 100% Dissesto (2.8 cm). */
+export const MAX_ASPHALT_UNDULATION_M = 0.028;
 
-/** Smooth continuous micro-undulation wave (strictly bounded in [-1, 1], zero hard steps). */
+/** Max recessed/proud manhole bump depth/height (3.2 cm — crisp but safe for suspension). */
+export const MAX_MANHOLE_BUMP_M = 0.032;
+
+/** Max asphalt repair patch trench/slab step + edge seam height (2.4 cm). */
+export const MAX_PATCH_BUMP_M = 0.024;
+
+/**
+ * Multi-scale continuous road imperfection wave (bounded in [-1, 1]):
+ * combines long heave, mid-wavelength chassis roll/pitch breakup, and short wheel-by-wheel chatter
+ * so left & right tires work independently over rough city/rally asphalt.
+ */
 export function computeRoadImperfectionWave(x: number, z: number): number {
   return (
-    0.55 * Math.sin(x * 0.24 + z * 0.17) * Math.cos(z * 0.29 - x * 0.13) +
-    0.30 * Math.sin(x * 0.62 - z * 0.51) +
-    0.15 * Math.sin((x + z) * 1.15)
+    0.42 * Math.sin(x * 0.28 + z * 0.19) * Math.cos(z * 0.33 - x * 0.16) +
+    0.34 * Math.sin(x * 0.88 - z * 0.74) * Math.cos((x + z) * 0.41) +
+    0.24 * Math.sin(x * 2.15 + z * 1.78)
   );
 }
 
 /**
  * Creates a VehiclePhysicsEngine-compatible ground sampler for CompiledRealWorldTrack.
- * Supports live road imperfection settings (soft asphalt undulation + manhole bump/low grip)
+ * Supports live road imperfection settings (multi-scale rough asphalt, recessed/proud cast-iron
+ * manholes with grip drop, and physical asphalt repair patches with seam lips & tar grip variance)
  * strictly in 'circuit' and 'rally' scenarios (NEVER in 'track').
  */
 export function createRealWorldGroundSampler(
@@ -3319,6 +3358,11 @@ export function createRealWorldGroundSampler(
   const allowImperfections =
     compiled.scenario === 'circuit' || compiled.scenario === 'rally';
 
+  const detFrac = (a: number, b: number): number => {
+    const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+    return v - Math.floor(v);
+  };
+
   return (x: number, z: number, yHint: number, speedMs: number): TerrainSample => {
     const layer = sampleCompiledRoadLayerAt(compiled, x, z, yHint);
     const baseSpec = getSurfaceSpec(layer.surfaceType, layer.surfaceLevel);
@@ -3330,7 +3374,7 @@ export function createRealWorldGroundSampler(
         ? trackSandRunoffSpec
         : baseSpec;
     const absSpeed = Math.abs(speedMs);
-    const speedBlend = absSpeed <= 0.8 ? 0 : Math.min(1, (absSpeed - 0.8) / 3.7);
+    const speedBlend = absSpeed <= 0.6 ? 0 : Math.min(1, (absSpeed - 0.6) / 2.8);
     let microBump = 0;
 
     if (isRealAsphalt) {
@@ -3339,10 +3383,134 @@ export function createRealWorldGroundSampler(
         const pct = Math.max(0, Math.min(100, settings.roughnessPct));
         if (settings.enabled && pct > 0) {
           const k = pct / 100;
-          // Continuous gentle asphalt undulation (max <= 0.014m at 100%, zero sharp steps)
-          microBump = speedBlend * (k * MAX_ASPHALT_UNDULATION_M) * computeRoadImperfectionWave(x, z);
+          // Nonlinear perceptual scale so default 30% feels genuinely alive (~0.42) instead of flat 4mm
+          const kEff = Math.pow(k, 0.72);
+          const wetness = Math.max(0, Math.min(1, getSurfaceWetness ? getSurfaceWetness() : 0));
 
-          // O(1) manhole disc check: subtle ~1cm bump + temporarily slippery cast-iron grip (worse when wet!)
+          // 1. Multi-scale rough/broken asphalt undulation + L/R differential chatter
+          const wave = computeRoadImperfectionWave(x, z);
+          microBump = speedBlend * (kEff * MAX_ASPHALT_UNDULATION_M) * wave;
+
+          // Subtle physical rolling resistance & grip variance on heavily degraded asphalt
+          if (kEff > 0.25) {
+            spec = {
+              ...spec,
+              label: k >= 0.6 ? 'Asfalto Dissestato' : spec.label,
+              shortLabel: k >= 0.6 ? 'Dissestato' : spec.shortLabel,
+              roughnessAmplitude: kEff * 0.012,
+              rollingResistanceCoeff: spec.rollingResistanceCoeff + kEff * 0.004,
+            };
+          }
+
+          // 2. O(1) asphalt repair patch check: seam lip + sunken trench/repair slab + tar grip/rolling change
+          let hitManhole = false;
+          if (compiled.asphaltPatches.length > 0 && compiled.asphaltPatchGrid.size > 0) {
+            const nearPatches = queryGridNeighborhood(compiled.asphaltPatchGrid, x, z, 0);
+            const stations = compiled.stations;
+            for (let pi = 0; pi < nearPatches.length; pi++) {
+              const p = compiled.asphaltPatches[nearPatches[pi]];
+              if (p.severity > k) continue;
+              const sStart = Math.max(0, Math.min(stations.length - 1, p.startStationIdx));
+              const sEnd = Math.max(sStart, Math.min(stations.length - 1, p.endStationIdx));
+              const span = sEnd - sStart;
+              if (span < 1) continue;
+
+              // Find closest segment along patch span
+              let bestDistSq = Infinity;
+              let bestK = 0;
+              let bestT = 0;
+              for (let segIdx = 0; segIdx < span; segIdx++) {
+                const st0 = stations[sStart + segIdx];
+                const st1 = stations[sStart + segIdx + 1];
+                const abx = st1.x - st0.x;
+                const abz = st1.z - st0.z;
+                const abLenSq = abx * abx + abz * abz;
+                const tProj =
+                  abLenSq > 1e-6
+                    ? Math.max(0, Math.min(1, ((x - st0.x) * abx + (z - st0.z) * abz) / abLenSq))
+                    : 0;
+                const cx = st0.x + abx * tProj;
+                const cz = st0.z + abz * tProj;
+                const dx = x - cx;
+                const dz = z - cz;
+                const dSq = dx * dx + dz * dz;
+                if (dSq < bestDistSq) {
+                  bestDistSq = dSq;
+                  bestK = segIdx;
+                  bestT = tProj;
+                }
+              }
+
+              const st0 = stations[sStart + bestK];
+              const st1 = stations[sStart + bestK + 1];
+              const py = st0.y + (st1.y - st0.y) * bestT;
+              if (Math.abs(layer.height - py) > 1.5) continue;
+
+              const u = (bestK + bestT) / span;
+              const latCenter = p.latOffsetStartM + (p.latOffsetEndM - p.latOffsetStartM) * u;
+              const px = st0.x + (st1.x - st0.x) * bestT;
+              const pz = st0.z + (st1.z - st0.z) * bestT;
+              const rx = st0.rightX + (st1.rightX - st0.rightX) * bestT;
+              const rz = st0.rightZ + (st1.rightZ - st0.rightZ) * bestT;
+              const wheelLat = (x - px) * rx + (z - pz) * rz;
+              const halfW = p.widthM * 0.5;
+              const distFromPatchCenter = Math.abs(wheelLat - latCenter);
+
+              if (distFromPatchCenter <= halfW) {
+                const latNorm = Math.max(0, Math.min(1, distFromPatchCenter / Math.max(0.25, halfW)));
+                const latEnv = Math.cos(latNorm * Math.PI * 0.5);
+                const strength = 0.52 + 0.48 * kEff;
+
+                // Entry/exit crisp tar seam lip
+                const distFromEndM = Math.min(u, 1 - u) * p.lengthM;
+                let patchOffset = 0;
+                if (distFromEndM < 0.72) {
+                  patchOffset += Math.sin((distFromEndM / 0.72) * Math.PI) * 0.015 * strength * latEnv;
+                }
+
+                // Interior profile varies realistically by patch kind
+                if (p.shapeKind === 'trench') {
+                  // Sunken utility trench (sharp dip + choppy transverse ripple)
+                  const ripple = Math.sin(u * p.lengthM * 3.1 + p.seed) * 0.007;
+                  patchOffset += (-0.021 * strength + ripple) * latEnv;
+                } else if (p.shapeKind === 'rect' || p.shapeKind === 'chamfer') {
+                  // Proud or recessed irregular repair slab
+                  const sign = detFrac(p.seed, 3.1) > 0.45 ? -1 : 1;
+                  const chatter = Math.sin(x * 3.4 + z * 2.9 + p.seed) * 0.006;
+                  patchOffset += (sign * 0.015 * strength + chatter) * latEnv;
+                } else {
+                  // Lane strip or wavy patch: crown/rutting + coarse aggregate chatter
+                  const chatter =
+                    Math.sin(x * 2.8 - z * 2.3 + p.seed) * 0.008 +
+                    Math.cos((x + z) * 4.5 + p.seed) * 0.004;
+                  patchOffset += (0.008 * strength * (detFrac(p.seed, 7.3) > 0.5 ? 1 : -1) + chatter) * latEnv;
+                }
+
+                // Clamp strictly within [-MAX_PATCH_BUMP_M, +MAX_PATCH_BUMP_M]
+                patchOffset = Math.max(-MAX_PATCH_BUMP_M, Math.min(MAX_PATCH_BUMP_M, patchOffset));
+                microBump += speedBlend * patchOffset;
+
+                const isFreshTar = p.shade < 0.54;
+                const gripFactor = isFreshTar
+                  ? 0.88 - 0.22 * wetness // glossy tar patch: 0.88x dry -> 0.66x wet!
+                  : 0.95 - 0.11 * wetness; // coarse older patch
+                spec = {
+                  ...spec,
+                  label: 'Toppa Asfalto',
+                  shortLabel: 'Toppa',
+                  peakGripMu: spec.peakGripMu * gripFactor,
+                  lateralGripRatio: Math.max(0.78, spec.lateralGripRatio * (isFreshTar ? 0.95 : 0.98)),
+                  rollingResistanceCoeff:
+                    spec.rollingResistanceCoeff + (isFreshTar ? 0.002 : 0.0055),
+                  roughnessAmplitude: Math.max(spec.roughnessAmplitude, 0.009 * strength),
+                };
+                break;
+              }
+            }
+          }
+
+          // 3. O(1) manhole disc check: deterministic recessed (-2.4..-3.2cm) or proud (+1.8..+2.6cm)
+          //    cast-iron cover with shoulder rim + low cast-iron grip (much worse when wet!)
           if (compiled.manholes.length > 0) {
             const nearManholes = queryGridNeighborhood(compiled.manholeGrid, x, z, 0);
             for (let i = 0; i < nearManholes.length; i++) {
@@ -3350,24 +3518,43 @@ export function createRealWorldGroundSampler(
               if (m.severity > k) continue;
               if (Math.abs(layer.height - m.y) > 1.2) continue;
               const dist = Math.hypot(x - m.x, z - m.z);
-              const rHit = m.radiusM + 0.06;
+              const rHit = m.radiusM + 0.12;
               if (dist < rHit) {
-                const cosArg = (dist / rHit) * (Math.PI * 0.5);
-                const c = Math.cos(cosArg);
-                const bumpW = c * c;
-                microBump += speedBlend * 0.010 * bumpW;
+                hitManhole = true;
+                const rn = dist / rHit; // 0 center .. 1 outer rim
+                const strength = 0.68 + 0.32 * kEff; // every visible manhole is genuinely felt!
+                const isRecessed = detFrac(m.x, m.z) < 0.65;
+                let manholeDelta = 0;
+                if (isRecessed) {
+                  // Sunken manhole pocket with slight proud cast-iron collar around edge
+                  if (rn < 0.72) {
+                    const c = Math.cos((rn / 0.72) * Math.PI * 0.5);
+                    manholeDelta = -MAX_MANHOLE_BUMP_M * (0.78 + 0.22 * detFrac(m.z, m.x)) * c * c;
+                  } else {
+                    const rimT = (rn - 0.72) / 0.28;
+                    manholeDelta = Math.sin(rimT * Math.PI) * 0.009;
+                  }
+                } else {
+                  // Proud/raised manhole cover with crisp lip
+                  const c = Math.cos(rn * Math.PI * 0.5);
+                  manholeDelta = 0.026 * c * c;
+                }
+                microBump += speedBlend * manholeDelta * strength;
 
-                const wetness = Math.max(0, Math.min(1, getSurfaceWetness ? getSurfaceWetness() : 0));
-                const gripFactor = 0.72 - 0.26 * wetness; // 0.72x dry -> 0.46x wet cast-iron!
+                const gripFactor = 0.68 - 0.28 * wetness; // 0.68x dry -> 0.40x wet cast-iron!
                 spec = {
                   ...spec,
-                  peakGripMu: spec.peakGripMu * gripFactor,
-                  lateralGripRatio: Math.max(0.75, spec.lateralGripRatio * 0.92),
+                  label: 'Tombino Ghisa',
+                  shortLabel: 'Tombino',
+                  peakGripMu: baseSpec.peakGripMu * gripFactor,
+                  lateralGripRatio: Math.max(0.72, baseSpec.lateralGripRatio * 0.89),
+                  roughnessAmplitude: 0.014,
                 };
                 break;
               }
             }
           }
+          void hitManhole;
         }
       }
     } else {

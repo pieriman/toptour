@@ -260,12 +260,12 @@ export function TelemetryHUD({
         {cameraMode === 'external' && (
           <div
             data-testid="essential-external-bar"
-            className={`fixed left-1/2 -translate-x-1/2 z-20 pointer-events-auto h-[42px] overflow-x-auto rounded-xl bg-[#0b0f17]/84 border border-slate-400/25 px-2.5 text-slate-100 shadow-xl flex items-center gap-2 whitespace-nowrap ${
+            className={`fixed -translate-x-1/2 z-20 pointer-events-auto h-[42px] overflow-x-auto rounded-xl bg-[#0b0f17]/84 border border-slate-400/25 px-2.5 text-slate-100 shadow-xl flex items-center gap-2 whitespace-nowrap ${
               mobileControlsActive
                 ? mobileArrowsShown
-                  ? 'bottom-[74px] max-w-[calc(100vw-248px)] sm:max-w-[calc(100vw-280px)]'
-                  : 'bottom-[52px] max-w-[calc(100vw-248px)] sm:max-w-[calc(100vw-280px)]'
-                : 'bottom-2 h-[46px] max-w-[calc(100vw-24px)] px-3 gap-2.5'
+                  ? 'left-[calc(50%-24px)] bottom-3 max-w-[calc(100vw-350px)] sm:max-w-[calc(100vw-412px)] px-2 gap-1.5'
+                  : 'left-1/2 bottom-[52px] max-w-[calc(100vw-248px)] sm:max-w-[calc(100vw-280px)]'
+                : 'left-1/2 bottom-2 h-[46px] max-w-[calc(100vw-24px)] px-3 gap-2.5'
             }`}
           >
             {/* Speed & Gear */}

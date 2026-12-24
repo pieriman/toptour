@@ -7,16 +7,18 @@ import {
   LayoutGrid,
   Play,
   RotateCcw,
+  RotateCw,
   Smartphone,
   Trophy,
   Wrench,
   X,
 } from 'lucide-react';
-import type {
-  ControlInputMode,
-  GyroStatus,
-  MobileControlsSettings,
-  MobileSteerInputMode,
+import {
+  toggleLandscapeOrientationLock,
+  type ControlInputMode,
+  type GyroStatus,
+  type MobileControlsSettings,
+  type MobileSteerInputMode,
 } from '../input/mobileControlsModel';
 import type { AudioMixerSettings } from '../audio/audioMixer';
 import { AudioMixerSliders } from './AudioMixerPopover';
@@ -237,8 +239,8 @@ export function PauseMenuModal({
                 />
               </label>
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] text-slate-400 truncate">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-400">
                   {gyroStatus === 'active'
                     ? 'Giroscopio attivo'
                     : gyroStatus === 'needs_permission'
@@ -249,26 +251,39 @@ export function PauseMenuModal({
                           ? 'Sensore assente (frecce attive)'
                           : 'Sterzo a frecce / pronto'}
                 </span>
-                {gyroStatus === 'needs_permission' ? (
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={onRequestGyroPermission}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500 text-slate-950 text-[10px] font-bold cursor-pointer shrink-0"
+                    data-testid="pause-btn-rotate-landscape"
+                    onClick={() => {
+                      void toggleLandscapeOrientationLock();
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-200 text-[10px] font-bold cursor-pointer shrink-0"
                   >
-                    <Crosshair className="w-3 h-3" />
-                    <span>Attiva Giro</span>
+                    <RotateCw className="w-3 h-3" />
+                    <span>Orizzontale</span>
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="pause-btn-recenter-gyro"
-                    onClick={onRecenterGyro}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-sky-400/40 text-sky-200 text-[10px] font-bold cursor-pointer shrink-0"
-                  >
-                    <Crosshair className="w-3 h-3" />
-                    <span>Centra Giro</span>
-                  </button>
-                )}
+                  {gyroStatus === 'needs_permission' ? (
+                    <button
+                      type="button"
+                      onClick={onRequestGyroPermission}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500 text-slate-950 text-[10px] font-bold cursor-pointer shrink-0"
+                    >
+                      <Crosshair className="w-3 h-3" />
+                      <span>Attiva Giro</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="pause-btn-recenter-gyro"
+                      onClick={onRecenterGyro}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-sky-400/40 text-sky-200 text-[10px] font-bold cursor-pointer shrink-0"
+                    >
+                      <Crosshair className="w-3 h-3" />
+                      <span>Centra Giro</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

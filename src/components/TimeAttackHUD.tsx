@@ -53,6 +53,10 @@ interface TimeAttackHUDProps {
   onRetrySession: () => void;
   onOpenLeaderboard?: () => void;
   hasExtraTopRow?: boolean;
+  /** True when the player drives from the Piazzale into the connected Pista Test Completa */
+  connectedTestTrackActive?: boolean;
+  /** Active corner / sector name (e.g. Top Gear corners or Pista Test sectors) */
+  streetName?: string | null;
 }
 
 export function TimeAttackHUD({
@@ -77,6 +81,8 @@ export function TimeAttackHUD({
   onRetrySession,
   onOpenLeaderboard,
   hasExtraTopRow = false,
+  connectedTestTrackActive = false,
+  streetName = null,
 }: TimeAttackHUDProps) {
   const [saveFlash, setSaveFlash] = useState(false);
 
@@ -87,7 +93,10 @@ export function TimeAttackHUD({
   }, [saveFlash]);
 
   const isTimeAttack = appMode === 'time_attack';
-  const isTrackDrive = appMode === 'track_drive' || appMode === 'real_world_drive';
+  const isTrackDrive =
+    appMode === 'track_drive' ||
+    appMode === 'real_world_drive' ||
+    (appMode === 'proving_ground' && connectedTestTrackActive);
   if (!isTimeAttack && !isTrackDrive) return null;
 
   const deltaInfo = formatGhostDeltaSec(raceLiveState.ghostDeltaSec);
@@ -316,7 +325,15 @@ export function TimeAttackHUD({
           <div className="pointer-events-auto w-fit max-w-full overflow-x-auto rounded-lg bg-[#0b0f17]/90 border border-slate-500/35 px-2.5 py-1 shadow-lg flex flex-nowrap items-center gap-x-2 text-[10.5px] whitespace-nowrap">
             <div className="flex items-center gap-1 shrink-0">
               <Flag className={`w-3 h-3 ${isTimeAttack ? 'text-amber-400' : 'text-cyan-300'}`} />
-              <span className="font-bold text-white max-w-[105px] truncate">{trackName}</span>
+              <span className="font-bold text-white max-w-[110px] truncate">{trackName}</span>
+              {streetName && (
+                <span
+                  data-testid="hud-active-sector"
+                  className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/18 border border-emerald-400/45 text-emerald-200 text-[9.5px] font-semibold max-w-[125px] truncate"
+                >
+                  {streetName}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1 border-l border-slate-700/80 pl-2 shrink-0">
@@ -473,7 +490,15 @@ export function TimeAttackHUD({
           <div className="pointer-events-auto w-fit max-w-full rounded-xl bg-[#0b0f17]/92 border border-slate-500/35 px-3 py-1.5 shadow-xl flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px]">
             <div className="flex items-center gap-1.5">
               <Flag className={`w-3.5 h-3.5 shrink-0 ${isTimeAttack ? 'text-amber-400' : 'text-cyan-300'}`} />
-              <span className="font-bold text-white max-w-[120px] truncate">{trackName}</span>
+              <span className="font-bold text-white max-w-[130px] truncate">{trackName}</span>
+              {streetName && (
+                <span
+                  data-testid="hud-active-sector"
+                  className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/18 border border-emerald-400/45 text-emerald-200 text-[10px] font-semibold max-w-[140px] truncate"
+                >
+                  {streetName}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1 border-l border-slate-700/80 pl-2">

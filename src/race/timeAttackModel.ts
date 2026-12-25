@@ -21,6 +21,11 @@ import {
   type CustomTrack,
   type TrackBlock,
 } from '../tracks/trackModel';
+import {
+  TOP_GEAR_NAMED_CHECKPOINTS,
+  TOP_GEAR_TRACK_ID,
+  TOP_GEAR_TRANSFORM,
+} from '../tracks/specialTestTracks';
 
 export const GHOST_SAMPLE_INTERVAL_SEC = 0.05; // 20 Hz
 
@@ -40,6 +45,8 @@ export interface TrackCheckpointGate {
   /** Cumulative centerline distance from start grid (m) */
   distanceM: number;
   isFinish: boolean;
+  /** Optional named corner/sector label (e.g. Top Gear 8 checkpoints) */
+  label?: string;
 }
 
 export interface TrackProgressNode {
@@ -416,9 +423,53 @@ export function buildTrackCheckpoints(track: CustomTrack): TrackCheckpointsPlan 
 
   // Prune any intermediate gate too close (< 12m) to the final Finish line
   const totalLengthM = Math.max(1, cumDistM);
-  const filteredIntermediates = rawGates.filter(
+  let filteredIntermediates = rawGates.filter(
     (g) => g.distanceM >= 12 && totalLengthM - g.distanceM >= 12
   );
+
+  // For Top Gear Dunsfold figure-8, use the exact 8 ordered named corner checkpoints
+  // (Crooner -> Wilson -> Chicago -> Hammerhead -> Follow-Through -> Bentley -> Bacharach -> Gambon)
+  if (track.id === TOP_GEAR_TRACK_ID && ordered.length > 0) {
+    const namedGates: Array<Omit<TrackCheckpointGate, 'index'>> = [];
+    let searchFromNode = 0;
+    for (const cp of TOP_GEAR_NAMED_CHECKPOINTS) {
+      const targetPt = TOP_GEAR_TRANSFORM.uvToWorld(cp.u, cp.v);
+      let bestIdx = searchFromNode;
+      let bestDistSq = Infinity;
+      for (let ni = searchFromNode; ni < progressNodes.length; ni++) {
+        const pn = progressNodes[ni];
+        const dSq = (pn.x - targetPt.x) ** 2 + (pn.z - targetPt.z) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = ni;
+        }
+      }
+      searchFromNode = Math.min(progressNodes.length - 1, bestIdx + 1);
+      const pn = progressNodes[bestIdx];
+      const nextPn = progressNodes[Math.min(progressNodes.length - 1, bestIdx + 1)];
+      const prevPn = progressNodes[Math.max(0, bestIdx - 1)];
+      const dx = nextPn.x - prevPn.x;
+      const dz = nextPn.z - prevPn.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const nfx = dx / len;
+      const nfz = dz / len;
+      namedGates.push({
+        blockId: `tg_cp_${cp.order}`,
+        x: pn.x,
+        y: pn.y,
+        z: pn.z,
+        fx: nfx,
+        fz: nfz,
+        rx: -nfz,
+        rz: nfx,
+        halfWidthM: 12,
+        distanceM: pn.distanceM,
+        isFinish: false,
+        label: `${cp.order}. ${cp.label}`,
+      });
+    }
+    filteredIntermediates = namedGates;
+  }
 
   // Add final Finish / Lap gate
   const finishBlock = isClosedCircuit ? ordered[0] : ordered[ordered.length - 1];

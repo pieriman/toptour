@@ -78,6 +78,7 @@ interface MainMenuOverlayProps {
   onOpenGarage: () => void;
   onOpenWorkshop: () => void;
   onOpenRealMapCreator: () => void;
+  onOpenFreeRoam?: () => void;
   onLaunchTimeAttack: (track: CustomTrack, openWorkshopFirst: boolean) => void;
   onLaunchTrackDrive?: (track: CustomTrack) => void;
   onLaunchRealWorldTimeAttack?: (track: RealWorldTrackData, openWorkshopFirst: boolean) => void;
@@ -110,6 +111,7 @@ export function MainMenuOverlay({
   onOpenGarage,
   onOpenWorkshop,
   onOpenRealMapCreator,
+  onOpenFreeRoam,
   onLaunchTimeAttack,
   onLaunchTrackDrive,
   onLaunchRealWorldTimeAttack,
@@ -571,24 +573,36 @@ export function MainMenuOverlay({
               </button>
             </div>
 
-            {/* 7. Segnaposto Guida Libera Mondo Reale (Prossimamente) */}
+            {/* 7. 3ª Modalità: Guida Libera Mondo Reale */}
             <div
-              data-testid="menu-card-real-world-soon"
-              aria-disabled="true"
-              className="rounded-2xl bg-[#0f172a]/72 border border-slate-600/35 p-4 flex items-center justify-between gap-4 shadow-lg"
+              data-testid="menu-card-free-roam"
+              className="rounded-2xl bg-[#0f172a]/92 border border-emerald-400/50 p-4 flex items-center justify-between gap-4 shadow-xl"
             >
               <div className="space-y-1">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  <Globe className="w-4 h-4 text-slate-400" />
-                  Futura 3ª Modalità · Prossimamente
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  <Globe className="w-4 h-4 text-emerald-300" />
+                  3ª Modalità · Streaming OpenFreeMap
                 </span>
-                <h3 className="font-display text-lg font-bold text-slate-200">
-                  Guida Libera Mondo Reale (Prossimamente)
+                <h3 className="font-display text-lg font-bold text-white">
+                  Guida Libera Mondo Reale
                 </h3>
-                <p className="text-xs text-slate-400 leading-snug">
-                  Esplorazione continua su reti stradali reali in 3D, meteo dal vivo ed edifici.
+                <p className="text-xs text-slate-300 leading-snug">
+                  Esplorazione continua su strade reali in 3D, GPS Heading-Up, meteo e sole dal vivo.
                 </p>
               </div>
+
+              <button
+                type="button"
+                data-testid="menu-btn-free-roam"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenFreeRoam?.();
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer shadow-lg whitespace-nowrap shrink-0"
+              >
+                <Globe className="w-4 h-4" />
+                <span>Guida Libera</span>
+              </button>
             </div>
           </div>
         </div>
@@ -1158,8 +1172,8 @@ export function MainMenuOverlay({
       )}
 
       {/* Bottom Controls Hint */}
-      <p className="text-xs text-slate-300">
-        W/S o Frecce: Gas/Freno · A/D: Sterzo · Spazio: Freno a mano · 1/2/3: ABS/TCS/ESP · C: Visuale · G: Officina · M: Meteo · H: HUD · R: Reset
+      <p className="text-xs text-slate-300 text-center max-w-4xl">
+        W/S o Frecce: Gas/Freno (Shift: 50%) · A/D: Sterzo · Spazio: Freno a mano · Pad Xbox/PS: RT/LT gas/freno, Stick sx sterzo, A/✕ freno a mano, Y/△ visuale · C/G/M/H/R/P. Su Xbox Edge attiva Menu ☰ → Usa controlli di gioco.
       </p>
 
       <PhysicsDiagnosticsModal

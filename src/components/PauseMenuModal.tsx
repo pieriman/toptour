@@ -2,6 +2,7 @@ import {
   Compass,
   Crosshair,
   Flag,
+  Gamepad2,
   GraduationCap,
   Hammer,
   LayoutGrid,
@@ -20,6 +21,7 @@ import {
   type MobileControlsSettings,
   type MobileSteerInputMode,
 } from '../input/mobileControlsModel';
+import type { GamepadStatus } from '../input/gamepadAndInputModel';
 import type { AudioMixerSettings } from '../audio/audioMixer';
 import { AudioMixerSliders } from './AudioMixerPopover';
 import type { AppMode } from '../scene/SimulationCanvas';
@@ -32,6 +34,7 @@ interface PauseMenuModalProps {
   mobileSettings: MobileControlsSettings;
   mobileControlsActive: boolean;
   gyroStatus: GyroStatus;
+  gamepadStatus?: GamepadStatus;
   onChangeMobileSettings: (patch: Partial<MobileControlsSettings>) => void;
   onRecenterGyro: () => void;
   onRequestGyroPermission: () => void;
@@ -46,6 +49,8 @@ interface PauseMenuModalProps {
   onOpenEditor: () => void;
   onOpenLeaderboard?: () => void;
   onBackToRealMap?: () => void;
+  onRepositionNearestRoad?: () => void;
+  onOpenFreeRoamPicker?: () => void;
   onReturnToMainMenu: () => void;
 }
 
@@ -57,6 +62,7 @@ export function PauseMenuModal({
   mobileSettings,
   mobileControlsActive,
   gyroStatus,
+  gamepadStatus,
   onChangeMobileSettings,
   onRecenterGyro,
   onRequestGyroPermission,
@@ -71,26 +77,31 @@ export function PauseMenuModal({
   onOpenEditor,
   onOpenLeaderboard,
   onBackToRealMap,
+  onRepositionNearestRoad,
+  onOpenFreeRoamPicker,
   onReturnToMainMenu,
 }: PauseMenuModalProps) {
   const isTimeAttack = appMode === 'time_attack';
   const isTrackDrive = appMode === 'track_drive';
   const isRealWorld = appMode === 'real_world_drive';
+  const isFreeRoam = appMode === 'free_roam';
   const isAcademy = appMode === 'academy';
   const isTrackMode = isTimeAttack || isTrackDrive;
 
   const modeTitle =
-    appMode === 'academy'
-      ? 'Accademia · Scuola Guida'
-      : appMode === 'real_world_drive'
-        ? 'Circuito da Mappa Reale'
-        : appMode === 'time_attack'
-          ? 'Corsa contro il Tempo'
-          : appMode === 'track_drive'
-            ? 'Laboratorio Libero · Pista'
-            : appMode === 'track_editor'
-              ? 'Editor Piste 3D'
-              : 'Laboratorio Libero · Piazzale';
+    appMode === 'free_roam'
+      ? 'Guida Libera Mondo Reale'
+      : appMode === 'academy'
+        ? 'Accademia · Scuola Guida'
+        : appMode === 'real_world_drive'
+          ? 'Circuito da Mappa Reale'
+          : appMode === 'time_attack'
+            ? 'Corsa contro il Tempo'
+            : appMode === 'track_drive'
+              ? 'Laboratorio Libero · Pista'
+              : appMode === 'track_editor'
+                ? 'Editor Piste 3D'
+                : 'Laboratorio Libero · Piazzale';
 
   return (
     <div
@@ -111,9 +122,10 @@ export function PauseMenuModal({
             <h2 className="font-display text-xl font-bold text-white">
               Menu Pausa &amp; Opzioni
             </h2>
-            {(isTrackMode || isRealWorld) && (
+            {(isTrackMode || isRealWorld || isFreeRoam) && (
               <p className="text-xs text-slate-300 mt-0.5 truncate max-w-[260px]">
-                Pista: <span className="font-semibold text-white">{trackName}</span>
+                {isFreeRoam ? 'Località: ' : 'Pista: '}
+                <span className="font-semibold text-white">{trackName}</span>
               </p>
             )}
             {isAcademy && academyLessonTitle && (
@@ -287,6 +299,27 @@ export function PauseMenuModal({
               </div>
             </div>
           )}
+
+          <div className="pt-1.5 border-t border-slate-800 space-y-1 text-[10px] leading-snug text-slate-400">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-slate-300 font-semibold">
+                <Gamepad2
+                  className={`w-3.5 h-3.5 ${
+                    gamepadStatus?.connected ? 'text-emerald-400' : 'text-slate-500'
+                  }`}
+                />
+                <span>
+                  {gamepadStatus?.connected
+                    ? `${gamepadStatus.label} connesso`
+                    : 'Controller Xbox / PS pronto'}
+                </span>
+              </span>
+              <span className="text-[9.5px] text-slate-400">Shift: 50% gas/freno</span>
+            </div>
+            <p className="text-[9.5px] text-slate-400">
+              RT/LT o R2/L2: gas/freno · Stick sx: sterzo · A/✕: freno a mano · Y/△: visuale · B/○: raddrizza · X/□: reset · RB/LB: fari/tergi · D-Pad: HUD/cambio · Menu: pausa. Su Xbox Edge attiva <span className="text-slate-200 font-semibold">Menu ☰ → Usa controlli di gioco</span>.
+            </p>
+          </div>
         </div>
 
         {audioMixer && onChangeAudioMixer && (
@@ -351,6 +384,22 @@ export function PauseMenuModal({
             </button>
           )}
 
+          {isFreeRoam && onRepositionNearestRoad && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="pause-btn-reposition-road"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRepositionNearestRoad();
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/60 text-sky-100 font-semibold text-xs sm:text-sm cursor-pointer"
+            >
+              <Compass className="w-4 h-4 text-sky-300" />
+              <span>Riposiziona sulla strada più vicina [R]</span>
+            </button>
+          )}
+
           {isTrackMode && onOpenLeaderboard && (
             <button
               type="button"
@@ -394,6 +443,20 @@ export function PauseMenuModal({
             >
               <Flag className="w-4 h-4 text-amber-300" />
               <span>Cambia Pista</span>
+            </button>
+          ) : isFreeRoam && onOpenFreeRoamPicker ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="pause-btn-change-free-roam"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenFreeRoamPicker();
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/50 text-emerald-200 font-semibold text-xs sm:text-sm cursor-pointer"
+            >
+              <Compass className="w-4 h-4 text-emerald-300" />
+              <span>Cambia Località Mondo Reale</span>
             </button>
           ) : isRealWorld && onBackToRealMap ? (
             <button

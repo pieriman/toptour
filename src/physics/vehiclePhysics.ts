@@ -72,6 +72,9 @@ export interface ControlInput {
   brake: number; // 0..1
   steer: number; // -1 (left) .. +1 (right)
   handbrake: boolean;
+  analogSteer?: boolean; // Direct thumbstick control (no keyboard slew delay or artificial speed lock cut)
+  analogPedals?: boolean; // Direct analog trigger modulation (preserves pneumatic air-brake lag on heavy trucks)
+  keyboardPedals?: boolean; // Pedal values already shaped by progressive keyboard foot curve (preserves pneumatic air-brake lag)
 }
 
 export interface CustomHorizontalCollider {
@@ -484,6 +487,9 @@ export class VehiclePhysicsEngine {
   private espActiveTimer: number = 0;
   private absPulsePhase: number = 0;
   private shiftCooldownTimer: number = 0;
+  private shiftCutTimer: number = 0;
+  private shiftCutTotal: number = 0.12;
+  private shiftRevMatchTimer: number = 0;
 
   private hudSpeedKmh: number = 0;
   private hudRpm: number = 850;
@@ -527,6 +533,7 @@ export class VehiclePhysicsEngine {
   };
   private customTrack: CustomTrack | null = null;
   private customTrackBoundM: number = 600;
+  private unboundedWorld: boolean = false;
   private customGroundSampler:
     | ((x: number, z: number, yHint: number, speedMs: number) => TerrainSample)
     | null = null;
@@ -957,12 +964,21 @@ export class VehiclePhysicsEngine {
     this.customGroundSampler = sampler;
     this.customHorizontalCollider = sampler ? horizontalCollider : null;
     if (sampler) {
-      this.customTrackBoundM =
-        typeof customBoundM === 'number' && Number.isFinite(customBoundM)
-          ? Math.max(600, Math.min(8000, Math.ceil(customBoundM)))
-          : 600;
-    } else if (!this.customTrack) {
-      this.customTrackBoundM = 600;
+      if (customBoundM === Infinity) {
+        this.unboundedWorld = true;
+        this.customTrackBoundM = Infinity;
+      } else {
+        this.unboundedWorld = false;
+        this.customTrackBoundM =
+          typeof customBoundM === 'number' && Number.isFinite(customBoundM)
+            ? Math.max(600, Math.min(8000, Math.ceil(customBoundM)))
+            : 600;
+      }
+    } else {
+      this.unboundedWorld = false;
+      if (!this.customTrack) {
+        this.customTrackBoundM = 600;
+      }
     }
   }
 
@@ -1080,6 +1096,8 @@ export class VehiclePhysicsEngine {
     this.steerWheelAngleRad = 0;
     this.overturnedTimer = 0;
     this.shiftCooldownTimer = 0;
+    this.shiftCutTimer = 0;
+    this.shiftRevMatchTimer = 0;
     this.brakeStopHoldActive = false;
     this.gear = this.gear === -1 ? 1 : Math.max(1, this.gear);
 
@@ -1168,6 +1186,8 @@ export class VehiclePhysicsEngine {
     this.espActiveTimer = 0;
     this.absPulsePhase = 0;
     this.shiftCooldownTimer = 0;
+    this.shiftCutTimer = 0;
+    this.shiftRevMatchTimer = 0;
     this.fuelRemainingUnits = this.fuelCapacityUnits;
     this.fuelLevelPct = 100;
     this.brakeStopHoldActive = false;
@@ -1265,17 +1285,37 @@ export class VehiclePhysicsEngine {
     this.espActiveTimer = Math.max(0, this.espActiveTimer - dt);
     this.absPulsePhase = (this.absPulsePhase + dt * 16) % 1;
     this.shiftCooldownTimer = Math.max(0, this.shiftCooldownTimer - dt);
+    this.shiftCutTimer = Math.max(0, this.shiftCutTimer - dt);
+    this.shiftRevMatchTimer = Math.max(0, this.shiftRevMatchTimer - dt);
     this.damageHitCooldown = Math.max(0, this.damageHitCooldown - dt);
 
     rotateVecByQuat(this._chassisUpLocal, this.quat, this._chassisUpWorld);
     rotateVecByQuat(this._fwdLocal, this.quat, this._fwdWorld);
 
     // 1. Progressive input smoothing (pneumatic air brakes on heavy vehicles build pressure slower than hydraulic)
-    const throttleRate = input.throttle > this.smoothedThrottle ? 5.6 : 9.0;
+    const callerShapedPedals = Boolean(input.analogPedals || input.keyboardPedals);
+    const throttleRate = callerShapedPedals
+      ? 28.0
+      : input.throttle > this.smoothedThrottle
+        ? 5.6
+        : 9.0;
     this.smoothedThrottle += (input.throttle - this.smoothedThrottle) * Math.min(1, throttleRate * dt);
 
-    const brakeApplyRate = setup.brakes.brakeType === 'air_heavy' ? 1.65 : 8.2;
-    const brakeReleaseRate = setup.brakes.brakeType === 'air_heavy' ? 4.8 : 10.5;
+    const isAirHeavy = setup.brakes.brakeType === 'air_heavy';
+    const brakeApplyRate = isAirHeavy
+      ? input.analogPedals
+        ? 2.4
+        : 1.65
+      : callerShapedPedals
+        ? 28.0
+        : 8.2;
+    const brakeReleaseRate = isAirHeavy
+      ? input.analogPedals
+        ? 6.0
+        : 4.8
+      : callerShapedPedals
+        ? 32.0
+        : 10.5;
     const brakeRate = input.brake > this.smoothedBrake ? brakeApplyRate : brakeReleaseRate;
     this.smoothedBrake += (input.brake - this.smoothedBrake) * Math.min(1, brakeRate * dt);
 
@@ -1284,7 +1324,8 @@ export class VehiclePhysicsEngine {
     const absSpeedMs = Math.hypot(this.vel.x, this.vel.z);
     const absSpeedKmh = absSpeedMs * 3.6;
 
-    // Speed-progressive steering: full maneuver lock <= 25 km/h, kinematic lateral-accel cap above
+    // Speed-progressive steering: full maneuver lock <= 25 km/h, kinematic lateral-accel cap above for keyboard/touch.
+    // Analog gamepad stick gives direct thumb control without artificial speed lock cuts or keyboard slew-in lag.
     const steerSlewIn =
       3.80 - 1.80 * Math.max(0, Math.min(1, (absSpeedKmh - 25) / 80));
     const returnHighFrac = Math.max(0, Math.min(1, (absSpeedKmh - 28) / 82));
@@ -1297,8 +1338,9 @@ export class VehiclePhysicsEngine {
     const isCountersteeringSlide =
       Math.abs(latSlipForSteer) > 0.075 &&
       (targetSteer * latSlipForSteer > 0.015 || this.smoothedSteer * latSlipForSteer > 0.015);
-    const steerRate =
-      isCountersteeringSlide
+    const steerRate = input.analogSteer
+      ? 32.0
+      : isCountersteeringSlide
         ? Math.max(4.6, steerSlewIn * 2.0)
         : Math.abs(targetSteer) > Math.abs(this.smoothedSteer) &&
           Math.sign(targetSteer) === Math.sign(this.smoothedSteer)
@@ -1322,8 +1364,9 @@ export class VehiclePhysicsEngine {
     const countersteerMargin = isCountersteeringSlide
       ? Math.min(0.32, (Math.abs(latSlipForSteer) - 0.055) * 0.95)
       : 0;
-    const effectiveMaxSteer =
-      absSpeedKmh <= 25
+    const effectiveMaxSteer = input.analogSteer
+      ? baseMaxSteerRad
+      : absSpeedKmh <= 25
         ? baseMaxSteerRad
         : Math.max(0.08, Math.min(baseMaxSteerRad, safeSteer + countersteerMargin));
     const centerSteerRad = -this.smoothedSteer * effectiveMaxSteer;
@@ -1373,6 +1416,7 @@ export class VehiclePhysicsEngine {
         serviceBrake = Math.max(serviceBrake, input.throttle);
         if (Math.abs(forwardSpeedMs) < 0.65) {
           this.gear = 1;
+          this.shiftCooldownTimer = 0;
         }
       } else {
         driveThrottle = this.smoothedBrake;
@@ -1386,6 +1430,7 @@ export class VehiclePhysicsEngine {
         !this.brakeStopHoldActive
       ) {
         this.gear = -1;
+        this.shiftCooldownTimer = 0;
         driveThrottle = this.smoothedBrake;
         serviceBrake = 0;
       }
@@ -1440,13 +1485,24 @@ export class VehiclePhysicsEngine {
       currentGear: this.gear,
       wheelCheckRpm: shiftCheckRpm,
       speedKmh: absSpeedKmh,
-      throttle: this.gear >= 1 ? Math.max(driveThrottle, input.throttle) : driveThrottle,
+      throttle: this.gear >= 1 ? input.throttle : driveThrottle,
       brake: serviceBrake,
       cooldownRemainingSec: this.shiftCooldownTimer,
     });
     if (shiftDecision.shifted) {
+      const prevGear = this.gear;
+      const mode = setup.shiftMode ?? 'standard';
       this.gear = shiftDecision.nextGear;
-      this.shiftCooldownTimer = 0.26;
+      if (shiftDecision.nextGear > prevGear) {
+        // Tactile upshift torque cut (faster in Sport DCT, smoother in Eco)
+        this.shiftCutTotal = mode === 'sport' ? 0.08 : mode === 'eco' ? 0.16 : 0.12;
+        this.shiftCutTimer = this.shiftCutTotal;
+        this.shiftCooldownTimer = 0.28;
+      } else {
+        // Crisp downshift rev-match blip window
+        this.shiftRevMatchTimer = mode === 'sport' ? 0.18 : 0.14;
+        this.shiftCooldownTimer = 0.30;
+      }
     } else if (engineSpec.singleSpeed && this.gear !== -1) {
       this.gear = 1;
     }
@@ -1549,16 +1605,18 @@ export class VehiclePhysicsEngine {
     );
 
     const effectiveDriveThrottle = this.engineStalled ? 0 : driveThrottle * espTorqueScale;
+    const isLaunchGear = this.gear === 1 || this.gear === -1;
+    const launchSlipFade = isLaunchGear ? Math.max(0, 1 - absSpeedKmh / 34) : 0;
     const launchThrottleRamp =
       effectiveDriveThrottle <= 0.45
         ? effectiveDriveThrottle * 1100
         : effectiveDriveThrottle * 1100 +
-          Math.pow((effectiveDriveThrottle - 0.45) / 0.55, 1.35) *
-            Math.min(1400, (setup.powerHp / 260) * 1150);
+          Math.pow((effectiveDriveThrottle - 0.45) / 0.55, 1.15) *
+            Math.min(2600, 1350 + (setup.powerHp / 260) * 1100);
     const launchClutchAdd =
-      setup.engineType === 'electric' || this.engineStalled
+      setup.engineType === 'electric' || this.engineStalled || launchSlipFade <= 0
         ? 0
-        : launchThrottleRamp * Math.max(0.75, tcsTorqueScale) * pt.rpmScale;
+        : launchThrottleRamp * Math.pow(launchSlipFade, 0.72) * Math.max(0.75, tcsTorqueScale) * pt.rpmScale;
 
     if (this.engineStalled) {
       this.rpm += (0 - this.rpm) * Math.min(1, 5.0 * dt);
@@ -1567,7 +1625,8 @@ export class VehiclePhysicsEngine {
         pt.redlineRpm,
         Math.max(rawEngineRpm, engineSpec.idleRpm + launchClutchAdd)
       );
-      this.rpm += (targetRpm - this.rpm) * Math.min(1, 14 * cylSpec.revResponseMult * dt);
+      const revRate = this.shiftRevMatchTimer > 0 ? 28 : 14 * cylSpec.revResponseMult;
+      this.rpm += (targetRpm - this.rpm) * Math.min(1, revRate * dt);
     }
 
     // Turbocharger Pressure (Boost Bar) & Turbo Lag Simulation
@@ -1628,19 +1687,26 @@ export class VehiclePhysicsEngine {
       pt.topSpeedCapKmh !== null && forwardSpeedMs > 0
         ? Math.max(0, Math.min(1, 1 - (absSpeedKmh - (pt.topSpeedCapKmh - 4)) / 6))
         : 1;
+    const shiftCutScale =
+      this.shiftCutTimer > 0 && !engineSpec.singleSpeed
+        ? 0.08 + 0.92 * Math.max(0, 1 - this.shiftCutTimer / Math.max(0.05, this.shiftCutTotal)) * 0.25
+        : 1.0;
     const engineTorque = this.engineStalled
       ? 0
       : (computeEngineTorqueNm(setup.engineType, setup.powerHp, normalizedRpm, this.boostBar) / pt.rpmScale) *
         airPowerMult *
         damagePowerMult *
         effectiveDriveThrottle *
-        softSpeedLimiterScale;
+        softSpeedLimiterScale *
+        shiftCutScale;
 
     // Engine braking / Electric regenerative braking on throttle lift-off
     const engBrakeMult = Math.max(0.4, Math.min(1.8, setup.brakes?.engineBrakingMult ?? 1.0));
     let engineBrakingTorque = 0;
     if ((driveThrottle < 0.08 || this.engineStalled) && Math.abs(drivenAvgOmega) > 1.5) {
       const coastBlend = this.engineStalled ? 1 : Math.min(1, (0.08 - driveThrottle) / 0.05);
+      // Automatic torque converter / clutch slips gently at walking speed (<= ~10 km/h) so unbraked cars roll naturally on hills
+      const engBrakeEngage = Math.min(1, Math.max(0, (Math.abs(drivenAvgOmega) - 1.5) / 6.5));
       if (setup.engineType === 'electric' && !this.engineStalled) {
         const regenScale = Math.min(1, absSpeedMs / 5.0);
         engineBrakingTorque =
@@ -1652,13 +1718,29 @@ export class VehiclePhysicsEngine {
           pt.rpmScale;
       } else if (setup.engineType !== 'electric') {
         const cylFrictionScale = 0.85 + 0.15 * cylSpec.consumptionMult;
+        const isDieselEng = setup.engineType === 'diesel' || setup.engineType === 'diesel_na';
+        const peakPowerRpmRef = Math.max(1800, pt.redlineRpm * (isDieselEng ? 0.85 : 0.88));
+        const ratedTorqueNm = (setup.powerHp * 735.5) / ((peakPowerRpmRef * 2 * Math.PI) / 60);
+        const rpmFrac = Math.max(
+          0,
+          Math.min(1, (this.rpm - engineSpec.idleRpm) / Math.max(1000, pt.redlineRpm - engineSpec.idleRpm))
+        );
+        const exhaustBrakeMult =
+          isDieselEng && setup.bodyType === 'camion'
+            ? 1.12
+            : isDieselEng && setup.bodyType === 'furgone'
+              ? 1.06
+              : 1.0;
+        const baseCoeff = isDieselEng ? 0.18 + 0.28 * rpmFrac : 0.14 + 0.22 * rpmFrac;
         engineBrakingTorque =
-          (-Math.sign(drivenAvgOmega) *
-            (16 + 0.005 * normalizedRpm) *
-            engBrakeMult *
-            cylFrictionScale *
-            coastBlend) /
-          pt.rpmScale;
+          -Math.sign(drivenAvgOmega) *
+          ratedTorqueNm *
+          baseCoeff *
+          exhaustBrakeMult *
+          engBrakeMult *
+          cylFrictionScale *
+          coastBlend *
+          engBrakeEngage;
       }
     }
 
@@ -1680,7 +1762,7 @@ export class VehiclePhysicsEngine {
             ? Math.min(190 * engBrakeMult, serviceBrake * 190 * engBrakeMult)
             : 0;
         const totalRegenWheelTorque =
-          Math.abs(engineBrakingTorque) * Math.abs(activeRatio) * 0.42 + serviceRegenTorque;
+          Math.abs(engineBrakingTorque) * Math.abs(activeRatio) * 0.85 + serviceRegenTorque;
         const mechRegenKw = Math.min(
           setup.powerHp * 0.7355 * 0.45,
           (totalRegenWheelTorque * Math.abs(drivenAvgOmega)) / 1000
@@ -1698,21 +1780,29 @@ export class VehiclePhysicsEngine {
         this.electricPowerPct += (targetPct - this.electricPowerPct) * Math.min(1, 10 * dt);
       } else {
         this.electricPowerPct = 0;
-        const ratedKw = setup.powerHp * 0.7355;
-        const idleFrictionKw =
-          ratedKw *
-          (0.016 + 0.032 * (this.rpm / Math.max(1000, pt.redlineRpm))) *
-          cylSpec.consumptionMult;
-        const bsfcLPerKwh =
-          setup.engineType === 'diesel'
-            ? 0.225
-            : setup.engineType === 'diesel_na'
-              ? 0.238
-              : setup.engineType === 'petrol_turbo'
-                ? 0.285 + Math.max(0, this.boostBar) * 0.042
-                : 0.295 + (normalizedRpm > 6200 ? 0.032 : 0);
-        const cylFuelScale = 0.62 + 0.38 * cylSpec.consumptionMult;
-        ratePerHour = Math.max(0.45, (shaftPowerKw + idleFrictionKw) * bsfcLPerKwh * cylFuelScale);
+        const overrunFuelCutoff =
+          driveThrottle < 0.03 &&
+          this.rpm > engineSpec.idleRpm + 450 &&
+          absSpeedMs > 2.5;
+        if (overrunFuelCutoff) {
+          ratePerHour = 0;
+        } else {
+          const ratedKw = setup.powerHp * 0.7355;
+          const idleFrictionKw =
+            ratedKw *
+            (0.016 + 0.032 * (this.rpm / Math.max(1000, pt.redlineRpm))) *
+            cylSpec.consumptionMult;
+          const bsfcLPerKwh =
+            setup.engineType === 'diesel'
+              ? 0.225
+              : setup.engineType === 'diesel_na'
+                ? 0.238
+                : setup.engineType === 'petrol_turbo'
+                  ? 0.285 + Math.max(0, this.boostBar) * 0.042
+                  : 0.295 + (normalizedRpm > 6200 ? 0.032 : 0);
+          const cylFuelScale = 0.62 + 0.38 * cylSpec.consumptionMult;
+          ratePerHour = Math.max(0.45, (shaftPowerKw + idleFrictionKw) * bsfcLPerKwh * cylFuelScale);
+        }
       }
 
       if (!setup.infiniteFuel) {
@@ -1738,7 +1828,7 @@ export class VehiclePhysicsEngine {
         : 0;
 
     const totalAxleDriveTorque =
-      engineTorque * activeRatio * 0.90 + engineBrakingTorque * Math.abs(activeRatio) * 0.42;
+      engineTorque * activeRatio * 0.90 + engineBrakingTorque * Math.abs(activeRatio) * 0.85;
 
     // Compute per-wheel drive torque with axle Differential behavior (Open / LSD / Locked)
     const driveTorqueByWheel: Record<AllWheelId, number> = {
@@ -2044,7 +2134,7 @@ export class VehiclePhysicsEngine {
       const isWheelBraked = serviceBrake > 0.08 || isHandbrakeWheel;
       const isPunctured = this.damageEnabled && this.puncturedWheels.has(id);
       const commercialGripScale =
-        (setup.bodyType === 'camion' ? 0.84 : setup.bodyType === 'furgone' ? 0.90 : 1.0) *
+        (setup.bodyType === 'camion' ? 0.79 : setup.bodyType === 'furgone' ? 0.90 : 1.0) *
         (isPunctured ? 0.32 : 1.0);
       const tireOut = solveTireForces({
         normalLoadN,
@@ -2160,8 +2250,26 @@ export class VehiclePhysicsEngine {
         espBrake +
         (isHandbrakeWheel ? 5400 * massRatio * brakeRadiusFactor : 0);
       const reactionTorque = -tireOut.forceLongitudinalN * cfg.radius;
-
-      wr.omega += ((driveTorque + reactionTorque) / cfg.inertia) * dt;
+      // Include reflected engine/flywheel rotational inertia on driven wheels in lower gears
+      // so explicit Euler substeps don't artificially spike wheel speed & trip false TCS cuts
+      const reflectedInertia =
+        cfg.driveShare > 0 && drivenWeightSum > 0
+          ? Math.min(4.8, 0.045 * activeRatio * activeRatio * (cfg.driveShare / drivenWeightSum))
+          : 0;
+      const effectiveWheelInertia = cfg.inertia + reflectedInertia;
+      const omegaAfterDrive = wr.omega + (driveTorque / effectiveWheelInertia) * dt;
+      const targetGroundOmega = wheelLongVel / Math.max(0.1, cfg.radius);
+      const deltaReaction = (reactionTorque / effectiveWheelInertia) * dt;
+      const slipOmega = omegaAfterDrive - targetGroundOmega;
+      if (
+        Math.abs(slipOmega) > 1e-4 &&
+        Math.sign(deltaReaction) === -Math.sign(slipOmega) &&
+        Math.abs(deltaReaction) > Math.abs(slipOmega)
+      ) {
+        wr.omega = targetGroundOmega;
+      } else {
+        wr.omega = omegaAfterDrive + deltaReaction;
+      }
 
       if (maxBrakeTorque > 0) {
         const brakeDelta = (maxBrakeTorque / cfg.inertia) * dt;
@@ -2613,39 +2721,41 @@ export class VehiclePhysicsEngine {
     let wallImpactSpeed = 0;
     let wallNormalX = 0;
     let wallNormalZ = 0;
-    if (this.pos.x > bound) {
-      this.pos.x = bound;
-      if (this.vel.x > wallImpactSpeed) {
-        wallImpactSpeed = this.vel.x;
-        wallNormalX = -1;
-        wallNormalZ = 0;
+    if (!(this.unboundedWorld && this.customGroundSampler && !this.customTrack)) {
+      if (this.pos.x > bound) {
+        this.pos.x = bound;
+        if (this.vel.x > wallImpactSpeed) {
+          wallImpactSpeed = this.vel.x;
+          wallNormalX = -1;
+          wallNormalZ = 0;
+        }
+        this.vel.x = Math.min(0, this.vel.x) * -0.18;
+      } else if (this.pos.x < -bound) {
+        this.pos.x = -bound;
+        if (-this.vel.x > wallImpactSpeed) {
+          wallImpactSpeed = -this.vel.x;
+          wallNormalX = 1;
+          wallNormalZ = 0;
+        }
+        this.vel.x = Math.max(0, this.vel.x) * -0.18;
       }
-      this.vel.x = Math.min(0, this.vel.x) * -0.18;
-    } else if (this.pos.x < -bound) {
-      this.pos.x = -bound;
-      if (-this.vel.x > wallImpactSpeed) {
-        wallImpactSpeed = -this.vel.x;
-        wallNormalX = 1;
-        wallNormalZ = 0;
+      if (this.pos.z > bound) {
+        this.pos.z = bound;
+        if (this.vel.z > wallImpactSpeed) {
+          wallImpactSpeed = this.vel.z;
+          wallNormalX = 0;
+          wallNormalZ = -1;
+        }
+        this.vel.z = Math.min(0, this.vel.z) * -0.18;
+      } else if (this.pos.z < -bound) {
+        this.pos.z = -bound;
+        if (-this.vel.z > wallImpactSpeed) {
+          wallImpactSpeed = -this.vel.z;
+          wallNormalX = 0;
+          wallNormalZ = 1;
+        }
+        this.vel.z = Math.max(0, this.vel.z) * -0.18;
       }
-      this.vel.x = Math.max(0, this.vel.x) * -0.18;
-    }
-    if (this.pos.z > bound) {
-      this.pos.z = bound;
-      if (this.vel.z > wallImpactSpeed) {
-        wallImpactSpeed = this.vel.z;
-        wallNormalX = 0;
-        wallNormalZ = -1;
-      }
-      this.vel.z = Math.min(0, this.vel.z) * -0.18;
-    } else if (this.pos.z < -bound) {
-      this.pos.z = -bound;
-      if (-this.vel.z > wallImpactSpeed) {
-        wallImpactSpeed = -this.vel.z;
-        wallNormalX = 0;
-        wallNormalZ = 1;
-      }
-      this.vel.z = Math.max(0, this.vel.z) * -0.18;
     }
 
     if (this.damageEnabled && wallImpactSpeed >= 4.5) {

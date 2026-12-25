@@ -580,13 +580,11 @@ function appendDoubleSidedAtlasQuad(
  * - 1 single batched thin pole THREE.Mesh (only if there are isolated signs)
  * Shown only in 'circuit' and 'rally' scenarios (hidden in 'track').
  */
-export function buildPoiSignsGroup(
-  compiled: CompiledRealWorldTrack,
+export function buildPoiSignsFromPlacements(
+  placements: PoiSignPlacement[],
   maxAnisotropy: number,
   onDisposableTexture?: (tex: THREE.Texture) => void
 ): THREE.Group | null {
-  if (compiled.scenario === 'track') return null;
-  const placements = computePoiSignPlacements(compiled);
   if (placements.length === 0) return null;
 
   const group = new THREE.Group();
@@ -710,6 +708,16 @@ export function buildPoiSignsGroup(
   }
 
   return group;
+}
+
+export function buildPoiSignsGroup(
+  compiled: CompiledRealWorldTrack,
+  maxAnisotropy: number,
+  onDisposableTexture?: (tex: THREE.Texture) => void
+): THREE.Group | null {
+  if (compiled.scenario === 'track') return null;
+  const placements = computePoiSignPlacements(compiled);
+  return buildPoiSignsFromPlacements(placements, maxAnisotropy, onDisposableTexture);
 }
 
 /**

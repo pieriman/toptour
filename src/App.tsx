@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  Gamepad2,
   GraduationCap,
   Hammer,
   LayoutGrid,
@@ -28,6 +29,10 @@ import {
   saveAudioMixerSettings,
   type AudioMixerSettings,
 } from './audio/audioMixer';
+import {
+  DISCONNECTED_GAMEPAD_STATUS,
+  type GamepadStatus,
+} from './input/gamepadAndInputModel';
 import { AudioMixerPopover } from './components/AudioMixerPopover';
 import {
   DEFAULT_ENVIRONMENT_CONFIG,
@@ -190,7 +195,11 @@ import {
   type TrackSceneryItem,
   type TrackTerrainProfile,
 } from './tracks/trackModel';
-import { PRESET_MIXED_CIRCUIT, cloneTrack } from './tracks/trackPresets';
+import {
+  PRESET_CONNECTED_TEST_TRACK,
+  PRESET_MIXED_CIRCUIT,
+  cloneTrack,
+} from './tracks/trackPresets';
 import {
   deleteTrackFromStorage,
   exportTrackToJson,
@@ -200,7 +209,14 @@ import {
   resolveTrackSaveTarget,
   saveTrackToStorage,
 } from './tracks/trackStorage';
+import { FreeRoamPicker, type FreeRoamLaunchRequest } from './components/FreeRoamPicker';
+import { GpsNavigator2D } from './components/GpsNavigator2D';
 import { RealMapPicker } from './realMaps/RealMapPicker';
+import { fetchRealWorldWeather } from './realMaps/realMapExtractor';
+import type {
+  FreeRoamGpsSnapshot,
+  FreeRoamStatus,
+} from './realMaps/freeRoamEngine';
 import {
   deleteSavedRealWorldTrack,
   hydrateRealWorldTracksFromIndexedDB,
@@ -292,6 +308,26 @@ export default function App() {
   const [realWeatherSyncEnabled, setRealWeatherSyncEnabled] = useState<boolean>(true);
   const [realTrackNav, setRealTrackNav] = useState<RealTrackNavSnapshot | null>(null);
   const [realTrackSaveFlash, setRealTrackSaveFlash] = useState<string | null>(null);
+  const [freeRoamPickerOpen, setFreeRoamPickerOpen] = useState<boolean>(false);
+  const [freeRoamTarget, setFreeRoamTarget] = useState<FreeRoamLaunchRequest | null>(null);
+  const [freeRoamRepositionSignal, setFreeRoamRepositionSignal] = useState<number>(0);
+  const [freeRoamTeleportTarget, setFreeRoamTeleportTarget] = useState<{
+    x: number;
+    z: number;
+    nonce: number;
+  } | null>(null);
+  const [freeRoamGpsSnapshot, setFreeRoamGpsSnapshot] = useState<FreeRoamGpsSnapshot | null>(null);
+  const [freeRoamStatus, setFreeRoamStatus] = useState<FreeRoamStatus>({
+    phase: 'idle',
+    loadedChunks: 0,
+    loadingChunks: 0,
+  });
+  const [freeRoamOrigin, setFreeRoamOrigin] = useState<{
+    lat: number;
+    lon: number;
+    baseElevationM: number;
+  } | null>(null);
+  const [gpsExpanded, setGpsExpanded] = useState<boolean>(false);
   const [roadImperfections, setRoadImperfections] = useState<RoadImperfectionSettings>(
     DEFAULT_ROAD_IMPERFECTION_SETTINGS
   );
@@ -409,6 +445,8 @@ export default function App() {
   const [leaderboardTrackTarget, setLeaderboardTrackTarget] = useState<CustomTrack | null>(null);
   const [pauseMenuOpen, setPauseMenuOpen] = useState<boolean>(false);
   const [simPaused, setSimPaused] = useState<boolean>(false);
+  const [gamepadStatus, setGamepadStatus] = useState<GamepadStatus>(DISCONNECTED_GAMEPAD_STATUS);
+  const [connectedTestTrackActive, setConnectedTestTrackActive] = useState<boolean>(false);
   const [timeAttackLaunchState, setTimeAttackLaunchState] = useState<
     'staging' | 'countdown_and_race' | 'running_next_lap' | 'finished'
   >('countdown_and_race');
@@ -551,7 +589,7 @@ export default function App() {
 
   // Manual Pause / Options Menu toggle via Escape key
   useEffect(() => {
-    if (!simActive || activeStudioView !== 'none' || realMapOpen) return;
+    if (!simActive || activeStudioView !== 'none' || realMapOpen || freeRoamPickerOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Escape' || e.repeat) return;
       const activeTag = document.activeElement?.tagName;
@@ -570,7 +608,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [simActive, activeStudioView, realMapOpen]);
+  }, [simActive, activeStudioView, realMapOpen, freeRoamPickerOpen]);
 
   // Quick Pause toggle via P key (freezes physics/timer/audio without opening modal)
   useEffect(() => {
@@ -579,6 +617,7 @@ export default function App() {
       appMode === 'track_editor' ||
       activeStudioView !== 'none' ||
       realMapOpen ||
+      freeRoamPickerOpen ||
       pauseMenuOpen ||
       leaderboardTrackTarget !== null ||
       pendingEditorLeaveAction !== null
@@ -601,10 +640,36 @@ export default function App() {
     appMode,
     activeStudioView,
     realMapOpen,
+    freeRoamPickerOpen,
     pauseMenuOpen,
     leaderboardTrackTarget,
     pendingEditorLeaveAction,
   ]);
+
+  // Toggle expanded 2D Heading-Up GPS navigator in Free Roam via N key (avoids conflict with M Ambiente)
+  useEffect(() => {
+    if (
+      !simActive ||
+      appMode !== 'free_roam' ||
+      activeStudioView !== 'none' ||
+      realMapOpen ||
+      freeRoamPickerOpen ||
+      pauseMenuOpen
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyN' || e.repeat) return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
+        return;
+      }
+      e.preventDefault();
+      setGpsExpanded((prev) => !prev);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [simActive, appMode, activeStudioView, realMapOpen, freeRoamPickerOpen, pauseMenuOpen]);
 
   const handleToggleSimPause = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) {
@@ -834,10 +899,70 @@ export default function App() {
       if (next && activeRealWorldTrack?.weather) {
         const patch = realWeatherToEnvironmentConfig(activeRealWorldTrack.weather);
         setEnvironmentConfig((cur) => ({ ...cur, ...patch }));
+      } else if (next && appMode === 'free_roam' && freeRoamOrigin) {
+        void fetchRealWorldWeather(freeRoamOrigin.lat, freeRoamOrigin.lon).then((w) => {
+          if (w) {
+            const patch = realWeatherToEnvironmentConfig(w);
+            setEnvironmentConfig((cur) => ({ ...cur, ...patch }));
+          }
+        });
       }
       return next;
     });
-  }, [activeRealWorldTrack]);
+  }, [activeRealWorldTrack, appMode, freeRoamOrigin]);
+
+  const handleToggleSolarRealTime = useCallback(() => {
+    setEnvironmentConfig((cur) => ({
+      ...cur,
+      lightingMode: cur.lightingMode === 'live' ? 'standard' : 'live',
+    }));
+  }, []);
+
+  const handleFreeRoamWorldUpdate = useCallback(
+    (snapshot: FreeRoamGpsSnapshot | null, status: FreeRoamStatus) => {
+      setFreeRoamGpsSnapshot(snapshot);
+      setFreeRoamStatus(status);
+    },
+    []
+  );
+
+  const handleRepositionNearestRoad = useCallback(() => {
+    setFreeRoamRepositionSignal((n) => n + 1);
+  }, []);
+
+  const handleLaunchFreeRoam = useCallback(
+    (target: Omit<FreeRoamLaunchRequest, 'nonce'>) => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      const nextNonce = Date.now();
+      setFreeRoamTarget({
+        label: target.label,
+        lat: target.lat,
+        lon: target.lon,
+        nonce: nextNonce,
+      });
+      setFreeRoamPickerOpen(false);
+      setRealMapOpen(false);
+      setPauseMenuOpen(false);
+      setSimPaused(false);
+      setActiveStudioView('none');
+      setEnvOpen(false);
+      setLapBanner(null);
+      setGpsExpanded(false);
+      setAppMode('free_roam');
+      setSimActive(true);
+      if (realWeatherSyncEnabled) {
+        void fetchRealWorldWeather(target.lat, target.lon).then((w) => {
+          if (w) {
+            const patch = realWeatherToEnvironmentConfig(w);
+            setEnvironmentConfig((cur) => ({ ...cur, ...patch }));
+          }
+        });
+      }
+    },
+    [realWeatherSyncEnabled]
+  );
 
   const handleSaveActiveRealWorldTrack = useCallback(() => {
     if (!activeRealWorldTrack) return;
@@ -1120,6 +1245,15 @@ export default function App() {
     setVehicleSetup((prev) => ({ ...prev, shiftMode }));
   }, []);
 
+  const handleCycleShiftMode = useCallback((dir: 1 | -1 = 1) => {
+    const order: ShiftMode[] = ['eco', 'standard', 'sport'];
+    setVehicleSetup((prev) => {
+      const idx = Math.max(0, order.indexOf(prev.shiftMode ?? 'standard'));
+      const next = order[(idx + dir + order.length) % order.length];
+      return { ...prev, shiftMode: next };
+    });
+  }, []);
+
   const handleRefuelVehicle = useCallback(() => {
     setRefuelSignal((n) => n + 1);
   }, []);
@@ -1255,7 +1389,8 @@ export default function App() {
     mobileControlsActive &&
     appMode !== 'track_editor' &&
     activeStudioView === 'none' &&
-    !realMapOpen;
+    !realMapOpen &&
+    !freeRoamPickerOpen;
 
   const {
     gyroStatus,
@@ -2400,16 +2535,39 @@ export default function App() {
   const isTimeAttackMode = appMode === 'time_attack';
   const isAcademyMode = appMode === 'academy';
   const isRealWorldDriveMode = appMode === 'real_world_drive';
+  const isFreeRoamMode = appMode === 'free_roam';
   const currentStreetName = useMemo(() => {
     if (!simActive) return null;
+    if (isFreeRoamMode) {
+      return freeRoamGpsSnapshot?.currentStreetName ?? freeRoamTarget?.label ?? null;
+    }
     if (isUsingRealWorldTrack) {
       return realTrackNav?.streetName ?? null;
+    }
+    if (appMode === 'proving_ground' && connectedTestTrackActive) {
+      return findTrackStreetNameAt(
+        PRESET_CONNECTED_TEST_TRACK,
+        telemetry.posX,
+        telemetry.posZ
+      );
     }
     if (appMode !== 'track_drive' && appMode !== 'time_attack') {
       return null;
     }
     return findTrackStreetNameAt(customTrack, telemetry.posX, telemetry.posZ);
-  }, [simActive, isUsingRealWorldTrack, realTrackNav, appMode, customTrack, telemetry.posX, telemetry.posZ]);
+  }, [
+    simActive,
+    isFreeRoamMode,
+    freeRoamGpsSnapshot,
+    freeRoamTarget,
+    isUsingRealWorldTrack,
+    realTrackNav,
+    appMode,
+    connectedTestTrackActive,
+    customTrack,
+    telemetry.posX,
+    telemetry.posZ,
+  ]);
   const bestLapSecForTrack =
     currentTrackDualRecords.absoluteRecord?.bestLapSec ??
     findRecordForTrackLayout(timeAttackRecords, activeTimingTrackId, currentTrackLayoutHash)
@@ -2448,7 +2606,7 @@ export default function App() {
     <main className="relative w-full h-full overflow-hidden bg-[#0b0e14]">
       <SimulationCanvas
         simActive={simActive}
-        suspendLoop={activeStudioView !== 'none' || realMapOpen}
+        suspendLoop={activeStudioView !== 'none' || realMapOpen || freeRoamPickerOpen}
         paused={pauseMenuOpen || simPaused}
         appMode={appMode}
         graphicStyle={graphicStyle}
@@ -2503,6 +2661,9 @@ export default function App() {
         academyConfig={academyConfig}
         academyFinishSignal={academyFinishSignal}
         realWorldTrack={activeRealWorldTrack}
+        freeRoamTarget={freeRoamTarget}
+        freeRoamRepositionSignal={freeRoamRepositionSignal}
+        freeRoamTeleportTarget={freeRoamTeleportTarget}
         roadImperfections={roadImperfections}
         showPoiSigns={showPoiSigns}
         virtualInputRef={virtualInputRef}
@@ -2514,6 +2675,8 @@ export default function App() {
         onAcademyState={setAcademyRuntime}
         onAcademyCompleted={handleAcademyCompleted}
         onRealTrackNavUpdate={setRealTrackNav}
+        onFreeRoamWorldUpdate={handleFreeRoamWorldUpdate}
+        onFreeRoamOriginChange={setFreeRoamOrigin}
         onNightRecommendChange={handleNightRecommendChange}
         onToggleCamera={handleToggleCamera}
         onResetVehicle={handleResetVehicle}
@@ -2527,6 +2690,10 @@ export default function App() {
         onToggleAbs={handleToggleAbs}
         onToggleTcs={handleToggleTcs}
         onToggleEsp={handleToggleEsp}
+        onTogglePause={handleToggleSimPause}
+        onCycleShiftMode={handleCycleShiftMode}
+        onGamepadStatusChange={setGamepadStatus}
+        onConnectedTestTrackActiveChange={setConnectedTestTrackActive}
         onEditorAction={handleEditorAction}
         onEditorRotate={handleEditorRotate}
         onEditorMirror={handleEditorMirror}
@@ -2555,7 +2722,7 @@ export default function App() {
           leaderboardEntries={leaderboardEntries}
           ghostsById={ghostsById}
           academyProgress={academyProgress}
-          externalOverlayOpen={activeStudioView !== 'none' || realMapOpen}
+          externalOverlayOpen={activeStudioView !== 'none' || realMapOpen || freeRoamPickerOpen}
           realWorldDraftCount={realWorldDraftCount}
           realWorldTracks={savedRealWorldTracks}
           onEnterFreeLab={handleEnterFreeLab}
@@ -2565,6 +2732,7 @@ export default function App() {
             setActiveRealWorldTrack(null);
             setRealMapOpen(true);
           }}
+          onOpenFreeRoam={() => setFreeRoamPickerOpen(true)}
           onLaunchTimeAttack={handleLaunchTimeAttack}
           onLaunchTrackDrive={handleLaunchTrackDriveFromMenu}
           onLaunchRealWorldTimeAttack={handleLaunchRealWorldTimeAttack}
@@ -3295,6 +3463,37 @@ export default function App() {
                   <span>Piazzale</span>
                 </button>
               </>
+            ) : isFreeRoamMode ? (
+              <>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-free-roam-reposition"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    handleRepositionNearestRoad();
+                  }}
+                  title="Riposiziona sulla strada più vicina [R]"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-sky-500/90 hover:bg-sky-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  <span>Strada [R]</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-free-roam-change-location"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setFreeRoamPickerOpen(true);
+                  }}
+                  title="Cambia località Mondo Reale"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500/90 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                >
+                  <Flag className="w-3.5 h-3.5" />
+                  <span>Località</span>
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -3323,16 +3522,23 @@ export default function App() {
               headlightsOn={headlightsOn}
               hudVisible={hudMode === 'extended'}
               solarLatDeg={
-                isUsingRealWorldTrack && activeRealWorldTrack
-                  ? activeRealWorldTrack.originLat
-                  : undefined
+                isFreeRoamMode && freeRoamOrigin
+                  ? freeRoamOrigin.lat
+                  : isUsingRealWorldTrack && activeRealWorldTrack
+                    ? activeRealWorldTrack.originLat
+                    : undefined
               }
               solarLonDeg={
-                isUsingRealWorldTrack && activeRealWorldTrack
-                  ? activeRealWorldTrack.originLon
-                  : undefined
+                isFreeRoamMode && freeRoamOrigin
+                  ? freeRoamOrigin.lon
+                  : isUsingRealWorldTrack && activeRealWorldTrack
+                    ? activeRealWorldTrack.originLon
+                    : undefined
               }
-              isRealTrackGps={Boolean(isUsingRealWorldTrack && activeRealWorldTrack)}
+              isRealTrackGps={Boolean(
+                (isFreeRoamMode && freeRoamOrigin) ||
+                  (isUsingRealWorldTrack && activeRealWorldTrack)
+              )}
               onChangeConfig={handleChangeEnvironmentManual}
               onCycleWipers={handleCycleWipers}
               onToggleHeadlights={handleToggleHeadlights}
@@ -3340,18 +3546,43 @@ export default function App() {
             />
           )}
 
-          {(isCustomDriveMode || isTimeAttackMode || isRealWorldDriveMode) && (
+          {(isCustomDriveMode ||
+            isTimeAttackMode ||
+            isRealWorldDriveMode ||
+            (appMode === 'proving_ground' && connectedTestTrackActive)) && (
             <TimeAttackHUD
               appMode={appMode}
-              trackName={activeTimingTrackName}
+              trackName={
+                appMode === 'proving_ground' && connectedTestTrackActive
+                  ? PRESET_CONNECTED_TEST_TRACK.name
+                  : activeTimingTrackName
+              }
               raceLiveState={raceLiveState}
-              activeGhost={resolvedTrackGhosts.activeGhost}
+              activeGhost={
+                appMode === 'proving_ground' ? null : resolvedTrackGhosts.activeGhost
+              }
               ghostMode={ghostMode}
-              hasAbsoluteGhost={resolvedTrackGhosts.absoluteGhost !== null}
-              hasSetupGhost={resolvedTrackGhosts.setupGhost !== null}
-              hasAbGhost={resolvedTrackGhosts.abGhost !== null}
-              bestAbsoluteLapSec={bestLapSecForTrack}
-              bestSetupLapSec={bestSetupLapSecForTrack}
+              hasAbsoluteGhost={
+                appMode === 'proving_ground' ? false : resolvedTrackGhosts.absoluteGhost !== null
+              }
+              hasSetupGhost={
+                appMode === 'proving_ground' ? false : resolvedTrackGhosts.setupGhost !== null
+              }
+              hasAbGhost={
+                appMode === 'proving_ground' ? false : resolvedTrackGhosts.abGhost !== null
+              }
+              bestAbsoluteLapSec={
+                appMode === 'proving_ground'
+                  ? findRecordForTrackLayout(
+                      timeAttackRecords,
+                      PRESET_CONNECTED_TEST_TRACK.id,
+                      computeTrackLayoutHash(PRESET_CONNECTED_TEST_TRACK)
+                    )?.bestLapSec ?? null
+                  : bestLapSecForTrack
+              }
+              bestSetupLapSec={
+                appMode === 'proving_ground' ? null : bestSetupLapSecForTrack
+              }
               abGhostLabel={resolvedTrackGhosts.abGhost?.setupLabel ?? null}
               garageOpen={activeStudioView !== 'none'}
               envOpen={envOpen}
@@ -3363,14 +3594,18 @@ export default function App() {
               onRetrySession={handleRetryRaceSession}
               onOpenLeaderboard={() =>
                 setLeaderboardTrackTarget(
-                  isUsingRealWorldTrack && activeRealWorldTrack
-                    ? createRealTrackMetadataProxy(activeRealWorldTrack)
-                    : cloneTrack(customTrack)
+                  appMode === 'proving_ground'
+                    ? cloneTrack(PRESET_CONNECTED_TEST_TRACK)
+                    : isUsingRealWorldTrack && activeRealWorldTrack
+                      ? createRealTrackMetadataProxy(activeRealWorldTrack)
+                      : cloneTrack(customTrack)
                 )
               }
               hasExtraTopRow={
                 isRealWorldDriveMode || (isTimeAttackMode && isUsingRealWorldTrack)
               }
+              connectedTestTrackActive={connectedTestTrackActive}
+              streetName={currentStreetName}
             />
           )}
 
@@ -3457,20 +3692,54 @@ export default function App() {
           />
 
           {!isAcademyMode && activeStudioView === 'none' && (
-            <TrackMinimap
-              appMode={appMode}
-              hudMode={hudMode}
-              customTrack={customTrack}
-              realWorldTrack={isUsingRealWorldTrack ? activeRealWorldTrack : null}
-              telemetry={telemetry}
-              raceLiveState={raceLiveState}
-              ghostVisible={ghostMode !== 'off'}
-              envOpen={envOpen}
-              streetName={currentStreetName}
-              rallyPaceNote={isUsingRealWorldTrack ? realTrackNav?.pacenote ?? null : null}
-              mobileControlsActive={mobileControlsActive}
-            />
+            isFreeRoamMode ? (
+              <GpsNavigator2D
+                snapshot={freeRoamGpsSnapshot}
+                hudMode={hudMode}
+                expanded={gpsExpanded}
+                onToggleExpand={() => setGpsExpanded((prev) => !prev)}
+                envOpen={envOpen}
+                mobileControlsActive={mobileControlsActive}
+                locationLabel={freeRoamTarget?.label}
+                onTeleportWorldXZ={(x, z) => {
+                  setGpsExpanded(false);
+                  setFreeRoamTeleportTarget({ x, z, nonce: Date.now() });
+                }}
+              />
+            ) : (
+              <TrackMinimap
+                appMode={appMode}
+                hudMode={hudMode}
+                customTrack={customTrack}
+                realWorldTrack={isUsingRealWorldTrack ? activeRealWorldTrack : null}
+                telemetry={telemetry}
+                raceLiveState={raceLiveState}
+                ghostVisible={ghostMode !== 'off'}
+                envOpen={envOpen}
+                streetName={currentStreetName}
+                rallyPaceNote={isUsingRealWorldTrack ? realTrackNav?.pacenote ?? null : null}
+                mobileControlsActive={mobileControlsActive}
+              />
+            )
           )}
+
+          {isFreeRoamMode &&
+            (freeRoamStatus.phase === 'loading' || freeRoamStatus.phase === 'error') &&
+            activeStudioView === 'none' &&
+            !freeRoamPickerOpen && (
+              <div
+                data-testid="free-roam-status-toast"
+                className={`fixed top-14 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3.5 py-1.5 rounded-xl border text-xs font-semibold shadow-xl backdrop-blur-sm ${
+                  freeRoamStatus.phase === 'error'
+                    ? 'bg-rose-950/92 border-rose-400/60 text-rose-100'
+                    : 'bg-[#0b1019]/92 border-emerald-400/50 text-emerald-100'
+                }`}
+              >
+                {freeRoamStatus.phase === 'error'
+                  ? freeRoamStatus.errorMessage ?? 'Errore nel caricamento della zona.'
+                  : 'Caricamento mappa e rilievi reali...'}
+              </div>
+            )}
 
           <MobileDrivingOverlay
             visible={
@@ -3481,6 +3750,7 @@ export default function App() {
               !envOpen &&
               activeStudioView === 'none' &&
               !realMapOpen &&
+              !freeRoamPickerOpen &&
               !isEditorMode
             }
             isPortrait={isPortrait}
@@ -3498,7 +3768,8 @@ export default function App() {
             !isCustomDriveMode &&
             !isTimeAttackMode &&
             !isAcademyMode &&
-            !isRealWorldDriveMode && (
+            !isRealWorldDriveMode &&
+            !isFreeRoamMode && (
               <SurfaceControlDock
                 config={surfaceConfig}
                 selectedSurface={selectedSurface}
@@ -3563,19 +3834,44 @@ export default function App() {
         />
       )}
 
+      {freeRoamPickerOpen && (
+        <FreeRoamPicker
+          realWeatherSyncEnabled={realWeatherSyncEnabled}
+          solarRealTimeActive={environmentConfig.lightingMode === 'live'}
+          onToggleRealWeather={handleToggleRealWeatherSync}
+          onToggleSolarRealTime={handleToggleSolarRealTime}
+          onLaunch={handleLaunchFreeRoam}
+          onClose={() => setFreeRoamPickerOpen(false)}
+        />
+      )}
+
+      {simActive && gamepadStatus.connected && !pauseMenuOpen && (
+        <div
+          data-testid="gamepad-connected-badge"
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none inline-flex items-center gap-1.5 rounded-lg bg-slate-950/75 border border-emerald-400/40 px-2.5 py-1 text-[10.5px] font-semibold text-emerald-100 shadow-lg backdrop-blur-sm"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+          <Gamepad2 className="w-3.5 h-3.5 text-emerald-300" />
+          <span>{gamepadStatus.label}</span>
+        </div>
+      )}
+
       {simActive && pauseMenuOpen && (
         <PauseMenuModal
           appMode={appMode}
           trackName={
-            isRealWorldDriveMode
-              ? activeRealWorldTrack?.config.name ?? customTrack.name
-              : customTrack.name
+            isFreeRoamMode
+              ? freeRoamTarget?.label ?? 'Mondo Reale'
+              : isRealWorldDriveMode
+                ? activeRealWorldTrack?.config.name ?? customTrack.name
+                : customTrack.name
           }
           academyLessonTitle={activeAcademyLesson.title}
           vehicleLabel={formatSetupGhostLabel(vehicleSetup)}
           mobileSettings={mobileSettings}
           mobileControlsActive={mobileControlsActive}
           gyroStatus={gyroStatus}
+          gamepadStatus={gamepadStatus}
           onChangeMobileSettings={handleChangeMobileSettings}
           onRecenterGyro={recenterGyro}
           onRequestGyroPermission={() => {
@@ -3626,6 +3922,23 @@ export default function App() {
               ? () => {
                   setPauseMenuOpen(false);
                   setRealMapOpen(true);
+                }
+              : undefined
+          }
+          onRepositionNearestRoad={
+            isFreeRoamMode
+              ? () => {
+                  setPauseMenuOpen(false);
+                  setSimPaused(false);
+                  handleRepositionNearestRoad();
+                }
+              : undefined
+          }
+          onOpenFreeRoamPicker={
+            isFreeRoamMode
+              ? () => {
+                  setPauseMenuOpen(false);
+                  setFreeRoamPickerOpen(true);
                 }
               : undefined
           }

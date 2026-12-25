@@ -816,8 +816,8 @@ function createSubtleWallTexture(
       ctx.fillStyle = 'rgba(110,98,84,0.08)';
       ctx.fillRect(0, fy, size, 2);
       for (let c = 0; c < cols; c++) {
-        const ww = 16;
-        const wh = 24;
+        const ww = 14;
+        const wh = 21;
         const wx = c * cw + (cw - ww) * 0.5;
         const wy = fy + (fh - wh) * 0.5;
         // Soft pale stone frame
@@ -855,10 +855,10 @@ function createSubtleWallTexture(
       ctx.fillStyle = 'rgba(95,88,78,0.12)';
       ctx.fillRect(0, fy + 6, size, 3);
 
-      // Clean slender balcony/window rhythm
+      // Clean slender balcony/window rhythm (proportional in narrow medieval alleys)
       for (let c = 0; c < cols; c++) {
-        const ww = 30;
-        const wh = 22;
+        const ww = 21;
+        const wh = 20;
         const wx = c * cw + (cw - ww) * 0.5;
         const wy = fy + 22;
         ctx.fillStyle = (f + c) % 3 === 0 ? '#657787' : '#566878';
@@ -1302,8 +1302,8 @@ export function buildArtOfRallyBuildingMeshes(params: {
       }
 
       let peakTopY = topY;
-      // Only top tower volume wears the sculpted gallery, belfry & spire
-      if (!b.isPart || b.heightM >= 22) {
+      // Only top tower volume with meaningful shaft height wears the sculpted gallery, belfry & spire
+      if (!b.isPart || (b.heightM >= 22 && b.heightM - b.minHeightM >= 12)) {
         const crownCol = limeCol.clone().multiplyScalar(0.99);
         const capCol = limeCol.clone().multiplyScalar(0.96);
         const crownH = addHistoricTowerCrown(
@@ -1518,7 +1518,7 @@ export function buildArtOfRallyBuildingMeshes(params: {
 
     // Default: 'apartment' (medium residential city block with horizontal bands & exact-polygon parapet)
     const flatGravelCol = new THREE.Color(0xb8b5ae);
-    const body = extrudeBuildingBody(b, wallCol, flatGravelCol, 13.0, 13.0, true);
+    const body = extrudeBuildingBody(b, wallCol, flatGravelCol, 14.0, 13.0, true);
     if (body) apartmentGeoms.push(body);
 
     // Raised parapet rim tracing the actual polygon edges + safe rooftop stair/elevator block

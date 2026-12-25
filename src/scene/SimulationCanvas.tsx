@@ -11,6 +11,7 @@ import {
   type SharedVirtualInputRefState,
 } from '../input/mobileControlsModel';
 import { VehicleInputManager } from '../input/vehicleControls';
+import type { GamepadStatus } from '../input/gamepadAndInputModel';
 import type { EnvironmentConfig, WiperMode } from '../physics/environment';
 import {
   DEFAULT_SOLAR_LAT_DEG,
@@ -115,6 +116,17 @@ import {
   queryRealTrackNavigationAt,
   type RealTrackNavSnapshot,
 } from '../realMaps/realTrackNavModel';
+import {
+  FreeRoamWorldEngine,
+  type FreeRoamGpsSnapshot,
+  type FreeRoamStatus,
+} from '../realMaps/freeRoamEngine';
+import {
+  PRESET_CONNECTED_TEST_TRACK,
+  TEST_TRACK_FEEDER,
+  createConnectedProvingGroundCollider,
+  createConnectedProvingGroundSampler,
+} from '../tracks/specialTestTracks';
 
 function isUsingRealWorldMode(
   mode: AppMode,
@@ -134,7 +146,8 @@ export type AppMode =
   | 'track_drive'
   | 'time_attack'
   | 'academy'
-  | 'real_world_drive';
+  | 'real_world_drive'
+  | 'free_roam';
 
 export interface AcademyCanvasConfig {
   lessonId: AcademyLessonId;
@@ -214,6 +227,9 @@ interface SimulationCanvasProps {
   academyConfig: AcademyCanvasConfig | null;
   academyFinishSignal: number;
   realWorldTrack?: RealWorldTrackData | null;
+  freeRoamTarget?: { label: string; lat: number; lon: number; nonce: number } | null;
+  freeRoamRepositionSignal?: number;
+  freeRoamTeleportTarget?: { x: number; z: number; nonce: number } | null;
   roadImperfections?: RoadImperfectionSettings;
   showPoiSigns?: boolean;
   virtualInputRef?: MutableRefObject<SharedVirtualInputRefState>;
@@ -225,6 +241,8 @@ interface SimulationCanvasProps {
   onAcademyState?: (runtime: AcademySessionRuntime) => void;
   onAcademyCompleted?: (debrief: AcademyDebrief) => void;
   onRealTrackNavUpdate?: (nav: RealTrackNavSnapshot | null) => void;
+  onFreeRoamWorldUpdate?: (snapshot: FreeRoamGpsSnapshot | null, status: FreeRoamStatus) => void;
+  onFreeRoamOriginChange?: (origin: { lat: number; lon: number; baseElevationM: number } | null) => void;
   onNightRecommendChange?: (recommend: boolean) => void;
   onToggleCamera: () => void;
   onResetVehicle: () => void;
@@ -238,6 +256,10 @@ interface SimulationCanvasProps {
   onToggleAbs: () => void;
   onToggleTcs: () => void;
   onToggleEsp: () => void;
+  onTogglePause?: () => void;
+  onCycleShiftMode?: (dir: 1 | -1) => void;
+  onGamepadStatusChange?: (status: GamepadStatus) => void;
+  onConnectedTestTrackActiveChange?: (active: boolean) => void;
   onEditorAction: (resolution: EditorPointerResolution, isRightClick: boolean) => void;
   onEditorRotate: () => void;
   onEditorMirror: () => void;
@@ -342,6 +364,9 @@ export function SimulationCanvas({
   academyConfig,
   academyFinishSignal,
   realWorldTrack = null,
+  freeRoamTarget = null,
+  freeRoamRepositionSignal = 0,
+  freeRoamTeleportTarget = null,
   roadImperfections = DEFAULT_ROAD_IMPERFECTION_SETTINGS,
   showPoiSigns = true,
   virtualInputRef,
@@ -353,6 +378,8 @@ export function SimulationCanvas({
   onAcademyState,
   onAcademyCompleted,
   onRealTrackNavUpdate,
+  onFreeRoamWorldUpdate,
+  onFreeRoamOriginChange,
   onNightRecommendChange,
   onToggleCamera,
   onResetVehicle,
@@ -366,6 +393,10 @@ export function SimulationCanvas({
   onToggleAbs,
   onToggleTcs,
   onToggleEsp,
+  onTogglePause,
+  onCycleShiftMode,
+  onGamepadStatusChange,
+  onConnectedTestTrackActiveChange,
   onEditorAction,
   onEditorRotate,
   onEditorMirror,
@@ -424,6 +455,13 @@ export function SimulationCanvas({
   virtualInputHolderRef.current = virtualInputRef;
   const realTrackCompiledRef = useRef<CompiledRealWorldTrack | null>(null);
   const realTrackRigRef = useRef<RealTrackSceneRig | null>(null);
+  const freeRoamEngineRef = useRef<FreeRoamWorldEngine | null>(null);
+  const freeRoamTargetRef = useRef(freeRoamTarget);
+  const freeRoamTeleportNonceRef = useRef<number>(-1);
+  const freeRoamActiveNonceRef = useRef<number>(-1);
+  const freeRoamReadyRef = useRef<boolean>(false);
+  const gpsEmitTimerRef = useRef<number>(0);
+  const sceneObjRef = useRef<THREE.Scene | null>(null);
   const cameraObjRef = useRef<THREE.PerspectiveCamera | null>(null);
   const onTelemetryRef = useRef(onTelemetry);
   const onAvgConsumptionRef = useRef(onAvgConsumption);
@@ -433,6 +471,8 @@ export function SimulationCanvas({
   const onAcademyStateRef = useRef(onAcademyState);
   const onAcademyCompletedRef = useRef(onAcademyCompleted);
   const onRealTrackNavUpdateRef = useRef(onRealTrackNavUpdate);
+  const onFreeRoamWorldUpdateRef = useRef(onFreeRoamWorldUpdate);
+  const onFreeRoamOriginChangeRef = useRef(onFreeRoamOriginChange);
   const onNightRecommendChangeRef = useRef(onNightRecommendChange);
   const latestLampsOnFactorRef = useRef<number>(0);
   const latestNightFactorRef = useRef<number>(0);
@@ -449,6 +489,13 @@ export function SimulationCanvas({
   const onToggleAbsRef = useRef(onToggleAbs);
   const onToggleTcsRef = useRef(onToggleTcs);
   const onToggleEspRef = useRef(onToggleEsp);
+  const onTogglePauseRef = useRef(onTogglePause);
+  const onCycleShiftModeRef = useRef(onCycleShiftMode);
+  const onGamepadStatusChangeRef = useRef(onGamepadStatusChange);
+  const onConnectedTestTrackActiveChangeRef = useRef(onConnectedTestTrackActiveChange);
+  const connectedTrackRendererRef = useRef<TrackRendererRig | null>(null);
+  const inConnectedTestTrackRef = useRef<boolean>(false);
+  const connectedTrackPlanRef = useRef<TrackCheckpointsPlan | null>(null);
   const onEditorActionRef = useRef(onEditorAction);
   const onEditorRotateRef = useRef(onEditorRotate);
   const onEditorMirrorRef = useRef(onEditorMirror);
@@ -639,6 +686,7 @@ export function SimulationCanvas({
     provingGroundRef.current?.setGraphicStyle(graphicStyle);
     trackRendererRef.current?.setGraphicStyle(graphicStyle);
     realTrackRigRef.current?.setGraphicStyle(graphicStyle);
+    freeRoamEngineRef.current?.setGraphicStyle(graphicStyle);
     weatherRigRef.current?.setGraphicStyle(graphicStyle);
     vehicleRigRef.current?.setGraphicStyle(graphicStyle);
     if (rendererRef.current) {
@@ -735,6 +783,10 @@ export function SimulationCanvas({
   useEffect(() => {
     bestLapSecForTrackRef.current = bestLapSecForTrack;
   }, [bestLapSecForTrack]);
+
+  useEffect(() => {
+    onConnectedTestTrackActiveChangeRef.current = onConnectedTestTrackActiveChange;
+  }, [onConnectedTestTrackActiveChange]);
 
   const applyAcademySession = (cfg: AcademyCanvasConfig, resetCar: boolean) => {
     const physics = physicsRef.current;
@@ -856,19 +908,25 @@ export function SimulationCanvas({
     const tr = trackRendererRef.current;
     const te = trackEditorOverlayRef.current;
     const rw = realTrackRigRef.current;
+    const fr = freeRoamEngineRef.current;
     const cam = cameraObjRef.current;
 
+    const isFreeRoam = appMode === 'free_roam';
     const useReal = isUsingRealWorldMode(appMode, realWorldTrack);
     const isTrackActive =
       appMode === 'track_editor' ||
       ((appMode === 'track_drive' || appMode === 'time_attack') && !useReal);
     if (pg) pg.group.visible = appMode === 'proving_ground';
+    if (connectedTrackRendererRef.current) {
+      connectedTrackRendererRef.current.group.visible = appMode === 'proving_ground';
+    }
     if (ar) ar.group.visible = appMode === 'academy';
     if (tr) tr.group.visible = isTrackActive;
     if (te) te.group.visible = appMode === 'track_editor';
     if (rw) rw.group.visible = useReal;
+    if (fr) fr.group.visible = isFreeRoam;
 
-    if (cam && !useReal && cam.far !== 2600) {
+    if (cam && !useReal && !isFreeRoam && cam.far !== 2600) {
       cam.far = 2600;
       cam.updateProjectionMatrix();
     }
@@ -883,16 +941,44 @@ export function SimulationCanvas({
         ghostVehicleRigRef.current?.updatePose(null, 0, false);
         checkpointGatesRigRef.current?.updateProgress(0, false, 0);
       }
+      if (!isFreeRoam && prevMode === 'free_roam') {
+        onFreeRoamWorldUpdateRef.current?.(null, {
+          phase: 'idle',
+          loadedChunks: 0,
+          loadingChunks: 0,
+        });
+        onFreeRoamOriginChangeRef.current?.(null);
+        freeRoamReadyRef.current = false;
+      }
       if (appMode === 'academy' && academyConfigRef.current) {
         onRealTrackNavUpdateRef.current?.(null);
         applyAcademySession(academyConfigRef.current, true);
+      } else if (isFreeRoam) {
+        onRealTrackNavUpdateRef.current?.(null);
+        physics.setTrack(null);
+        if (cam) {
+          cam.far = 3600;
+          cam.updateProjectionMatrix();
+        }
+        // World initializes via the freeRoamTarget effect below
       } else if (useReal) {
         realWorldTrackRef.current = realWorldTrack;
         applyRealWorldTrackSession(realWorldTrack, true);
       } else if (appMode === 'proving_ground') {
         onRealTrackNavUpdateRef.current?.(null);
-        physics.setCustomGroundSampler(null);
+        inConnectedTestTrackRef.current = false;
+        onConnectedTestTrackActiveChangeRef.current?.(false);
         physics.setTrack(null);
+        physics.setCustomGroundSampler(
+          createConnectedProvingGroundSampler(() => surfaceConfigRef.current),
+          1100,
+          createConnectedProvingGroundCollider()
+        );
+        const connPlan =
+          connectedTrackPlanRef.current ?? buildTrackCheckpoints(PRESET_CONNECTED_TEST_TRACK);
+        connectedTrackPlanRef.current = connPlan;
+        racePlanRef.current = connPlan;
+        checkpointGatesRigRef.current?.setPlan(connPlan);
         physics.reset(0, 42, 0, 0);
       } else if (appMode === 'track_drive' || appMode === 'time_attack') {
         onRealTrackNavUpdateRef.current?.(null);
@@ -918,6 +1004,143 @@ export function SimulationCanvas({
       onTelemetryRef.current(physics.getDisplayTelemetrySnapshot());
     }
   }, [appMode]);
+
+  useEffect(() => {
+    onFreeRoamWorldUpdateRef.current = onFreeRoamWorldUpdate;
+  }, [onFreeRoamWorldUpdate]);
+
+  useEffect(() => {
+    onFreeRoamOriginChangeRef.current = onFreeRoamOriginChange;
+  }, [onFreeRoamOriginChange]);
+
+  useEffect(() => {
+    freeRoamTargetRef.current = freeRoamTarget;
+    if (appMode !== 'free_roam' || !freeRoamTarget) return;
+    if (freeRoamActiveNonceRef.current === freeRoamTarget.nonce) return;
+    const physics = physicsRef.current;
+    const fr = freeRoamEngineRef.current;
+    if (!physics || !fr) return;
+
+    freeRoamActiveNonceRef.current = freeRoamTarget.nonce;
+    freeRoamReadyRef.current = false;
+    fr.group.visible = true;
+    fr.setGraphicStyle(graphicStyleRef.current);
+    fr.setShowPoiSigns(showPoiSignsRef.current);
+
+    let cancelled = false;
+    onFreeRoamWorldUpdateRef.current?.(null, {
+      phase: 'loading',
+      loadedChunks: 0,
+      loadingChunks: 1,
+    });
+    void fr
+      .initAtLatLon(freeRoamTarget.lat, freeRoamTarget.lon)
+      .then(() => {
+        if (cancelled || appModeRef.current !== 'free_roam') return;
+        physics.setTrack(null);
+        // Infinity disables fixed square bound for true open-world kilometer travel
+        physics.setCustomGroundSampler(
+          (x, z, yHint, speedMs) => fr.sampleGround(x, z, yHint, speedMs),
+          Infinity,
+          fr.getHorizontalCollider()
+        );
+        const pose = fr.getNearestDrivableRoadPose(0, 0);
+        if (pose) {
+          physics.reset(pose.x, pose.z, pose.yawRad, pose.y + 0.05);
+        } else {
+          physics.reset(0, 0, 0, 0);
+        }
+        fr.updateEnvironmentVisuals(
+          environmentConfigRef.current,
+          physics.getTelemetrySnapshot().surfaceWetness,
+          latestLampsOnFactorRef.current
+        );
+        freeRoamReadyRef.current = true;
+        onFreeRoamOriginChangeRef.current?.(fr.getOrigin());
+        const t = physics.getTelemetrySnapshot();
+        const stats = fr.getStats();
+        onFreeRoamWorldUpdateRef.current?.(fr.getGpsSnapshot(t.posX, t.posZ, t.yawRad, 980), {
+          phase: 'ready',
+          loadedChunks: stats.loadedChunks,
+          loadingChunks: stats.loadingChunks,
+        });
+        vehicleRigRef.current?.updateFromTelemetry(t, false);
+        onTelemetryRef.current(physics.getDisplayTelemetrySnapshot());
+      })
+      .catch(() => {
+        if (cancelled) return;
+        onFreeRoamWorldUpdateRef.current?.(null, {
+          phase: 'error',
+          loadedChunks: 0,
+          loadingChunks: 0,
+          errorMessage: 'Impossibile scaricare la mappa della zona. Verifica la connessione.',
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [appMode, freeRoamTarget]);
+
+  useEffect(() => {
+    if (freeRoamRepositionSignal <= 0 || appModeRef.current !== 'free_roam') return;
+    const physics = physicsRef.current;
+    const fr = freeRoamEngineRef.current;
+    if (!physics || !fr || !freeRoamReadyRef.current) return;
+    const cur = physics.getTelemetrySnapshot();
+    const pose = fr.getNearestDrivableRoadPose(cur.posX, cur.posZ);
+    if (pose) {
+      tireEffectsRigRef.current?.clear();
+      physics.reset(pose.x, pose.z, pose.yawRad, pose.y + 0.05);
+      onTelemetryRef.current(physics.getDisplayTelemetrySnapshot());
+    }
+  }, [freeRoamRepositionSignal]);
+
+  useEffect(() => {
+    if (!freeRoamTeleportTarget || appModeRef.current !== 'free_roam') return;
+    if (freeRoamTeleportNonceRef.current === freeRoamTeleportTarget.nonce) return;
+    const physics = physicsRef.current;
+    const fr = freeRoamEngineRef.current;
+    if (!physics || !fr || !freeRoamReadyRef.current) return;
+
+    freeRoamTeleportNonceRef.current = freeRoamTeleportTarget.nonce;
+    let cancelled = false;
+    onFreeRoamWorldUpdateRef.current?.(null, {
+      phase: 'loading',
+      loadedChunks: fr.getStats().loadedChunks,
+      loadingChunks: 1,
+    });
+    void fr
+      .teleportToWorldXZ(freeRoamTeleportTarget.x, freeRoamTeleportTarget.z)
+      .then((pose) => {
+        if (cancelled || appModeRef.current !== 'free_roam') return;
+        tireEffectsRigRef.current?.clear();
+        physics.reset(pose.x, pose.z, pose.yawRad, pose.y + 0.05);
+        snapChaseCamRef.current = true;
+        const t = physics.getTelemetrySnapshot();
+        const stats = fr.getStats();
+        onFreeRoamWorldUpdateRef.current?.(fr.getGpsSnapshot(t.posX, t.posZ, t.yawRad, 980), {
+          phase: 'ready',
+          loadedChunks: stats.loadedChunks,
+          loadingChunks: stats.loadingChunks,
+        });
+        vehicleRigRef.current?.updateFromTelemetry(t, false);
+        onTelemetryRef.current(physics.getDisplayTelemetrySnapshot());
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const stats = fr.getStats();
+        onFreeRoamWorldUpdateRef.current?.(null, {
+          phase: 'ready',
+          loadedChunks: stats.loadedChunks,
+          loadingChunks: stats.loadingChunks,
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [freeRoamTeleportTarget]);
 
   useEffect(() => {
     const prevTrack = realWorldTrackRef.current;
@@ -967,6 +1190,7 @@ export function SimulationCanvas({
   useEffect(() => {
     showPoiSignsRef.current = showPoiSigns;
     realTrackRigRef.current?.setShowPoiSigns(showPoiSigns);
+    freeRoamEngineRef.current?.setShowPoiSigns(showPoiSigns);
   }, [showPoiSigns]);
 
   useEffect(() => {
@@ -1251,6 +1475,18 @@ export function SimulationCanvas({
   }, [onToggleEsp]);
 
   useEffect(() => {
+    onTogglePauseRef.current = onTogglePause;
+  }, [onTogglePause]);
+
+  useEffect(() => {
+    onCycleShiftModeRef.current = onCycleShiftMode;
+  }, [onCycleShiftMode]);
+
+  useEffect(() => {
+    onGamepadStatusChangeRef.current = onGamepadStatusChange;
+  }, [onGamepadStatusChange]);
+
+  useEffect(() => {
     onEditorActionRef.current = onEditorAction;
   }, [onEditorAction]);
 
@@ -1396,6 +1632,16 @@ export function SimulationCanvas({
             false
           );
         }
+      } else if (
+        appModeRef.current === 'free_roam' &&
+        freeRoamEngineRef.current &&
+        freeRoamReadyRef.current
+      ) {
+        const cur = physicsRef.current.getTelemetrySnapshot();
+        const pose = freeRoamEngineRef.current.getNearestDrivableRoadPose(cur.posX, cur.posZ);
+        if (pose) {
+          physicsRef.current.reset(pose.x, pose.z, pose.yawRad, pose.y + 0.05);
+        }
       } else if (appModeRef.current === 'track_drive' || appModeRef.current === 'time_attack') {
         physicsRef.current.resetToTrackStart();
         resetRaceCycle(
@@ -1495,6 +1741,15 @@ export function SimulationCanvas({
       physics.setTrack(customTrackRef.current);
       physics.resetToTrackStart();
     } else {
+      physics.setTrack(null);
+      physics.setCustomGroundSampler(
+        createConnectedProvingGroundSampler(() => surfaceConfigRef.current),
+        1100,
+        createConnectedProvingGroundCollider()
+      );
+      const connPlan = buildTrackCheckpoints(PRESET_CONNECTED_TEST_TRACK);
+      connectedTrackPlanRef.current = connPlan;
+      racePlanRef.current = connPlan;
       physics.reset(0, 42, 0, 0);
     }
     physicsRef.current = physics;
@@ -1514,6 +1769,11 @@ export function SimulationCanvas({
         !suspendLoopRef.current &&
         appModeRef.current !== 'track_editor' &&
         !showroomOrbitRef.current,
+      canTogglePause: () =>
+        simActiveRef.current &&
+        !suspendLoopRef.current &&
+        appModeRef.current !== 'track_editor' &&
+        !showroomOrbitRef.current,
       onToggleCamera: () => onToggleCameraRef.current(),
       onResetVehicle: () => onResetVehicleRef.current(),
       onRightVehicle: () => onRightVehicleRef.current?.(),
@@ -1526,6 +1786,9 @@ export function SimulationCanvas({
       onToggleAbs: () => onToggleAbsRef.current(),
       onToggleTcs: () => onToggleTcsRef.current(),
       onToggleEsp: () => onToggleEspRef.current(),
+      onTogglePause: () => onTogglePauseRef.current?.(),
+      onCycleShiftMode: (dir) => onCycleShiftModeRef.current?.(dir),
+      onGamepadStatusChange: (status) => onGamepadStatusChangeRef.current?.(status),
       onFirstInteraction: () => audioEngine.unlock(),
     });
     inputManager.attach();
@@ -1596,8 +1859,9 @@ export function SimulationCanvas({
           inputManager.setGyroSteer(null);
         }
 
+        const controlInput2d = inputManager.readControlInput(dt);
         if (simActiveRef.current && !pausedRef.current) {
-          physics.step(dt, inputManager.readControlInput());
+          physics.step(dt, controlInput2d);
         }
         const telemetry = physics.getTelemetrySnapshot();
         audioEngine.update(telemetry, simActiveRef.current && !pausedRef.current, {
@@ -1740,6 +2004,18 @@ export function SimulationCanvas({
     trackRendererRef.current = trackRenderer;
     scene.add(trackRenderer.group);
 
+    // Connected Pista Test Completa rendered beside the Proving Ground (without altering user customTrack)
+    const connectedTrackRenderer = buildTrackRenderer(maxAnisotropy, isSoftwareGl);
+    connectedTrackRenderer.setGraphicStyle(graphicStyleRef.current);
+    connectedTrackRenderer.setTrack(PRESET_CONNECTED_TEST_TRACK);
+    connectedTrackRenderer.updateEnvironmentVisuals(
+      environmentConfigRef.current,
+      initialTelemetry.surfaceWetness
+    );
+    connectedTrackRenderer.group.visible = appModeRef.current === 'proving_ground';
+    connectedTrackRendererRef.current = connectedTrackRenderer;
+    scene.add(connectedTrackRenderer.group);
+
     const realTrackRig = buildRealTrackSceneRig(maxAnisotropy, isSoftwareGl);
     realTrackRig.setGraphicStyle(graphicStyleRef.current);
     realTrackRig.setRoadImperfectionSettings(roadImperfectionsRef.current);
@@ -1762,6 +2038,17 @@ export function SimulationCanvas({
     }
     realTrackRigRef.current = realTrackRig;
     scene.add(realTrackRig.group);
+
+    const freeRoamEngine = new FreeRoamWorldEngine({
+      maxAnisotropy,
+      isSoftwareGl,
+      showPoiSigns: showPoiSignsRef.current,
+    });
+    freeRoamEngine.setGraphicStyle(graphicStyleRef.current);
+    freeRoamEngine.group.visible = appModeRef.current === 'free_roam';
+    freeRoamEngineRef.current = freeRoamEngine;
+    sceneObjRef.current = scene;
+    scene.add(freeRoamEngine.group);
 
     const trackEditorOverlay = buildTrackEditorOverlayRig();
     trackEditorOverlay.group.visible = appModeRef.current === 'track_editor';
@@ -2369,7 +2656,7 @@ export function SimulationCanvas({
         inputManager.setGyroSteer(null);
       }
 
-      const input = inputManager.readControlInput();
+      const input = inputManager.readControlInput(dt);
       if (simActiveRef.current && !isPausedSim) {
         physics.step(dt, input);
       }
@@ -2502,16 +2789,53 @@ export function SimulationCanvas({
         rt.phase !== 'finished' &&
         (isTimeAttack ? rt.phase === 'running' || rt.phase === 'countdown' : true);
 
+      const isProvingGroundMode = appModeRef.current === 'proving_ground';
+      if (isProvingGroundMode && simActiveRef.current && !isShowroomOrbit) {
+        const wasInside = inConnectedTestTrackRef.current;
+        if (!wasInside && telemetry.posX >= TEST_TRACK_FEEDER.enterLapTimerX) {
+          inConnectedTestTrackRef.current = true;
+          const connPlan =
+            connectedTrackPlanRef.current ?? buildTrackCheckpoints(PRESET_CONNECTED_TEST_TRACK);
+          connectedTrackPlanRef.current = connPlan;
+          racePlanRef.current = connPlan;
+          checkpointGatesRig.setPlan(connPlan);
+          rt.phase = 'running';
+          rt.freeDriveStarted = true;
+          rt.lapNumber = 1;
+          rt.lapElapsedSec = 0;
+          rt.nextCheckpointIdx = 0;
+          rt.trackProgressM = 0;
+          rt.samples = [];
+          rt.lastSampleTimeSec = -1;
+          rt.prevPos = { x: telemetry.posX, y: telemetry.posY, z: telemetry.posZ };
+          onConnectedTestTrackActiveChangeRef.current?.(true);
+          forceEmitRaceState = true;
+        } else if (wasInside && telemetry.posX <= TEST_TRACK_FEEDER.exitLapTimerX) {
+          inConnectedTestTrackRef.current = false;
+          rt.freeDriveStarted = false;
+          rt.lapElapsedSec = 0;
+          rt.nextCheckpointIdx = 0;
+          rt.trackProgressM = 0;
+          rt.samples = [];
+          rt.prevPos = null;
+          onConnectedTestTrackActiveChangeRef.current?.(false);
+          forceEmitRaceState = true;
+        }
+      }
+      const isConnectedTrackTiming =
+        isProvingGroundMode && inConnectedTestTrackRef.current;
+
       if (
         simActiveRef.current &&
         !isMenuPaused &&
         !isTrackEditor &&
         !isShowroomOrbit &&
-        (isTimeAttack || isTrackDrive)
+        (isTimeAttack || isTrackDrive || isConnectedTrackTiming)
       ) {
         // In Free Lab Track Drive, begin Ghost/Timer on first acceleration/movement
         if (
           isTrackDrive &&
+          !isConnectedTrackTiming &&
           rt.phase === 'running' &&
           !rt.freeDriveStarted &&
           (input.throttle > 0.1 || telemetry.speedMs > 0.5)
@@ -2524,7 +2848,7 @@ export function SimulationCanvas({
         }
 
         const isActivelyTiming =
-          rt.phase === 'running' && (isTimeAttack || rt.freeDriveStarted);
+          rt.phase === 'running' && (isTimeAttack || rt.freeDriveStarted || isConnectedTrackTiming);
 
         if (isActivelyTiming) {
           rt.lapElapsedSec += dt;
@@ -2582,10 +2906,14 @@ export function SimulationCanvas({
                 const setupSig = computeSetupSignature(vehicleSetupRef.current);
                 const activeRealId = rwCompiled
                   ? rwCompiled.source.id
-                  : customTrackRef.current.id;
+                  : isConnectedTrackTiming
+                    ? PRESET_CONNECTED_TEST_TRACK.id
+                    : customTrackRef.current.id;
                 const activeRealName = rwCompiled
                   ? rwCompiled.source.config.name
-                  : customTrackRef.current.name;
+                  : isConnectedTrackTiming
+                    ? PRESET_CONNECTED_TEST_TRACK.name
+                    : customTrackRef.current.name;
                 const completedGhost: GhostRecording = {
                   id: `ghost_lap::${activeRealId}::${plan.trackLayoutHash}::${setupSig}::${Date.now().toString(36)}`,
                   trackId: activeRealId,
@@ -2965,6 +3293,8 @@ export function SimulationCanvas({
 
       if (isUsingRealWorldMode(appModeRef.current, realWorldTrackRef.current)) {
         realTrackRig.updateAnimation(nowMs * 0.001);
+      } else if (appModeRef.current === 'free_roam' && freeRoamReadyRef.current) {
+        freeRoamEngine.update(telemetry.posX, telemetry.posZ, nowMs * 0.001);
       }
 
       // Throttle HUD numeric text updates & proving ground/track wetness visuals to 10 Hz
@@ -2977,6 +3307,11 @@ export function SimulationCanvas({
             surfaceConfigRef.current,
             environmentConfigRef.current,
             telemetry.surfaceWetness
+          );
+          connectedTrackRenderer.updateEnvironmentVisuals(
+            environmentConfigRef.current,
+            telemetry.surfaceWetness,
+            latestLampsOnFactorRef.current
           );
         } else if (appModeRef.current === 'academy') {
           academyRig.updateEnvironmentVisuals(
@@ -3000,6 +3335,25 @@ export function SimulationCanvas({
                 telemetry.posZ,
                 telemetry.yawRad
               )
+            );
+          }
+        } else if (appModeRef.current === 'free_roam' && freeRoamReadyRef.current) {
+          freeRoamEngine.updateEnvironmentVisuals(
+            environmentConfigRef.current,
+            telemetry.surfaceWetness,
+            latestLampsOnFactorRef.current
+          );
+          gpsEmitTimerRef.current += 0.1;
+          if (gpsEmitTimerRef.current >= 0.25) {
+            gpsEmitTimerRef.current = 0;
+            const stats = freeRoamEngine.getStats();
+            onFreeRoamWorldUpdateRef.current?.(
+              freeRoamEngine.getGpsSnapshot(telemetry.posX, telemetry.posZ, telemetry.yawRad, 980),
+              {
+                phase: 'ready',
+                loadedChunks: stats.loadedChunks,
+                loadingChunks: stats.loadingChunks,
+              }
             );
           }
         } else if (
@@ -3106,8 +3460,13 @@ export function SimulationCanvas({
       weatherRig.dispose();
       trackEditorOverlay.dispose();
       trackRenderer.dispose();
+      connectedTrackRenderer.dispose();
+      connectedTrackRendererRef.current = null;
       realTrackRig.dispose();
       realTrackRigRef.current = null;
+      freeRoamEngine.dispose();
+      freeRoamEngineRef.current = null;
+      sceneObjRef.current = null;
       cameraObjRef.current = null;
       academyRig.dispose();
       provingGround.dispose();

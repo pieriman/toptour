@@ -1,4 +1,12 @@
 import type { ControlInput } from '../physics/vehiclePhysics';
+import {
+  DISCONNECTED_GAMEPAD_STATUS,
+  KEYBOARD_BRAKE_CONFIG,
+  KEYBOARD_THROTTLE_CONFIG,
+  readStandardGamepadFrame,
+  stepKeyboardPedal,
+  type GamepadStatus,
+} from './gamepadAndInputModel';
 
 export interface VirtualControlAxes {
   throttle?: number;
@@ -9,6 +17,8 @@ export interface VirtualControlAxes {
 
 export interface VehicleInputCallbacks {
   isSimActive: () => boolean;
+  /** Optional check returning true whenever Start/Menu should be allowed to toggle pause */
+  canTogglePause?: () => boolean;
   onToggleCamera?: () => void;
   onResetVehicle?: () => void;
   onRightVehicle?: () => void;
@@ -21,18 +31,26 @@ export interface VehicleInputCallbacks {
   onToggleAbs?: () => void;
   onToggleTcs?: () => void;
   onToggleEsp?: () => void;
+  onTogglePause?: () => void;
+  onCycleShiftMode?: (dir: 1 | -1) => void;
+  onGamepadStatusChange?: (status: GamepadStatus) => void;
   onFirstInteraction?: () => void;
 }
 
 /**
  * Decoupled vehicle command collector.
- * Currently reads PC keyboard controls and exposes virtual touch/gyroscope hooks
- * for future mobile pedal & tilt steering support without altering physics or 3D scene code.
+ * Combines progressive foot-curve keyboard controls (with Shift 50% modifier),
+ * continuous W3C Gamepad API polling (Xbox / Xbox Edge / PlayStation DualShock / DualSense),
+ * and mobile touch/gyroscope hooks without altering physics or 3D scene code.
  */
 export class VehicleInputManager {
   private keysDown = new Set<string>();
   private virtualAxes: VirtualControlAxes = {};
   private gyroSteer: number | null = null;
+  private kbThrottleValue = 0;
+  private kbBrakeValue = 0;
+  private prevGamepadButtons: boolean[] = [];
+  private lastGamepadStatus: GamepadStatus = DISCONNECTED_GAMEPAD_STATUS;
   private interacted = false;
   private callbacks: VehicleInputCallbacks;
   private attached = false;
@@ -53,7 +71,10 @@ export class VehicleInputManager {
     window.addEventListener('pointerdown', this.handlePointerDown, { passive: true });
     window.addEventListener('touchstart', this.handlePointerDown, { passive: true });
     window.addEventListener('blur', this.clearKeys);
+    window.addEventListener('gamepadconnected', this.handleGamepadChange);
+    window.addEventListener('gamepaddisconnected', this.handleGamepadChange);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    this.syncGamepadStatusOnly();
   }
 
   public detach(): void {
@@ -64,53 +85,175 @@ export class VehicleInputManager {
     window.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('touchstart', this.handlePointerDown);
     window.removeEventListener('blur', this.clearKeys);
+    window.removeEventListener('gamepadconnected', this.handleGamepadChange);
+    window.removeEventListener('gamepaddisconnected', this.handleGamepadChange);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.keysDown.clear();
+    this.kbThrottleValue = 0;
+    this.kbBrakeValue = 0;
+    this.prevGamepadButtons = [];
   }
 
-  /** Hook for future mobile touch pedals / on-screen steering */
+  /** Hook for mobile touch pedals / on-screen steering */
   public setVirtualAxes(axes: VirtualControlAxes): void {
     this.virtualAxes = { ...axes };
   }
 
-  /** Hook for future mobile gyroscope tilt steering (-1..+1) */
+  /** Hook for mobile gyroscope tilt steering (-1..+1) */
   public setGyroSteer(steer: number | null): void {
     this.gyroSteer = steer === null ? null : Math.max(-1, Math.min(1, steer));
   }
 
-  public readControlInput(): ControlInput {
+  public getGamepadStatus(): GamepadStatus {
+    return this.lastGamepadStatus;
+  }
+
+  private queryBrowserGamepads(): ReadonlyArray<Gamepad | null> {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return [];
+    }
+    try {
+      return navigator.getGamepads() ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  private emitGamepadStatus(status: GamepadStatus): void {
+    if (
+      status.connected !== this.lastGamepadStatus.connected ||
+      status.kind !== this.lastGamepadStatus.kind ||
+      status.label !== this.lastGamepadStatus.label
+    ) {
+      this.lastGamepadStatus = status;
+      this.callbacks.onGamepadStatusChange?.(status);
+    }
+  }
+
+  private syncGamepadStatusOnly(): void {
+    const frame = readStandardGamepadFrame(
+      this.queryBrowserGamepads(),
+      this.prevGamepadButtons
+    );
+    this.prevGamepadButtons = frame.buttonsPressed;
+    this.emitGamepadStatus(frame.status);
+  }
+
+  public readControlInput(dtSec = 1 / 60): ControlInput {
+    const padFrame = readStandardGamepadFrame(
+      this.queryBrowserGamepads(),
+      this.prevGamepadButtons
+    );
+    this.prevGamepadButtons = padFrame.buttonsPressed;
+    this.emitGamepadStatus(padFrame.status);
+
+    const canPause = this.callbacks.canTogglePause?.() ?? false;
+    if (padFrame.actions.togglePause && canPause) {
+      this.notifyInteraction();
+      this.callbacks.onTogglePause?.();
+    }
+
     if (!this.callbacks.isSimActive()) {
+      this.kbThrottleValue = 0;
+      this.kbBrakeValue = 0;
       return { throttle: 0, brake: 0, steer: 0, handbrake: false };
     }
 
-    const kbThrottle =
-      this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp') ? 1 : 0;
-    const kbBrake =
-      this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown') ? 1 : 0;
-    const kbLeft =
-      this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft') ? 1 : 0;
-    const kbRight =
-      this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight') ? 1 : 0;
+    if (
+      padFrame.analogPedalsActive ||
+      padFrame.analogSteerActive ||
+      padFrame.handbrake ||
+      padFrame.actions.toggleCamera ||
+      padFrame.actions.rightVehicle ||
+      padFrame.actions.resetVehicle ||
+      padFrame.actions.toggleHeadlights ||
+      padFrame.actions.cycleWipers ||
+      padFrame.actions.toggleHud ||
+      padFrame.actions.cycleShiftModeNext ||
+      padFrame.actions.cycleShiftModePrev
+    ) {
+      this.notifyInteraction();
+    }
+
+    if (padFrame.actions.toggleCamera) this.callbacks.onToggleCamera?.();
+    if (padFrame.actions.rightVehicle) this.callbacks.onRightVehicle?.();
+    if (padFrame.actions.resetVehicle) this.callbacks.onResetVehicle?.();
+    if (padFrame.actions.toggleHeadlights) this.callbacks.onToggleHeadlights?.();
+    if (padFrame.actions.cycleWipers) this.callbacks.onCycleWipers?.();
+    if (padFrame.actions.toggleHud) this.callbacks.onToggleHud?.();
+    if (padFrame.actions.cycleShiftModeNext) this.callbacks.onCycleShiftMode?.(1);
+    else if (padFrame.actions.cycleShiftModePrev) this.callbacks.onCycleShiftMode?.(-1);
+
+    const kbThrottlePressed = this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp');
+    const kbBrakePressed = this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown');
+    const precisionModifier =
+      this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+
+    this.kbThrottleValue = stepKeyboardPedal(
+      this.kbThrottleValue,
+      kbThrottlePressed,
+      dtSec,
+      KEYBOARD_THROTTLE_CONFIG,
+      precisionModifier
+    );
+    this.kbBrakeValue = stepKeyboardPedal(
+      this.kbBrakeValue,
+      kbBrakePressed,
+      dtSec,
+      KEYBOARD_BRAKE_CONFIG,
+      precisionModifier
+    );
+
+    const kbLeft = this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft') ? 1 : 0;
+    const kbRight = this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight') ? 1 : 0;
     const kbSteer = kbRight - kbLeft;
     const kbHandbrake = this.keysDown.has('Space');
 
-    const throttle = Math.max(kbThrottle, Math.max(0, Math.min(1, this.virtualAxes.throttle ?? 0)));
-    const brake = Math.max(kbBrake, Math.max(0, Math.min(1, this.virtualAxes.brake ?? 0)));
+    const touchThrottle = Math.max(0, Math.min(1, this.virtualAxes.throttle ?? 0));
+    const touchBrake = Math.max(0, Math.min(1, this.virtualAxes.brake ?? 0));
+
+    const throttle = Math.max(this.kbThrottleValue, touchThrottle, padFrame.throttle);
+    const brake = Math.max(this.kbBrakeValue, touchBrake, padFrame.brake);
+    const padControlsPedals =
+      padFrame.throttle >= this.kbThrottleValue &&
+      padFrame.brake >= this.kbBrakeValue &&
+      padFrame.throttle >= touchThrottle &&
+      padFrame.brake >= touchBrake;
+    const analogPedals =
+      padControlsPedals &&
+      (padFrame.analogPedalsActive ||
+        (padFrame.status.connected &&
+          this.kbThrottleValue === 0 &&
+          this.kbBrakeValue === 0 &&
+          touchThrottle === 0 &&
+          touchBrake === 0));
+    const keyboardPedals =
+      !analogPedals &&
+      ((kbThrottlePressed || this.kbThrottleValue > 0) && this.kbThrottleValue >= touchThrottle ||
+        (kbBrakePressed || this.kbBrakeValue > 0) && this.kbBrakeValue >= touchBrake);
 
     let steer = kbSteer;
-    if (steer === 0 && typeof this.virtualAxes.steer === 'number') {
+    let analogSteer = false;
+    if (steer === 0 && padFrame.analogSteerActive) {
+      steer = padFrame.steer;
+      analogSteer = true;
+    } else if (steer === 0 && typeof this.virtualAxes.steer === 'number') {
       steer = Math.max(-1, Math.min(1, this.virtualAxes.steer));
     } else if (steer === 0 && this.gyroSteer !== null) {
       steer = this.gyroSteer;
     }
 
-    const handbrake = kbHandbrake || Boolean(this.virtualAxes.handbrake);
+    const handbrake =
+      kbHandbrake || Boolean(this.virtualAxes.handbrake) || padFrame.handbrake;
 
     return {
       throttle,
       brake,
       steer,
       handbrake,
+      analogSteer,
+      analogPedals,
+      keyboardPedals,
     };
   }
 
@@ -123,6 +266,10 @@ export class VehicleInputManager {
 
   private handlePointerDown = (): void => {
     this.notifyInteraction();
+  };
+
+  private handleGamepadChange = (): void => {
+    this.syncGamepadStatusOnly();
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -178,11 +325,13 @@ export class VehicleInputManager {
 
   private clearKeys = (): void => {
     this.keysDown.clear();
+    this.kbThrottleValue = 0;
+    this.kbBrakeValue = 0;
   };
 
   private handleVisibilityChange = (): void => {
     if (document.hidden) {
-      this.keysDown.clear();
+      this.clearKeys();
     }
   };
 }

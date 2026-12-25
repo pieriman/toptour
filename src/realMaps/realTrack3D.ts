@@ -8,7 +8,6 @@ import {
   getCachedRacingCurbTexture,
   getCachedStartCheckeredTexture,
   getCachedSurfaceTextureSet,
-  getCachedTerrainDetailTextureSet,
 } from '../scene/textures';
 import type { GraphicStyle } from '../scene/graphicStyle';
 import {
@@ -28,8 +27,26 @@ import {
   type RealWorldTrackData,
   type RoadImperfectionSettings,
 } from './types';
-import { buildArtOfRallyBuildingMeshes } from './realBuildings3D';
-import { buildPoiSignsGroup } from './poiSigns';
+import {
+  applyRealRoadWetnessMaterials,
+  applyStreetLampLighting,
+  buildAltitudeVegetationFromPlacements,
+  buildArtOfRallyBuildingMeshes,
+  buildPoiSignsGroup,
+  buildStreetLampsFromSpots,
+  createRealAsphaltMaterial,
+  createRealDirtMaterial,
+  createRealSeaMaterial,
+  createRealTerrainMaterial,
+  mergeSimpleBufferGeometries,
+  selectAltitudeTreeArchetype,
+  type AlpineRockSpot,
+  type AltitudeTreePlacement,
+  type StreetLampRigRefs,
+  type TreeArchetype,
+} from './realWorldVisuals';
+
+export { selectAltitudeTreeArchetype, type AltitudeTreePlacement, type TreeArchetype };
 
 export interface RealTrackSceneRig {
   group: THREE.Group;
@@ -94,93 +111,6 @@ function createPortalBannerTexture(trackName: string): THREE.CanvasTexture {
   return tex;
 }
 
-function mergeSimpleBufferGeometries(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
-  if (geometries.length === 0) return null;
-  let totalVerts = 0;
-  let totalIndices = 0;
-  let hasColor = false;
-  let hasUv = false;
-
-  for (let i = 0; i < geometries.length; i++) {
-    const g = geometries[i];
-    const pos = g.getAttribute('position');
-    if (!pos) continue;
-    totalVerts += pos.count;
-    if (g.getAttribute('color')) hasColor = true;
-    if (g.getAttribute('uv')) hasUv = true;
-    totalIndices += g.index ? g.index.count : pos.count;
-  }
-  if (totalVerts === 0) return null;
-
-  const positions = new Float32Array(totalVerts * 3);
-  const normals = new Float32Array(totalVerts * 3);
-  const colors = hasColor ? new Float32Array(totalVerts * 3) : null;
-  const uvs = hasUv ? new Float32Array(totalVerts * 2) : null;
-  const indices = new Uint32Array(totalIndices);
-
-  let vOffset = 0;
-  let iOffset = 0;
-
-  for (let gi = 0; gi < geometries.length; gi++) {
-    const g = geometries[gi];
-    const pos = g.getAttribute('position');
-    if (!pos) continue;
-    if (!g.getAttribute('normal')) {
-      g.computeVertexNormals();
-    }
-    const norm = g.getAttribute('normal');
-    const col = g.getAttribute('color');
-    const uv = g.getAttribute('uv');
-    const count = pos.count;
-
-    positions.set(pos.array as Float32Array, vOffset * 3);
-    if (norm) {
-      normals.set(norm.array as Float32Array, vOffset * 3);
-    }
-    if (colors) {
-      if (col) {
-        colors.set(col.array as Float32Array, vOffset * 3);
-      } else {
-        colors.fill(1, vOffset * 3, (vOffset + count) * 3);
-      }
-    }
-    if (uvs) {
-      if (uv) {
-        uvs.set(uv.array as Float32Array, vOffset * 2);
-      } else {
-        uvs.fill(0, vOffset * 2, (vOffset + count) * 2);
-      }
-    }
-
-    if (g.index) {
-      const idxArr = g.index.array;
-      for (let k = 0; k < idxArr.length; k++) {
-        indices[iOffset + k] = idxArr[k] + vOffset;
-      }
-      iOffset += idxArr.length;
-    } else {
-      for (let k = 0; k < count; k++) {
-        indices[iOffset + k] = vOffset + k;
-      }
-      iOffset += count;
-    }
-
-    vOffset += count;
-  }
-
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  out.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  if (colors) {
-    out.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  }
-  if (uvs) {
-    out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  }
-  out.setIndex(new THREE.BufferAttribute(indices, 1));
-  out.computeBoundingSphere();
-  return out;
-}
 
 /**
  * Computes non-folding left/right offset edge points along all track stations.
@@ -1193,30 +1123,13 @@ function buildTerrainAndWaterMeshes(
   geom.setIndex(new THREE.BufferAttribute(indices, 1));
   geom.computeVertexNormals();
 
-  const detailTex = getCachedTerrainDetailTextureSet(maxAnisotropy);
-  const terrainMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    map: detailTex.map,
-    bumpMap: detailTex.bumpMap,
-    bumpScale: 0.12,
-    roughness: 0.92,
-    metalness: 0.0,
-    polygonOffset: true,
-    polygonOffsetFactor: 2,
-    polygonOffsetUnits: 2,
-  });
+  const terrainMat = createRealTerrainMaterial(maxAnisotropy);
   const terrainMesh = new THREE.Mesh(geom, terrainMat);
   terrainMesh.receiveShadow = true;
 
   const waterMeshes: THREE.Object3D[] = [];
   if (compiled.hasCoastalSea || compiled.waterRegions.length > 0) {
-    const seaMat = new THREE.MeshStandardMaterial({
-      color: 0x0b6fa4,
-      roughness: 0.14,
-      metalness: 0.34,
-      transparent: true,
-      opacity: 0.9,
-    });
+    const seaMat = createRealSeaMaterial();
     const coastalWaterRegex = /ocean|sea|bay|harbour|dock|coast/i;
 
     if (compiled.hasCoastalSea) {
@@ -1585,30 +1498,6 @@ function buildCityWallsAndGatesMeshes(
   return out;
 }
 
-function createLampGroundPoolTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-  grad.addColorStop(0, 'rgba(255, 224, 150, 0.95)');
-  grad.addColorStop(0.32, 'rgba(255, 198, 108, 0.48)');
-  grad.addColorStop(0.68, 'rgba(255, 168, 76, 0.14)');
-  grad.addColorStop(1, 'rgba(255, 148, 56, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 128, 128);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-interface StreetLampRigRefs {
-  headMat: THREE.MeshStandardMaterial;
-  poolMat: THREE.MeshBasicMaterial;
-  poolMesh: THREE.InstancedMesh;
-}
-
 /**
  * Scenario-specific trackside props:
  * - 'circuit': urban streetlamps near buildings (<35m) with dynamic night glow pools
@@ -1643,69 +1532,14 @@ function buildScenarioProps(
     }
 
     if (lampSpots.length > 0) {
-      const poleGeo = new THREE.CylinderGeometry(0.08, 0.11, 5.4, 6);
-      const poleMat = new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        roughness: 0.55,
-        metalness: 0.65,
-      });
-      const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampSpots.length);
-      poles.castShadow = !isSoftwareGl;
-      poles.receiveShadow = true;
-
-      const headGeo = new THREE.BoxGeometry(0.85, 0.16, 0.34);
-      const headMat = new THREE.MeshStandardMaterial({
-        color: 0xe2e8f0,
-        emissive: 0xfde68a,
-        emissiveIntensity: 0.12,
-        roughness: 0.3,
-      });
-      const heads = new THREE.InstancedMesh(headGeo, headMat, lampSpots.length);
-
-      const poolTex = createLampGroundPoolTexture();
-      onDisposableTexture?.(poolTex);
-      const poolGeo = new THREE.PlaneGeometry(11.5, 11.5);
-      poolGeo.rotateX(-Math.PI / 2);
-      const poolMat = new THREE.MeshBasicMaterial({
-        map: poolTex,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -3,
-      });
-      const poolMesh = new THREE.InstancedMesh(poolGeo, poolMat, lampSpots.length);
-      poolMesh.visible = false;
-      poolMesh.renderOrder = 2;
-
-      const dummy = new THREE.Object3D();
-      for (let i = 0; i < lampSpots.length; i++) {
-        const l = lampSpots[i];
-        dummy.position.set(l.x, l.y + 2.7, l.z);
-        dummy.rotation.set(0, l.yaw, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        poles.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.set(l.x, l.y + 5.35, l.z);
-        dummy.updateMatrix();
-        heads.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.set(l.poolX, l.y + 0.09, l.poolZ);
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        poolMesh.setMatrixAt(i, dummy.matrix);
-      }
-      poles.instanceMatrix.needsUpdate = true;
-      heads.instanceMatrix.needsUpdate = true;
-      poolMesh.instanceMatrix.needsUpdate = true;
-      poles.computeBoundingSphere();
-      heads.computeBoundingSphere();
-      poolMesh.computeBoundingSphere();
-      out.push(poles, heads, poolMesh);
-      onStreetLampRefs?.({ headMat, poolMat, poolMesh });
+      out.push(
+        ...buildStreetLampsFromSpots(
+          lampSpots,
+          isSoftwareGl,
+          onStreetLampRefs,
+          onDisposableTexture
+        )
+      );
     }
   } else if (compiled.scenario === 'track') {
     const stands: Array<{ x: number; y: number; z: number; yaw: number }> = [];
@@ -1852,38 +1686,6 @@ function buildScenarioProps(
 
 /**
  * Classifies vegetation archetype from real elevation ASL & climate:
- * - >= 1000m or winter weather (< 2°C / snow): Alpine conifer / fir
- * - 120..1000m: Multi-tone broadleaf or Mediterranean cypress
- * - < 120m: Umbrella maritime pine or stylized coastal palm
- */
-export type TreeArchetype =
-  | 'conifer'
-  | 'broadleaf'
-  | 'cypress'
-  | 'maritime_pine'
-  | 'coastal_palm';
-
-export function selectAltitudeTreeArchetype(
-  elevationAslM: number,
-  seedVal: number,
-  isWinterWeather = false
-): TreeArchetype {
-  if (isWinterWeather || elevationAslM >= 1000) return 'conifer';
-  if (elevationAslM >= 120) {
-    return seedVal > 0.68 ? 'cypress' : 'broadleaf';
-  }
-  return seedVal > 0.54 ? 'coastal_palm' : 'maritime_pine';
-}
-
-export interface AltitudeTreePlacement {
-  archetype: TreeArchetype;
-  x: number;
-  y: number;
-  z: number;
-  scale: number;
-  yaw: number;
-  shade: number;
-}
 
 /**
  * Generates roadside tree placements strictly >= getRoadWidthAt(t) * 0.5 + 4.5m away
@@ -1968,75 +1770,14 @@ function buildAltitudeVegetation(
   isSoftwareGl: boolean,
   isWinterWeather: boolean
 ): THREE.Object3D[] {
-  const out: THREE.Object3D[] = [];
   const placements = generateAltitudeTreePlacements(compiled, isSoftwareGl, isWinterWeather);
-  if (placements.length === 0) return out;
+  if (placements.length === 0) return [];
 
-  const conifers: AltitudeTreePlacement[] = [];
-  const broadleafs: AltitudeTreePlacement[] = [];
-  const cypresses: AltitudeTreePlacement[] = [];
-  const maritimePines: AltitudeTreePlacement[] = [];
-  const palms: AltitudeTreePlacement[] = [];
-  for (let i = 0; i < placements.length; i++) {
-    const item = placements[i];
-    if (item.archetype === 'conifer') conifers.push(item);
-    else if (item.archetype === 'cypress') cypresses.push(item);
-    else if (item.archetype === 'maritime_pine') maritimePines.push(item);
-    else if (item.archetype === 'coastal_palm') palms.push(item);
-    else broadleafs.push(item);
-  }
-
-  const dummy = new THREE.Object3D();
-  const tmpColor = new THREE.Color();
-
-  // 1. Conifers / Alpine Firs (>=1000m or snow/subzero) + scattered Alpine Rocks
+  const conifers = placements.filter((item) => item.archetype === 'conifer');
+  const rockSpots: AlpineRockSpot[] = [];
   if (conifers.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 3.0, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.92 });
-    const crownLowGeo = new THREE.ConeGeometry(2.2, 4.6, 7);
-    const crownTopGeo = new THREE.ConeGeometry(1.55, 4.2, 7);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
-
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, conifers.length);
-    const crownsLow = new THREE.InstancedMesh(crownLowGeo, crownMat, conifers.length);
-    const crownsTop = new THREE.InstancedMesh(crownTopGeo, crownMat, conifers.length);
-    for (let i = 0; i < conifers.length; i++) {
-      const t = conifers[i];
-      dummy.position.set(t.x, t.y + 1.5 * t.scale, t.z);
-      dummy.rotation.set(0, t.yaw, 0);
-      dummy.scale.setScalar(t.scale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.y + 4.0 * t.scale, t.z);
-      dummy.updateMatrix();
-      crownsLow.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.y + 6.4 * t.scale, t.z);
-      dummy.updateMatrix();
-      crownsTop.setMatrixAt(i, dummy.matrix);
-
-      if (isWinterWeather) {
-        tmpColor.setRGB(0.24 * t.shade, 0.42 * t.shade, 0.34 * t.shade);
-      } else {
-        tmpColor.setRGB(0.11 * t.shade, 0.27 * t.shade, 0.16 * t.shade);
-      }
-      crownsLow.setColorAt(i, tmpColor);
-      crownsTop.setColorAt(i, tmpColor);
-    }
-    trunks.instanceMatrix.needsUpdate = true;
-    crownsLow.instanceMatrix.needsUpdate = true;
-    crownsTop.instanceMatrix.needsUpdate = true;
-    if (crownsLow.instanceColor) crownsLow.instanceColor.needsUpdate = true;
-    if (crownsTop.instanceColor) crownsTop.instanceColor.needsUpdate = true;
-    trunks.computeBoundingSphere();
-    crownsLow.computeBoundingSphere();
-    crownsTop.computeBoundingSphere();
-    out.push(trunks, crownsLow, crownsTop);
-
-    // Scattered alpine rocks alongside conifer zones (verified clear of spline corridor)
-    const rockSpots: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; yaw: number; shade: number }> = [];
-    for (let i = 0; i < conifers.length && rockSpots.length < (isSoftwareGl ? 60 : 140); i += 2) {
+    const maxRocks = isSoftwareGl ? 60 : 140;
+    for (let i = 0; i < conifers.length && rockSpots.length < maxRocks; i += 2) {
       const t = conifers[i];
       const rx = t.x + Math.cos(t.yaw * 1.7) * 5.2;
       const rz = t.z + Math.sin(t.yaw * 1.7) * 5.2;
@@ -2053,163 +1794,9 @@ function buildAltitudeVegetation(
         shade: t.shade,
       });
     }
-    if (rockSpots.length > 0) {
-      const rockGeo = new THREE.DodecahedronGeometry(1.0, 0);
-      const rockMat = new THREE.MeshStandardMaterial({
-        color: isWinterWeather ? 0xa3b1be : 0x7c8288,
-        roughness: 0.92,
-        metalness: 0.04,
-      });
-      const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockSpots.length);
-      for (let i = 0; i < rockSpots.length; i++) {
-        const r = rockSpots[i];
-        dummy.position.set(r.x, r.y + r.sy * 0.35, r.z);
-        dummy.rotation.set(0.2, r.yaw, 0.15);
-        dummy.scale.set(r.sx, r.sy, r.sz);
-        dummy.updateMatrix();
-        rocks.setMatrixAt(i, dummy.matrix);
-        tmpColor.setRGB(0.85 * r.shade, 0.86 * r.shade, 0.88 * r.shade);
-        rocks.setColorAt(i, tmpColor);
-      }
-      rocks.instanceMatrix.needsUpdate = true;
-      if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
-      rocks.computeBoundingSphere();
-      out.push(rocks);
-    }
   }
 
-  // 2. Multi-tone Deciduous Broadleaf (120..1000m)
-  if (broadleafs.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 2.8, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x61442a, roughness: 0.92 });
-    const crownGeo = new THREE.DodecahedronGeometry(2.45, 0);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
-
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, broadleafs.length);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, broadleafs.length);
-    for (let i = 0; i < broadleafs.length; i++) {
-      const t = broadleafs[i];
-      dummy.position.set(t.x, t.y + 1.4 * t.scale, t.z);
-      dummy.rotation.set(0, t.yaw, 0);
-      dummy.scale.setScalar(t.scale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.y + 4.3 * t.scale, t.z);
-      dummy.scale.set(t.scale, t.scale * 1.15, t.scale);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(i, dummy.matrix);
-
-      const toneVar = (i % 3 === 0 ? 1.05 : i % 3 === 1 ? 0.88 : 0.95) * t.shade;
-      tmpColor.setRGB(0.22 * toneVar, 0.44 * toneVar, 0.19 * toneVar);
-      crowns.setColorAt(i, tmpColor);
-    }
-    trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-    trunks.computeBoundingSphere();
-    crowns.computeBoundingSphere();
-    out.push(trunks, crowns);
-  }
-
-  // 3. Slender Mediterranean / Tuscan Cypresses (120..1000m)
-  if (cypresses.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.13, 0.2, 1.8, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x563d28, roughness: 0.92 });
-    const crownGeo = new THREE.ConeGeometry(0.95, 7.6, 7);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
-
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, cypresses.length);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, cypresses.length);
-    for (let i = 0; i < cypresses.length; i++) {
-      const t = cypresses[i];
-      dummy.position.set(t.x, t.y + 0.9 * t.scale, t.z);
-      dummy.rotation.set(0, t.yaw, 0);
-      dummy.scale.setScalar(t.scale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.y + 5.1 * t.scale, t.z);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(i, dummy.matrix);
-
-      tmpColor.setRGB(0.14 * t.shade, 0.28 * t.shade, 0.15 * t.shade);
-      crowns.setColorAt(i, tmpColor);
-    }
-    trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-    trunks.computeBoundingSphere();
-    crowns.computeBoundingSphere();
-    out.push(trunks, crowns);
-  }
-
-  // 4. Umbrella Maritime Pines (<120m coastal)
-  if (maritimePines.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.16, 0.26, 5.4, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4b32, roughness: 0.9 });
-    const canopyGeo = new THREE.CylinderGeometry(3.2, 2.3, 1.5, 8);
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86 });
-
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, maritimePines.length);
-    const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, maritimePines.length);
-    for (let i = 0; i < maritimePines.length; i++) {
-      const t = maritimePines[i];
-      dummy.position.set(t.x, t.y + 2.7 * t.scale, t.z);
-      dummy.rotation.set(0, t.yaw, 0);
-      dummy.scale.setScalar(t.scale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.y + 5.9 * t.scale, t.z);
-      dummy.updateMatrix();
-      canopies.setMatrixAt(i, dummy.matrix);
-
-      tmpColor.setRGB(0.17 * t.shade, 0.41 * t.shade, 0.20 * t.shade);
-      canopies.setColorAt(i, tmpColor);
-    }
-    trunks.instanceMatrix.needsUpdate = true;
-    canopies.instanceMatrix.needsUpdate = true;
-    if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
-    trunks.computeBoundingSphere();
-    canopies.computeBoundingSphere();
-    out.push(trunks, canopies);
-  }
-
-  // 5. Stylized Coastal Palms (<120m near sea)
-  if (palms.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 5.8, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5c3e, roughness: 0.9 });
-    const frondGeo = new THREE.ConeGeometry(2.9, 1.35, 7);
-    const frondMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
-
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, palms.length);
-    const fronds = new THREE.InstancedMesh(frondGeo, frondMat, palms.length);
-    for (let i = 0; i < palms.length; i++) {
-      const t = palms[i];
-      dummy.position.set(t.x, t.y + 2.9 * t.scale, t.z);
-      dummy.rotation.set(0.06, t.yaw, 0);
-      dummy.scale.setScalar(t.scale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.y + 6.0 * t.scale, t.z);
-      dummy.rotation.set(Math.PI, t.yaw, 0);
-      dummy.updateMatrix();
-      fronds.setMatrixAt(i, dummy.matrix);
-
-      tmpColor.setRGB(0.18 * t.shade, 0.50 * t.shade, 0.24 * t.shade);
-      fronds.setColorAt(i, tmpColor);
-    }
-    trunks.instanceMatrix.needsUpdate = true;
-    fronds.instanceMatrix.needsUpdate = true;
-    if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
-    trunks.computeBoundingSphere();
-    fronds.computeBoundingSphere();
-    out.push(trunks, fronds);
-  }
-
-  return out;
+  return buildAltitudeVegetationFromPlacements(placements, isWinterWeather, rockSpots);
 }
 
 /**
@@ -3072,26 +2659,12 @@ export function buildRealTrackSceneRig(
   };
 
   const applyWetnessMaterials = (wetness: number) => {
-    if (asphaltMat) {
-      const dryCol = currentStyle === 'motorsport_pro' ? 0x3b414c : 0x454c57;
-      const wetCol = 0x1e2b3c;
-      asphaltMat.color.setHex(dryCol).lerp(new THREE.Color(wetCol), wetness * 0.85);
-      asphaltMat.roughness = THREE.MathUtils.lerp(0.84, 0.18, wetness);
-      asphaltMat.metalness = THREE.MathUtils.lerp(0.04, 0.24, wetness);
-    }
-    if (dirtMat) {
-      dirtMat.roughness = THREE.MathUtils.lerp(0.95, 0.45, wetness);
-    }
+    applyRealRoadWetnessMaterials(asphaltMat, dirtMat, wetness, currentStyle);
     imperfectionController?.applyWetness(wetness, currentStyle);
   };
 
   const applyLampLighting = (lampsOnFactor: number) => {
-    const level = Math.max(0, Math.min(1, lampsOnFactor));
-    if (!streetLampRefs) return;
-    streetLampRefs.headMat.emissiveIntensity = 0.08 + level * 4.2;
-    streetLampRefs.headMat.color.setHex(0xcbd5e1).lerp(new THREE.Color(0xfffbeb), level);
-    streetLampRefs.poolMat.opacity = level * 0.62;
-    streetLampRefs.poolMesh.visible = level > 0.05;
+    applyStreetLampLighting(streetLampRefs, lampsOnFactor);
   };
 
   const rebuildScene = (data: RealWorldTrackData | null): CompiledRealWorldTrack | null => {
@@ -3108,18 +2681,7 @@ export function buildRealTrackSceneRig(
     // 1. Road ribbons (asphalt & dirt)
     const asphaltGeo = buildRoadRibbonGeometry(compiled, 'dry_asphalt');
     if (asphaltGeo) {
-      const tex = getCachedSurfaceTextureSet('dry_asphalt', maxAnisotropy, currentStyle, 1, 1);
-      asphaltMat = new THREE.MeshStandardMaterial({
-        map: tex.map,
-        bumpMap: tex.bumpMap,
-        bumpScale: 0.045,
-        color: currentStyle === 'motorsport_pro' ? 0x3b414c : 0x454c57,
-        roughness: 0.84,
-        metalness: 0.04,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      });
+      asphaltMat = createRealAsphaltMaterial(maxAnisotropy, currentStyle);
       const mesh = new THREE.Mesh(asphaltGeo, asphaltMat);
       mesh.receiveShadow = true;
       trackAndRegister(mesh);
@@ -3127,18 +2689,7 @@ export function buildRealTrackSceneRig(
 
     const dirtGeo = buildRoadRibbonGeometry(compiled, 'dirt_mud');
     if (dirtGeo) {
-      const tex = getCachedSurfaceTextureSet('dirt_mud', maxAnisotropy, currentStyle, 1, 1);
-      dirtMat = new THREE.MeshStandardMaterial({
-        map: tex.map,
-        bumpMap: tex.bumpMap,
-        bumpScale: 0.075,
-        color: 0x8a6443,
-        roughness: 0.95,
-        metalness: 0.0,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      });
+      dirtMat = createRealDirtMaterial(maxAnisotropy, currentStyle);
       const mesh = new THREE.Mesh(dirtGeo, dirtMat);
       mesh.receiveShadow = true;
       trackAndRegister(mesh);

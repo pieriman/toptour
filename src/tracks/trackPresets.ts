@@ -12,6 +12,12 @@ import {
   type TrackBlock,
   type TrackSceneryItem,
 } from './trackModel';
+import {
+  PRESET_CONNECTED_TEST_TRACK,
+  PRESET_TOP_GEAR_DUNSFOLD,
+} from './specialTestTracks';
+
+export { PRESET_CONNECTED_TEST_TRACK, PRESET_TOP_GEAR_DUNSFOLD };
 
 interface ChainStep {
   id: string;
@@ -219,6 +225,8 @@ export const BUILTIN_TRACKS: CustomTrack[] = [
   PRESET_MIXED_CIRCUIT,
   PRESET_EXTREME_CLIMB,
   PRESET_HIGH_SPEED_OVAL,
+  PRESET_CONNECTED_TEST_TRACK,
+  PRESET_TOP_GEAR_DUNSFOLD,
 ];
 
 export function cloneTrack(track: CustomTrack): CustomTrack {

@@ -23,6 +23,7 @@ import {
 } from './textures';
 import type { GraphicStyle } from './graphicStyle';
 import { buildHorizonLandscape } from './horizonLandscape';
+import { TEST_TRACK_FEEDER } from '../tracks/specialTestTracks';
 
 export interface ProvingGroundRig {
   group: THREE.Group;
@@ -75,8 +76,8 @@ export function buildProvingGround(
     );
   }
 
-  // Outer surrounding apron (extends beyond playable 360x360 arena to horizon fog)
-  const apronGeo = track(new THREE.PlaneGeometry(1400, 1400));
+  // Outer surrounding apron (extends beyond playable 360x360 arena + connected East Test Track to horizon fog)
+  const apronGeo = track(new THREE.PlaneGeometry(2600, 2600));
   const apronMat = track(
     new THREE.MeshStandardMaterial({
       color: 0x33402f,
@@ -304,11 +305,15 @@ export function buildProvingGround(
   const perimeterCoords: Array<[number, number]> = [];
   const step = 18;
   const edge = PROVING_GROUND_HALF_SIZE - 1.5;
+  const eastDoorMinZ = TEST_TRACK_FEEDER.centerZ - TEST_TRACK_FEEDER.doorwayHalfSpanM;
+  const eastDoorMaxZ = TEST_TRACK_FEEDER.centerZ + TEST_TRACK_FEEDER.doorwayHalfSpanM;
   for (let p = -edge; p <= edge; p += step) {
     perimeterCoords.push([p, -edge]);
     perimeterCoords.push([p, edge]);
     perimeterCoords.push([-edge, p]);
-    perimeterCoords.push([edge, p]);
+    if (p < eastDoorMinZ || p > eastDoorMaxZ) {
+      perimeterCoords.push([edge, p]);
+    }
   }
 
   const cones = new THREE.InstancedMesh(coneGeo, coneMat, perimeterCoords.length);
@@ -323,8 +328,90 @@ export function buildProvingGround(
   cones.computeBoundingSphere();
   group.add(cones);
 
-  // Stylized Perimeter Foothills, Alpine Peaks & Conifer Woods around the 360x360m arena
+  // Asphalt feeder road connecting Dry Asphalt lane directly east into Pista Test Completa
+  const feederLen = TEST_TRACK_FEEDER.endX - TEST_TRACK_FEEDER.startX;
+  const feederWidth = TEST_TRACK_FEEDER.halfWidthM * 2;
+  const feederCenterX = (TEST_TRACK_FEEDER.startX + TEST_TRACK_FEEDER.endX) * 0.5;
+  const feederAsphaltMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x2a313b,
+      roughness: 0.84,
+      metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  const feederGeo = track(new THREE.PlaneGeometry(feederLen, feederWidth));
+  feederGeo.rotateX(-Math.PI / 2);
+  const feederMesh = new THREE.Mesh(feederGeo, feederAsphaltMat);
+  feederMesh.position.set(feederCenterX, 0.022, TEST_TRACK_FEEDER.centerZ);
+  feederMesh.receiveShadow = !isSoftwareGl;
+  group.add(feederMesh);
+
+  // White edge stripes flanking the asphalt feeder corridor
+  const feederEdgeGeo = track(new THREE.PlaneGeometry(feederLen, 0.36));
+  feederEdgeGeo.rotateX(-Math.PI / 2);
+  for (const side of [-1, 1] as const) {
+    const line = new THREE.Mesh(feederEdgeGeo, dividerMat);
+    line.position.set(
+      feederCenterX,
+      0.036,
+      TEST_TRACK_FEEDER.centerZ + side * (TEST_TRACK_FEEDER.halfWidthM - 0.35)
+    );
+    group.add(line);
+  }
+
+  // Painted directional dashes guiding drivers from the Piazzale straight to the East portal
+  const feederDashGeo = track(new THREE.PlaneGeometry(7.0, 0.48));
+  feederDashGeo.rotateX(-Math.PI / 2);
+  for (let x = TEST_TRACK_FEEDER.startX + 18; x < TEST_TRACK_FEEDER.endX - 18; x += 22) {
+    const dash = new THREE.Mesh(feederDashGeo, markerMat);
+    dash.position.set(x, 0.038, TEST_TRACK_FEEDER.centerZ);
+    group.add(dash);
+  }
+
+  // High-contrast overhead entry portal gantry at East border (x = 180)
+  const portalGroup = new THREE.Group();
+  portalGroup.position.set(TEST_TRACK_FEEDER.portalX, 0, TEST_TRACK_FEEDER.centerZ);
+  const portalPostGeo = track(new THREE.CylinderGeometry(0.24, 0.28, 6.8, 10));
+  const portalSpanHalf = TEST_TRACK_FEEDER.halfWidthM + 1.4;
+  for (const side of [-1, 1] as const) {
+    const post = new THREE.Mesh(portalPostGeo, poleMat);
+    post.position.set(0, 3.4, side * portalSpanHalf);
+    portalGroup.add(post);
+  }
+  const portalSignTex = track(
+    createZoneSignTexture('PISTA TEST COMPLETA  →', 'RETTILINEO 900M · CRONOMETRO AUTO', '#10b981', maxAnisotropy)
+  );
+  const portalSignMat = track(new THREE.MeshBasicMaterial({ map: portalSignTex }));
+  const portalBeamGeo = track(new THREE.BoxGeometry(0.45, 2.8, portalSpanHalf * 2 + 0.6));
+  const portalBeam = new THREE.Mesh(portalBeamGeo, signBackMat);
+  portalBeam.position.set(0, 5.8, 0);
+  portalGroup.add(portalBeam);
+  const portalFaceGeo = track(new THREE.PlaneGeometry(portalSpanHalf * 1.85, 2.55));
+  const faceWest = new THREE.Mesh(portalFaceGeo, portalSignMat);
+  faceWest.position.set(-0.24, 5.8, 0);
+  faceWest.rotation.y = -Math.PI * 0.5;
+  portalGroup.add(faceWest);
+  const faceEast = new THREE.Mesh(
+    portalFaceGeo,
+    track(
+      new THREE.MeshBasicMaterial({
+        map: track(
+          createZoneSignTexture('←  PIAZZALE DI PROVA', '5 SUPERFICI · DOSSI SOSPENSIONI', '#f59e0b', maxAnisotropy)
+        ),
+      })
+    )
+  );
+  faceEast.position.set(0.24, 5.8, 0);
+  faceEast.rotation.y = Math.PI * 0.5;
+  portalGroup.add(faceEast);
+  group.add(portalGroup);
+
+  // Stylized Perimeter Foothills, Alpine Peaks & Conifer Woods expanded to frame both Piazzale + Test Track
   const horizonLandscape = track(buildHorizonLandscape(isSoftwareGl));
+  horizonLandscape.setTrackExtent(920);
   group.add(horizonLandscape.group);
 
   const _baseColor = new THREE.Color();

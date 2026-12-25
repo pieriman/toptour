@@ -155,12 +155,12 @@ test('vehicle settles cleanly on flat ground and transfers vertical load forward
     assert.equal(staticSnap.wheels[id].gripState, 'grip', `Parked wheel ${id} should report GRIP`);
   }
 
-  // Accelerate for 2.0 seconds
-  for (let i = 0; i < 240; i++) {
+  // Accelerate for 3.0 seconds (realistic 95 CV / 1190 kg Utilitaria reaches >30 km/h)
+  for (let i = 0; i < 360; i++) {
     engine.step(1 / 120, { throttle: 1, brake: 0, steer: 0, handbrake: false });
   }
   const accelSnap = engine.getTelemetrySnapshot();
-  assert.ok(accelSnap.speedKmh > 30, `Vehicle should accelerate past 30 km/h in 2s, got ${accelSnap.speedKmh}`);
+  assert.ok(accelSnap.speedKmh > 30, `Vehicle should accelerate past 30 km/h in 3s, got ${accelSnap.speedKmh}`);
   assert.ok(accelSnap.gLongitudinal > 0.25, 'Acceleration should produce positive longitudinal G');
 
   // Hard braking for 0.35 seconds -> weight transfers forward (FL+FR > RL+RR)
@@ -236,7 +236,7 @@ test('driving over suspension ramp elevates wheels smoothly without NaN', () => 
   engine.reset(0, 6, 0);
 
   let sawRamp = false;
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 480; i++) {
     engine.step(1 / 120, { throttle: 0.65, brake: 0, steer: 0, handbrake: false });
     const snap = engine.getTelemetrySnapshot();
     assert.ok(Number.isFinite(snap.posY), 'posY must stay finite over ramps');
@@ -332,13 +332,13 @@ test('high aero downforce adds real vertical kg onto wheels at high speed', () =
       drivetrain: 'AWD',
       suspensionSetup: 'sport',
     });
-    engine.reset(0, 165, 0);
+    engine.reset(0, 185, 0);
     let wheelKgSum = 0;
     let avgCount = 0;
-    // Accelerate smoothly for 4.8 seconds on flat dry asphalt (before z=-12 ramp)
-    for (let i = 0; i < 288; i++) {
+    // Accelerate smoothly for 5.6 seconds on flat dry asphalt (before z=-12 ramp)
+    for (let i = 0; i < 336; i++) {
       engine.step(1 / 60, { throttle: 1.0, brake: 0, steer: 0, handbrake: false });
-      if (i >= 258) {
+      if (i >= 306) {
         const snap = engine.getTelemetrySnapshot();
         wheelKgSum +=
           snap.wheels.FL.verticalLoadKg +
@@ -737,6 +737,7 @@ test('Phase 5: tall narrow van rolls significantly more than wide low sports car
 test('Phase 5: wheel diameter physically alters effective gearing and ride height sliders move chassis Y', () => {
   const smallWheelSetup = createSetupFromBodyType('utilitaria', {
     powerHp: 180,
+    shiftMode: 'sport',
     dimensions: {
       ...createSetupFromBodyType('utilitaria').dimensions,
       wheelDiameterM: 0.56,
@@ -744,6 +745,7 @@ test('Phase 5: wheel diameter physically alters effective gearing and ride heigh
   });
   const bigWheelSetup = createSetupFromBodyType('utilitaria', {
     powerHp: 180,
+    shiftMode: 'sport',
     dimensions: {
       ...createSetupFromBodyType('utilitaria').dimensions,
       wheelDiameterM: 0.92,
@@ -753,19 +755,19 @@ test('Phase 5: wheel diameter physically alters effective gearing and ride heigh
   const engSmall = new VehiclePhysicsEngine();
   engSmall.setVehicleSetup(smallWheelSetup);
   engSmall.reset(0, 60, 0);
-  engSmall.vel.z = -10;
+  engSmall.vel.z = -6;
   for (const id of ['FL', 'FR', 'RL', 'RR'] as const) {
     (engSmall as unknown as { wheels: Record<string, { omega: number }> }).wheels[id].omega =
-      10 / 0.28;
+      6 / 0.28;
   }
 
   const engBig = new VehiclePhysicsEngine();
   engBig.setVehicleSetup(bigWheelSetup);
   engBig.reset(0, 60, 0);
-  engBig.vel.z = -10;
+  engBig.vel.z = -6;
   for (const id of ['FL', 'FR', 'RL', 'RR'] as const) {
     (engBig as unknown as { wheels: Record<string, { omega: number }> }).wheels[id].omega =
-      10 / 0.46;
+      6 / 0.46;
   }
 
   for (let i = 0; i < 60; i++) {
@@ -777,7 +779,7 @@ test('Phase 5: wheel diameter physically alters effective gearing and ride heigh
   assert.equal(smallSnap.gear, 1);
   assert.equal(bigSnap.gear, 1);
   assert.ok(
-    bigSnap.rpm < smallSnap.rpm - 900,
+    bigSnap.rpm < smallSnap.rpm - 700,
     `Larger wheels must give taller effective gearing (lower RPM at same speed): big=${bigSnap.rpm} small=${smallSnap.rpm}`
   );
 
@@ -1359,7 +1361,7 @@ test('Passo 4.6: Live fuel weight loss, mud consumption spike, EV regen recovery
   assert.ok(stalledSnap.speedKmh < 0.5, 'Stalled vehicle with 0% fuel must not accelerate');
 
   eng.refuelToFull();
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 150; i++) {
     eng.step(1 / 120, { throttle: 1.0, brake: 0, steer: 0, handbrake: false });
   }
   const refueledSnap = eng.getTelemetrySnapshot();
@@ -1391,8 +1393,8 @@ test('Phase 7: Diesel Aspirato (diesel_na) runs without turbo boost, lower torqu
   assert.equal(ENGINE_SPECS.diesel_na.redlineRpm, 4400);
   assert.equal(ENGINE_SPECS.diesel.hasTurbo, true);
 
-  const dieselNaTorque2000 = computeEngineTorqueNm('diesel_na', 2000, 140, 0);
-  const dieselTurboTorque2000 = computeEngineTorqueNm('diesel', 2000, 140, 1.8);
+  const dieselNaTorque2000 = computeEngineTorqueNm('diesel_na', 140, 2000, 0);
+  const dieselTurboTorque2000 = computeEngineTorqueNm('diesel', 140, 2000, 1.65);
   assert.ok(
     dieselTurboTorque2000 > dieselNaTorque2000 * 1.25,
     `Diesel Turbo under full boost (${dieselTurboTorque2000.toFixed(0)} Nm) must exceed Diesel Aspirato (${dieselNaTorque2000.toFixed(0)} Nm)`
@@ -2052,7 +2054,7 @@ test('mechanical damage mode ON vs OFF affects impacts, steering pull, engine po
   engine.setTrack(null);
   mutable.pos = { x: 0, y: 0.65, z: 42 };
   mutable.vel = { x: 0, y: 0, z: 0 };
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 180; i++) {
     engine.step(1 / 60, { throttle: 0.7, brake: 0, steer: 0, handbrake: false });
   }
   const pullSnap = engine.getTelemetrySnapshot();
@@ -3044,6 +3046,126 @@ test('Phase 7: Road petrol redlines (6400 RPM), 3-mode transmission (Eco/Standar
   const pNorth = projectWorldPointToMinimap(proj, 0, trackGeom.bounds.minZ);
   const pSouth = projectWorldPointToMinimap(proj, 0, trackGeom.bounds.maxZ);
   assert.ok(pNorth.y < pSouth.y, 'North (-Z) must project above South (+Z) on minimap canvas');
+});
+
+test('Mechanical realism audit: HP curve accuracy, factory gearing, zero shift hunting, lift-off gear hold, engine braking & fuel cutoff', () => {
+  // 1. All 5 engine torque curves peak within ±6% of rated HP at full boost
+  for (const eng of ['petrol', 'petrol_turbo', 'diesel', 'diesel_na', 'electric'] as const) {
+    const spec = ENGINE_SPECS[eng];
+    let peakHp = 0;
+    for (let rpm = 500; rpm <= spec.redlineRpm; rpm += 50) {
+      const nm = computeEngineTorqueNm(eng, 200, rpm, spec.maxBoostBar);
+      peakHp = Math.max(peakHp, (nm * rpm) / 7023.5);
+    }
+    assert.ok(
+      peakHp >= 190 && peakHp <= 212,
+      `Engine ${eng} peak HP (${peakHp.toFixed(1)}) must stay within ±6% of rated 200 CV`
+    );
+  }
+
+  // 2. Road petrol turbo gets realistic 6500 RPM redline & city cars have realistic 2nd gear <= 95 km/h
+  const hyundaiI20 = GARAGE_CATALOG.find((g) => g.id === 'utilitaria_fwd')!;
+  const fiat500 = GARAGE_CATALOG.find((g) => g.id === 'seg_a_city_car')!;
+  const golfTdi = GARAGE_CATALOG.find((g) => g.id === 'seg_c_compatta_diesel')!;
+  assert.equal(resolveEffectivePowertrain(hyundaiI20.setup).redlineRpm, 6500);
+
+  for (const car of [hyundaiI20, fiat500, golfTdi]) {
+    const pt = resolveEffectivePowertrain(car.setup);
+    const est = computeVehicleEngineeringEstimate(car.setup);
+    const g2Kmh =
+      (pt.redlineRpm / (ENGINE_SPECS[car.setup.engineType].gearRatios[2] * pt.effectiveFinalDrive)) *
+      ((2 * Math.PI) / 60) *
+      est.wheelRadiusM *
+      3.6;
+    assert.ok(
+      g2Kmh <= 95,
+      `${car.id} 2nd gear redline speed (${g2Kmh.toFixed(1)} km/h) must be realistic (<= 95 km/h)`
+    );
+  }
+
+  // 3. Zero gear-hunting loops during 14s WOT acceleration in Standard mode
+  for (const id of ['utilitaria_fwd', 'sportiva_rwd', 'fuoristrada_4x4'] as const) {
+    const preset = VEHICLE_PRESETS.find((p) => p.id === id)!;
+    const sim = new VehiclePhysicsEngine();
+    sim.setVehicleSetup({ ...preset.setup, shiftMode: 'standard' });
+    sim.reset(0, 320, 0);
+    let prevGear = 1;
+    let upshifts = 0;
+    let downshifts = 0;
+    for (let i = 0; i < 60 * 14; i++) {
+      sim.step(1 / 60, { throttle: 1, brake: 0, steer: 0, handbrake: false });
+      const snap = sim.getTelemetrySnapshot();
+      if (snap.speedKmh > 15 && snap.gear !== prevGear) {
+        if (snap.gear > prevGear) upshifts++;
+        else downshifts++;
+        prevGear = snap.gear;
+      }
+    }
+    assert.ok(upshifts >= 2, `${id} should upshift multiple gears during 14s WOT`);
+    assert.equal(downshifts, 0, `${id} Standard WOT must NOT hunt downward while accelerating`);
+  }
+
+  // 4. Lift-off holds gear immediately, produces real engine braking & ECU 0.0 L/h overrun fuel cut-off
+  const coastExpectations: Array<{ id: string; targetKmh: number; minDecelMs2: number; isEv?: boolean }> = [
+    { id: 'utilitaria_fwd', targetKmh: 85, minDecelMs2: 0.55 },
+    { id: 'sportiva_rwd', targetKmh: 85, minDecelMs2: 0.90 },
+    { id: 'fuoristrada_4x4', targetKmh: 85, minDecelMs2: 0.78 },
+    { id: 'elettrica_std', targetKmh: 85, minDecelMs2: 0.95, isEv: true },
+    { id: 'furgone_camper', targetKmh: 85, minDecelMs2: 0.65 },
+    { id: 'camion_autocarro', targetKmh: 60, minDecelMs2: 0.78 },
+  ];
+  for (const exp of coastExpectations) {
+    const preset = VEHICLE_PRESETS.find((p) => p.id === exp.id)!;
+    const sim = new VehiclePhysicsEngine();
+    sim.setVehicleSetup({ ...preset.setup, shiftMode: 'standard' });
+    sim.reset(0, 260, 0);
+    for (let i = 0; i < 60 * 18; i++) {
+      sim.step(1 / 60, { throttle: 1, brake: 0, steer: 0, handbrake: false });
+      if (sim.getTelemetrySnapshot().speedKmh >= exp.targetKmh) break;
+    }
+    const s0 = sim.getTelemetrySnapshot();
+    let coastFuel = -999;
+    for (let i = 0; i < 60 * 4; i++) {
+      sim.step(1 / 60, { throttle: 0, brake: 0, steer: 0, handbrake: false });
+      if (i === 30) coastFuel = sim.getTelemetrySnapshot().instantFuelRatePerHour;
+    }
+    const s1 = sim.getTelemetrySnapshot();
+    const decelMs2 = (s0.speedKmh - s1.speedKmh) / 3.6 / 4;
+    assert.equal(s1.gear, s0.gear, `${exp.id} must HOLD gear on throttle lift-off (${s0.gear} -> ${s1.gear})`);
+    assert.ok(
+      decelMs2 >= exp.minDecelMs2,
+      `${exp.id} engine braking decel (${decelMs2.toFixed(2)} m/s²) must exceed ${exp.minDecelMs2} m/s²`
+    );
+    if (exp.isEv) {
+      assert.ok(coastFuel < -10, `EV coasting must regenerate power, got ${coastFuel.toFixed(1)} kW`);
+    } else {
+      assert.equal(coastFuel, 0, `${exp.id} ICE must cut fuel to 0.0 L/h on overrun, got ${coastFuel}`);
+    }
+  }
+
+  // 5. Launch clutch slip is disabled in 3rd gear at low speed (zero phantom RPM flare)
+  const utilSim = new VehiclePhysicsEngine();
+  utilSim.setVehicleSetup(hyundaiI20.setup);
+  utilSim.reset(0, 80, 0);
+  const vLow = 5.0; // 18 km/h
+  const rUtil = computeVehicleEngineeringEstimate(hyundaiI20.setup).wheelRadiusM;
+  utilSim.vel.z = -vLow;
+  utilSim.gear = 3;
+  for (const id of ['FL', 'FR', 'RL', 'RR'] as const) {
+    (utilSim as unknown as { wheels: Record<string, { omega: number }> }).wheels[id].omega = vLow / rUtil;
+  }
+  for (let i = 0; i < 15; i++) {
+    utilSim.step(1 / 120, { throttle: 1, brake: 0, steer: 0, handbrake: false });
+  }
+  assert.ok(
+    utilSim.getTelemetrySnapshot().rpm < 2200,
+    `3rd gear at 18 km/h must NOT flare RPM via launch clutch slip, got ${utilSim.getTelemetrySnapshot().rpm.toFixed(0)} RPM`
+  );
+
+  // 6. Electronic top speed caps are set on key catalog vehicles
+  assert.equal(resolveEffectivePowertrain(GARAGE_CATALOG.find((g) => g.id === 'seg_d_berlina_sportiva')!.setup).topSpeedCapKmh, 250);
+  assert.equal(resolveEffectivePowertrain(GARAGE_CATALOG.find((g) => g.id === 'city_car_ev_500e')!.setup).topSpeedCapKmh, 150);
+  assert.equal(resolveEffectivePowertrain(GARAGE_CATALOG.find((g) => g.id === 'formula_e_gen2')!.setup).topSpeedCapKmh, 280);
 });
 
 

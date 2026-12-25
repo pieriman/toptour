@@ -179,7 +179,7 @@ export function SurfaceControlDock({
                 {(activeSpec.rollingResistanceCoeff * 100).toFixed(1)}%
               </span>
               <span className="hidden md:inline text-slate-400">
-                W/S Gas/Freno · A/D Sterzo · Spazio Freno a mano · C Visuale
+                W/S Gas/Freno (Shift 50%) · A/D Sterzo · Spazio Freno a mano · Pad Xbox/PS · C Visuale
               </span>
             </div>
           </div>

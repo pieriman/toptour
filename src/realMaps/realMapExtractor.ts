@@ -659,7 +659,15 @@ async function fetchLocalWeather(
   }
 }
 
-async function resolveOpenFreeMapTileTemplate(fetchImpl: FetchLike): Promise<string> {
+export async function fetchRealWorldWeather(
+  lat: number,
+  lon: number,
+  fetchImpl: FetchLike = fetch
+): Promise<RealWorldWeatherData | null> {
+  return fetchLocalWeather(lat, lon, fetchImpl);
+}
+
+export async function resolveOpenFreeMapTileTemplate(fetchImpl: FetchLike): Promise<string> {
   if (cachedOpenFreeMapTemplate) return cachedOpenFreeMapTemplate;
   try {
     const tileJson = await fetchJsonWithTimeout<{ tiles?: string[] }>(

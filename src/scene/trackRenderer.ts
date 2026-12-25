@@ -49,6 +49,11 @@ import {
 import type { GraphicStyle } from './graphicStyle';
 import { buildHorizonLandscape } from './horizonLandscape';
 import { buildTrackSceneryRenderer } from './trackSceneryRenderer';
+import {
+  buildTopGearAerodromeRig,
+  type TopGearAerodromeRig,
+} from './topGearAerodrome';
+import { TOP_GEAR_TRACK_ID } from '../tracks/specialTestTracks';
 
 export const DECK_Y_OFFSET = 0.035;
 
@@ -869,6 +874,12 @@ export function buildTrackRenderer(
   const sceneryRig = trackBase(buildTrackSceneryRenderer(isSoftwareGl));
   group.add(sceneryRig.group);
 
+  // Conditional Dunsfold Aerodrome rig (only instantiated when Top Gear Test Track is active)
+  const topGearHolder = new THREE.Group();
+  group.add(topGearHolder);
+  let activeTopGearRig: TopGearAerodromeRig | null = null;
+  let lastTopGearTrackId = '';
+
   // Material pool keyed by `${surfaceType}_${level}`
   const deckMaterials = new Map<string, THREE.MeshPhysicalMaterial>();
   for (const type of SURFACE_ORDER) {
@@ -885,6 +896,9 @@ export function buildTrackRenderer(
           metalness: spec.visual.metalness,
           clearcoat: spec.visual.clearcoat,
           clearcoatRoughness: 0.14,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
           side: THREE.DoubleSide,
         })
       );
@@ -1728,13 +1742,33 @@ export function buildTrackRenderer(
     }
 
     const biome = track.biome ?? 'green_plains';
+    const isTopGear = track.id === TOP_GEAR_TRACK_ID;
     const trackExtent = getTrackExtentM(track);
     const outerScale = Math.max(1, (trackExtent + 40) / 500);
     outerFieldGroup.scale.set(outerScale, 1, outerScale);
-    outerFieldGroup.visible = biome !== 'coastal_island';
+    outerFieldGroup.visible = biome !== 'coastal_island' && !isTopGear;
     horizonLandscape.setBiome(biome);
     horizonLandscape.setTrackExtent(trackExtent);
     sceneryRig.setTrack(track);
+
+    if (isTopGear) {
+      if (!activeTopGearRig || lastTopGearTrackId !== track.id) {
+        if (activeTopGearRig) {
+          topGearHolder.remove(activeTopGearRig.group);
+          activeTopGearRig.dispose();
+        }
+        activeTopGearRig = buildTopGearAerodromeRig(track, isSoftwareGl);
+        topGearHolder.add(activeTopGearRig.group);
+        lastTopGearTrackId = track.id;
+      }
+      topGearHolder.visible = true;
+    } else if (activeTopGearRig) {
+      topGearHolder.remove(activeTopGearRig.group);
+      activeTopGearRig.dispose();
+      activeTopGearRig = null;
+      lastTopGearTrackId = '';
+      topGearHolder.visible = false;
+    }
 
     // F1-style braking distance boards (200, 150, 100, 50m) strictly on straights > 200m
     const brakeMarkers = computeBrakeMarkerPlacements(track);
@@ -1940,6 +1974,11 @@ export function buildTrackRenderer(
     if (terrainGeoDisposable) {
       terrainGeoDisposable.dispose();
       terrainGeoDisposable = null;
+    }
+    if (activeTopGearRig) {
+      topGearHolder.remove(activeTopGearRig.group);
+      activeTopGearRig.dispose();
+      activeTopGearRig = null;
     }
     for (const d of baseDisposables) {
       d.dispose();

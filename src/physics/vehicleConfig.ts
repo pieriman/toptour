@@ -32,7 +32,7 @@ export const SHIFT_MODE_SPECS: Record<ShiftMode, ShiftModeSpec> = {
     shortLabel: 'Eco',
     hudBadge: 'ECO',
     description:
-      'Passa al rapporto superiore molto presto (~2.400–2.800 rpm benzina, ~1.800–2.100 diesel) per minima rumorosità e consumi ridotti; scala solo sotto ~1.300 rpm.',
+      'Passa al rapporto superiore molto presto (~2.250–2.700 rpm benzina, ~1.750–2.100 diesel) per consumi ridotti; scala solo sotto ~1.250 rpm.',
   },
   standard: {
     id: 'standard',
@@ -40,7 +40,7 @@ export const SHIFT_MODE_SPECS: Record<ShiftMode, ShiftModeSpec> = {
     shortLabel: 'Standard',
     hudBadge: 'STD',
     description:
-      'Cambi marcia realistici e progressivi proporzionati al gas (es. City Car 2ª→3ª tra 55 e 68 km/h); scala dolcemente attorno a ~1.750 rpm.',
+      'Cambi marcia progressivi proporzionati al gas (tranquilli a filo gas, decisi a pieno carico) e tenuta marcia in rilascio per un vero freno motore.',
   },
   sport: {
     id: 'sport',
@@ -48,7 +48,7 @@ export const SHIFT_MODE_SPECS: Record<ShiftMode, ShiftModeSpec> = {
     shortLabel: 'Sport',
     hudBadge: 'SPT',
     description:
-      'Sfrutta ogni marcia fino a ~92% del limitatore a pieno gas e scala marcia ad alti regimi (~45% del limitatore) in frenata.',
+      'Tira ogni marcia fino a ~93% del limitatore a pieno gas, tiene il rapporto in rilascio e scala prontamente in frenata (~48% del limitatore).',
   },
 };
 
@@ -189,7 +189,7 @@ export const BRAKE_TYPE_SPECS: Record<BrakeType, BrakeTypeSpec> = {
     id: 'air_heavy',
     label: 'Pneumatici Heavy-Duty',
     shortLabel: 'Heavy-Duty',
-    torqueMult: 1.44,
+    torqueMult: 1.38,
     biteMult: 1.10,
     massPerAxleKg: 42,
     caliperColorHex: 0x0284c7,
@@ -441,7 +441,7 @@ export const ENGINE_SPECS: Record<EngineType, EngineCharacteristics> = {
       1: 2.15,
     },
     finalDrive: 3.45,
-    regenBrakingTorqueNm: 165,
+    regenBrakingTorqueNm: 82,
     cgHeightOffsetM: -0.09,
     engineMassBiasShift: 0.0,
   },
@@ -458,7 +458,7 @@ export function computeEngineTorqueNm(
   if (engineType === 'petrol') {
     const r = Math.max(850, Math.min(8200, rpm));
     const peakPowerOmega = (7200 * 2 * Math.PI) / 60;
-    const baseRefTorque = (powerWatts / peakPowerOmega) * 1.18;
+    const baseRefTorque = (powerWatts / peakPowerOmega) * 1.10;
 
     let shape = 0.78;
     if (r < 2600) {
@@ -476,7 +476,7 @@ export function computeEngineTorqueNm(
   if (engineType === 'petrol_turbo') {
     const r = Math.max(850, Math.min(7200, rpm));
     const peakPowerOmega = (6000 * 2 * Math.PI) / 60;
-    const baseRefTorque = (powerWatts / peakPowerOmega) * 1.06;
+    const baseRefTorque = (powerWatts / peakPowerOmega) * 0.92;
 
     // Naturally aspirated breathing base curve before boost
     let baseShape = 0.68;
@@ -492,55 +492,58 @@ export function computeEngineTorqueNm(
 
     const effBoost = boostBar === undefined ? ENGINE_SPECS.petrol_turbo.maxBoostBar : Math.max(0, boostBar);
     const boostFrac = Math.min(1, effBoost / ENGINE_SPECS.petrol_turbo.maxBoostBar);
-    // Off-boost ~0.58x (clear lag), full 1.4 Bar boost surges to 1.22x
+    // Off-boost ~0.58x (clear lag), full 1.4 Bar boost surges to 1.22x (2.10x surge ratio)
     const boostMult = 0.58 + 0.64 * boostFrac;
     return baseRefTorque * baseShape * boostMult;
   }
 
   if (engineType === 'diesel') {
     const r = Math.max(720, Math.min(4500, rpm));
-    const peakPowerOmega = (3850 * 2 * Math.PI) / 60;
-    const baseRefTorque = (powerWatts / peakPowerOmega) * 1.15;
+    const peakPowerOmega = (3750 * 2 * Math.PI) / 60;
+    const baseRefTorque = (powerWatts / peakPowerOmega) * 1.12;
 
-    let shape = 0.7;
+    let shape = 0.70;
     if (r < 1450) {
-      shape = 0.62 + ((r - 720) / (1450 - 720)) * 0.34;
-    } else if (r <= 3250) {
-      shape = 0.96 + Math.sin(((r - 1450) / (3250 - 1450)) * Math.PI) * 0.08;
-    } else if (r < 4200) {
-      shape = 0.95 - ((r - 3250) / (4200 - 3250)) * 0.26;
+      shape = 0.58 + ((r - 720) / (1450 - 720)) * 0.42;
+    } else if (r <= 2750) {
+      shape = 1.00 + Math.sin(((r - 1450) / (2750 - 1450)) * Math.PI) * 0.10;
+    } else if (r < 3850) {
+      // Smooth turbo-diesel plateau holding power cleanly up to ~3750 rpm
+      shape = 1.00 - ((r - 2750) / (3850 - 2750)) * 0.18;
+    } else if (r < 4250) {
+      shape = 0.82 - ((r - 3850) / (4250 - 3850)) * 0.22;
     } else {
-      shape = 0.69 * Math.max(0, 1 - (r - 4200) / (4500 - 4200));
+      shape = 0.60 * Math.max(0, 1 - (r - 4250) / (4500 - 4250));
     }
 
     const effBoost = boostBar === undefined ? ENGINE_SPECS.diesel.maxBoostBar : Math.max(0, boostBar);
     const boostFrac = Math.min(1, effBoost / ENGINE_SPECS.diesel.maxBoostBar);
-    // High early torque surge when Diesel VGT turbo spools at 1,400-1,700 RPM
-    const boostMult = 0.68 + 0.42 * boostFrac;
+    // Strong early torque surge when Diesel VGT turbo spools at 1,400-1,700 RPM
+    const boostMult = 0.66 + 0.44 * boostFrac;
     return baseRefTorque * shape * boostMult;
   }
 
   if (engineType === 'diesel_na') {
     const r = Math.max(720, Math.min(4400, rpm));
-    const peakPowerOmega = (3800 * 2 * Math.PI) / 60;
-    // Naturally aspirated diesel: progressive modest torque curve without turbo boost surge
-    const baseRefTorque = (powerWatts / peakPowerOmega) * 0.92;
+    const peakPowerOmega = (4000 * 2 * Math.PI) / 60;
+    // Naturally aspirated diesel reaches rated peak power near 4000 rpm with gentler low-end torque than turbo
+    const baseRefTorque = (powerWatts / peakPowerOmega) * 1.08;
 
-    let shape = 0.70;
-    if (r < 1400) {
-      shape = 0.66 + ((r - 720) / (1400 - 720)) * 0.22;
-    } else if (r <= 2900) {
-      shape = 0.88 + Math.sin(((r - 1400) / (2900 - 1400)) * Math.PI) * 0.12;
+    let shape = 0.72;
+    if (r < 1500) {
+      shape = 0.60 + ((r - 720) / (1500 - 720)) * 0.20;
+    } else if (r <= 3100) {
+      shape = 0.80 + Math.sin(((r - 1500) / (3100 - 1500)) * Math.PI * 0.55) * 0.20;
     } else if (r < 4050) {
-      shape = 0.92 - ((r - 2900) / (4050 - 2900)) * 0.28;
+      shape = 0.98 - ((r - 3100) / (4050 - 3100)) * 0.06;
     } else {
-      shape = 0.64 * Math.max(0, 1 - (r - 4050) / (4400 - 4050));
+      shape = 0.92 * Math.max(0, 1 - (r - 4050) / (4400 - 4050));
     }
     return baseRefTorque * shape;
   }
 
   const r = Math.max(0, Math.min(18500, rpm));
-  const kneeRpm = 3500;
+  const kneeRpm = 4600;
   const kneeOmega = (kneeRpm * 2 * Math.PI) / 60;
   const maxTorque = powerWatts / kneeOmega;
 
@@ -612,7 +615,7 @@ export const VEHICLE_BODY_TEMPLATES: Record<VehicleBodyType, VehicleBodyTemplate
     defaultDiscMm: 370,
     baseDragCd: 0.29,
     frontalShapeFactor: 0.80,
-    finalDriveScale: 1.02,
+    finalDriveScale: 1.10,
     chassisBaseMassKg: 760,
     rollCenterBaseM: 0.14,
     dimensions: {
@@ -664,7 +667,7 @@ export const VEHICLE_BODY_TEMPLATES: Record<VehicleBodyType, VehicleBodyTemplate
     defaultDiscMm: 295,
     baseDragCd: 0.32,
     frontalShapeFactor: 0.84,
-    finalDriveScale: 1.06,
+    finalDriveScale: 1.38,
     chassisBaseMassKg: 660,
     rollCenterBaseM: 0.18,
     dimensions: {
@@ -716,7 +719,7 @@ export const VEHICLE_BODY_TEMPLATES: Record<VehicleBodyType, VehicleBodyTemplate
     defaultDiscMm: 345,
     baseDragCd: 0.39,
     frontalShapeFactor: 0.87,
-    finalDriveScale: 1.08,
+    finalDriveScale: 1.28,
     chassisBaseMassKg: 1020,
     rollCenterBaseM: 0.32,
     dimensions: {
@@ -768,7 +771,7 @@ export const VEHICLE_BODY_TEMPLATES: Record<VehicleBodyType, VehicleBodyTemplate
     defaultDiscMm: 335,
     baseDragCd: 0.50,
     frontalShapeFactor: 0.90,
-    finalDriveScale: 1.35,
+    finalDriveScale: 1.45,
     chassisBaseMassKg: 1260,
     rollCenterBaseM: 0.22,
     dimensions: {
@@ -847,9 +850,9 @@ export const VEHICLE_BODY_TEMPLATES: Record<VehicleBodyType, VehicleBodyTemplate
     },
     suspension: {
       rideHeightM: 0.59,
-      springStiffnessMult: 0.96,
-      damperMult: 1.02,
-      antiRollBarMult: 0.80,
+      springStiffnessMult: 1.06,
+      damperMult: 1.18,
+      antiRollBarMult: 0.88,
     },
   },
 };
@@ -1273,16 +1276,19 @@ export function resolveEffectivePowertrain(setup: VehicleSetup): {
   const hasExplicitRedlineOverride =
     typeof setup.redlineRpmOverride === 'number' && Number.isFinite(setup.redlineRpmOverride);
   const roadPetrolNA = setup.engineType === 'petrol' && isRoadPetrolClass(setup);
+  const roadPetrolTurbo = setup.engineType === 'petrol_turbo' && isRoadPetrolClass(setup);
 
   const redlineRpm = hasExplicitRedlineOverride
     ? Math.max(3000, Math.min(22000, setup.redlineRpmOverride as number))
     : roadPetrolNA
       ? 6400
-      : baseEngine.redlineRpm;
+      : roadPetrolTurbo
+        ? 6500
+        : baseEngine.redlineRpm;
   const rpmScale = redlineRpm / Math.max(1000, baseEngine.redlineRpm);
   const tachMaxRpm = hasExplicitRedlineOverride
     ? Math.ceil(redlineRpm / 1000) * 1000 + 1000
-    : roadPetrolNA
+    : roadPetrolNA || roadPetrolTurbo
       ? 7500
       : baseEngine.tachMaxRpm;
   const shiftUpRpm = baseEngine.singleSpeed ? 99999 : baseEngine.shiftUpRpm * rpmScale;
@@ -1366,91 +1372,97 @@ export function computeAutomaticShiftDecision(params: {
   const t = Math.max(0, Math.min(1, throttle));
   const redline = pt.redlineRpm;
 
-  let upshiftRpm: number;
-  let downshiftRpm: number;
+  const getUpshiftRpmForGear = (gearNum: number): number => {
+    let raw: number;
+    if (mode === 'eco') {
+      if (isDiesel) {
+        const scale = redline / 4500;
+        raw = (1750 + 350 * t) * scale;
+      } else if (redline > 8500) {
+        raw = redline * (0.34 + 0.08 * t);
+      } else {
+        raw = 2250 + 450 * t;
+      }
+    } else if (mode === 'sport') {
+      const wotCap = redline * 0.93;
+      const lightFloor = isDiesel ? Math.max(2450, redline * 0.54) : Math.max(3500, redline * 0.55);
+      const wotRamp = Math.min(1, t / 0.82);
+      raw = lightFloor + (wotCap - lightFloor) * wotRamp;
+    } else {
+      // 'standard' — monotonic, throttle-proportional realistic road shifting (zero hunting)
+      if (isDiesel) {
+        const scale = redline / 4500;
+        raw = (2000 + 1350 * t) * scale * (gearNum === 1 ? 1.04 : 1.0);
+      } else if (isRoadPetrol) {
+        const lightFloor = gearNum === 1 ? 2550 : 2400;
+        const wotTop =
+          gearNum === 1
+            ? redline * 0.81
+            : gearNum >= 4
+              ? redline * 0.90
+              : redline * 0.83;
+        raw = lightFloor + (wotTop - lightFloor) * t;
+      } else {
+        // Pure Sportiva (8,200+ RPM) / Formula / Prototype in Standard mode
+        const lightFloor = Math.max(3000, redline * 0.40);
+        const wotTop = redline * 0.87;
+        raw = lightFloor + (wotTop - lightFloor) * t;
+      }
+    }
+    return Math.min(redline * 0.96, raw);
+  };
 
+  let downshiftRpm: number;
   if (mode === 'eco') {
-    if (isDiesel) {
-      const scale = redline / 4500;
-      upshiftRpm = (1800 + 300 * t) * scale;
-      downshiftRpm = 1150;
-    } else if (redline > 8500) {
-      upshiftRpm = redline * (0.36 + 0.08 * t);
-      downshiftRpm = Math.max(1300, redline * 0.22);
-    } else {
-      upshiftRpm = 2400 + 400 * t;
-      downshiftRpm = 1300;
-    }
+    downshiftRpm = isDiesel ? 1100 : redline > 8500 ? Math.max(1250, redline * 0.21) : 1250;
   } else if (mode === 'sport') {
-    const wotCap = redline * 0.92;
-    const lightFloor = isDiesel ? Math.max(2500, redline * 0.56) : Math.max(3600, redline * 0.60);
-    const wotRamp = Math.min(1, t / 0.82);
-    upshiftRpm = lightFloor + (wotCap - lightFloor) * wotRamp;
-    downshiftRpm = redline * (brake > 0.12 ? 0.48 : 0.43);
+    downshiftRpm = redline * (brake > 0.12 ? 0.48 : 0.42);
+  } else if (isDiesel) {
+    downshiftRpm = 1250;
+  } else if (isRoadPetrol) {
+    downshiftRpm = 1550;
   } else {
-    // 'standard' (default realistic road/sport behavior)
-    if (isDiesel) {
-      const scale = redline / 4500;
-      const gearMult = currentGear === 1 ? 1.08 : currentGear >= 4 ? 1.06 : 1.0;
-      upshiftRpm = (2150 + 1050 * t) * scale * gearMult;
-      downshiftRpm = 1300;
-    } else if (isRoadPetrol) {
-      // Calibrated so road petrol (6,400 RPM) shifts 2->3 cleanly around 55-68 km/h on City Car
-      // while 1st revs smoothly and 5th gear pulls cleanly to aero Vmax (6th = cruising overdrive)
-      const wotTargets: Record<number, number> = {
-        1: Math.min(redline * 0.77, 4860),
-        2: Math.min(redline * 0.64, 4050),
-        3: Math.min(redline * 0.75, 4780),
-        4: Math.min(redline * 0.90, 5760),
-        5: redline * 0.95,
-      };
-      const wotTop = wotTargets[currentGear] ?? Math.min(redline * 0.85, 5400);
-      const lightFloor = currentGear === 1 ? 3800 : Math.min(3350, wotTop - 450);
-      upshiftRpm = lightFloor + (wotTop - lightFloor) * t;
-      downshiftRpm = 1750;
-    } else {
-      // Pure Sportiva (8,200+ RPM) / Formula / Prototype / High-rev F1 in Standard mode
-      const lightFloor = Math.max(3200, redline * 0.46);
-      const wotTop = currentGear === 1 ? redline * 0.85 : redline * 0.84;
-      upshiftRpm = lightFloor + (wotTop - lightFloor) * t;
-      downshiftRpm = Math.max(1750, redline * 0.25);
-    }
+    downshiftRpm = Math.max(1700, redline * 0.24);
   }
 
-  upshiftRpm = Math.min(redline * 0.96, upshiftRpm);
+  const upshiftRpm = getUpshiftRpmForGear(currentGear);
 
-  if (cooldownRemainingSec > 0 && wheelCheckRpm < redline * 0.96) {
+  if (cooldownRemainingSec > 0 && wheelCheckRpm < redline * 0.97) {
     return { nextGear: currentGear, shifted: false, upshiftRpm, downshiftRpm };
   }
 
   const ratios = baseEngine.gearRatios;
   const curRatio = Math.abs(ratios[currentGear] ?? 1);
 
-  // Upshift evaluation (works cleanly under steady/partial throttle or redline overrun)
-  if (currentGear < 6 && (t >= 0.04 || wheelCheckRpm > upshiftRpm + 260)) {
+  // Upshift evaluation:
+  // On throttle lift-off (t < 0.04) HOLD the current gear for genuine engine braking
+  // unless reaching emergency overrev protection (>= 97.5% redline).
+  if (currentGear < 6 && (t >= 0.04 || wheelCheckRpm >= redline * 0.975)) {
     const nextRatio = Math.abs(ratios[currentGear + 1] ?? curRatio * 0.7);
     const projectedNextRpm = wheelCheckRpm * (nextRatio / Math.max(0.1, curRatio));
-    const upshiftMargin = isDiesel ? 130 : 220;
+    const upshiftMargin = isDiesel ? 120 : 200;
     if (
       wheelCheckRpm > upshiftRpm &&
-      (projectedNextRpm >= downshiftRpm + upshiftMargin || wheelCheckRpm >= redline * 0.95)
+      (projectedNextRpm >= downshiftRpm + upshiftMargin || wheelCheckRpm >= redline * 0.955)
     ) {
       return { nextGear: currentGear + 1, shifted: true, upshiftRpm, downshiftRpm };
     }
   }
 
-  // Downshift evaluation (anti-1st-gear lock above 18 km/h in Eco/Standard + redline protection)
+  // Downshift evaluation (anti-1st-gear lock above 18 km/h in Eco/Standard + strict anti-hunting hysteresis)
   const wotKickdownNeeded =
-    t >= 0.85 && mode !== 'eco' && wheelCheckRpm < upshiftRpm * 0.74;
+    t >= 0.88 && mode !== 'eco' && wheelCheckRpm < upshiftRpm * 0.70;
   if (currentGear > 1 && (wheelCheckRpm < downshiftRpm || wotKickdownNeeded)) {
     if (currentGear === 2 && mode !== 'sport' && speedKmh > 18) {
       return { nextGear: currentGear, shifted: false, upshiftRpm, downshiftRpm };
     }
     const prevRatio = Math.abs(ratios[currentGear - 1] ?? curRatio * 1.45);
     const projectedPrevRpm = wheelCheckRpm * (prevRatio / Math.max(0.1, curRatio));
+    const prevUpshiftRpm = getUpshiftRpmForGear(currentGear - 1);
     if (
       projectedPrevRpm < redline * 0.90 &&
-      (!wotKickdownNeeded || projectedPrevRpm < upshiftRpm * 0.93)
+      (!wotKickdownNeeded ||
+        (projectedPrevRpm < upshiftRpm * 0.88 && projectedPrevRpm < prevUpshiftRpm * 0.90))
     ) {
       return { nextGear: currentGear - 1, shifted: true, upshiftRpm, downshiftRpm };
     }
@@ -1697,6 +1709,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         cylinders: 4,
         powerHp: 280,
         tankCapacityL: 58,
+        topSpeedCapKmh: 250,
         enginePosition: 'front',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -1822,6 +1835,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         cylinders: 8,
         powerHp: 435,
         tankCapacityL: 78,
+        topSpeedCapKmh: 250,
         enginePosition: 'front',
         drivetrain: 'AWD',
         differentialType: 'lsd',
@@ -2345,6 +2359,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         engineType: 'electric',
         powerHp: 118,
         batteryCapacityKwh: 42,
+        topSpeedCapKmh: 150,
         enginePosition: 'front',
         drivetrain: 'FWD',
         differentialType: 'open',
@@ -2573,6 +2588,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         powerHp: 340,
         batteryCapacityKwh: 54,
         finalDriveMult: 0.88,
+        topSpeedCapKmh: 280,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -2635,6 +2651,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         powerHp: 476,
         batteryCapacityKwh: 47,
         finalDriveMult: 0.76,
+        topSpeedCapKmh: 322,
         enginePosition: 'mid',
         drivetrain: 'AWD',
         differentialType: 'lsd',

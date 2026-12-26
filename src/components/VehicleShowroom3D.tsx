@@ -9,6 +9,7 @@ import {
   type VehicleSetup,
 } from '../physics/vehicleConfig';
 import { VehiclePhysicsEngine } from '../physics/vehiclePhysics';
+import { isXboxEdgeBrowser } from '../input/gamepadAndInputModel';
 import type { GraphicStyle } from '../scene/graphicStyle';
 import { buildVehicleVisualRig, type VehicleVisualRig } from '../scene/vehicleMesh';
 
@@ -25,39 +26,43 @@ interface VehicleShowroom3DProps {
 function acquireShowroomWebGL(): {
   supported: boolean;
   isSoftwareGl: boolean;
+  isXboxBrowser: boolean;
   canvas: HTMLCanvasElement;
-  context: WebGL2RenderingContext | WebGLRenderingContext | null;
+  context: WebGL2RenderingContext | null;
 } {
+  const isXboxBrowser = isXboxEdgeBrowser();
   const canvas = document.createElement('canvas');
-  let context: WebGL2RenderingContext | WebGLRenderingContext | null = null;
+  let context: WebGL2RenderingContext | null = null;
   let isSoftwareGl = false;
 
   try {
     const opts: WebGLContextAttributes = {
-      antialias: true,
+      antialias: !isXboxBrowser,
       alpha: false,
       powerPreference: 'default',
       failIfMajorPerformanceCaveat: false,
     };
-    context =
-      (canvas.getContext('webgl2', opts) as WebGL2RenderingContext | null) ||
-      (canvas.getContext('webgl', opts) as WebGLRenderingContext | null);
+    context = canvas.getContext('webgl2', opts) as WebGL2RenderingContext | null;
 
     if (context && context.isContextLost()) {
       context = null;
     }
 
     if (context) {
-      const ext = context.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : context.RENDERER;
-      const gpu = String(context.getParameter(param) ?? '');
-      isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Disabled/i.test(gpu);
+      try {
+        const ext = context.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : context.RENDERER;
+        const gpu = String(context.getParameter(param) ?? '');
+        isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Disabled/i.test(gpu);
+      } catch {
+        // Ignore renderer info errors
+      }
     }
   } catch {
     context = null;
   }
 
-  return { supported: context !== null, isSoftwareGl, canvas, context };
+  return { supported: context !== null, isSoftwareGl, isXboxBrowser, canvas, context };
 }
 
 export function VehicleShowroom3D({
@@ -141,21 +146,30 @@ export function VehicleShowroom3D({
       return;
     }
 
-    const { isSoftwareGl, canvas, context } = probe;
+    const { isSoftwareGl, isXboxBrowser, canvas, context } = probe;
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 520;
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      context,
-      antialias: !isSoftwareGl,
-      powerPreference: 'default',
-    });
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        context,
+        antialias: !isSoftwareGl && !isXboxBrowser,
+        powerPreference: 'default',
+      });
+    } catch {
+      setWebglFallback(true);
+      return;
+    }
+    renderer.setPixelRatio(
+      isSoftwareGl || isXboxBrowser ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+    );
     renderer.setSize(width, height, false);
+    renderer.setClearColor(0x070b12, 1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.14;
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.toneMappingExposure = isXboxBrowser ? 1.0 : 1.14;
+    renderer.shadowMap.enabled = !isSoftwareGl && !isXboxBrowser;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
@@ -166,12 +180,18 @@ export function VehicleShowroom3D({
     scene.background = new THREE.Color(0x070b12);
     scene.fog = new THREE.Fog(0x070b12, 16, 42);
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    // Skip float16 PMREM RoomEnvironment on Xbox Edge to avoid VRAM spikes alongside the main canvas
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    if (!isXboxBrowser) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envTarget = pmrem.fromScene(roomEnv, 0.04);
+      scene.environment = envTarget.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+    } else {
+      scene.environment = null;
+    }
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
     camera.position.set(4.6, 2.05, 5.1);
@@ -192,12 +212,12 @@ export function VehicleShowroom3D({
     controlsRef.current = controls;
 
     // 3-Point Automotive Studio Lighting
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.72);
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, isXboxBrowser ? 1.1 : 0.72);
     scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.25);
     keyLight.position.set(6.5, 9.5, 6.0);
-    keyLight.castShadow = !isSoftwareGl;
+    keyLight.castShadow = !isSoftwareGl && !isXboxBrowser;
     if (!isSoftwareGl) {
       keyLight.shadow.mapSize.set(1024, 1024);
       keyLight.shadow.camera.near = 1;
@@ -391,7 +411,7 @@ export function VehicleShowroom3D({
       controls.dispose();
       rig.dispose();
       for (const d of disposables) d.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

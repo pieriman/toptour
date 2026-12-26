@@ -280,9 +280,17 @@ export function MainMenuOverlay({
             <p className="text-[11px] font-semibold uppercase tracking-widest text-sky-400">
               Laboratorio Ingegneristico 3D · Dinamica Veicoli &amp; Multiasse
             </p>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Laboratorio Dinamica Veicolo
-            </h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                Laboratorio Dinamica Veicolo
+              </h1>
+              <span
+                data-testid="app-version-badge"
+                className="inline-flex items-center rounded-md bg-sky-500/20 border border-sky-400/45 px-2 py-0.5 font-mono-num text-[11px] font-bold text-sky-200 tracking-wide"
+              >
+                v2.4.1
+              </span>
+            </div>
           </div>
         </div>
 

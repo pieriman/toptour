@@ -332,17 +332,25 @@ function acquireWebGLContextSafe(): WebGLProbeResult {
 
   let lastCanvas = document.createElement('canvas');
   let lastError: string | null = null;
+  let lastStatusMessage = '';
 
   for (const opts of attempts) {
     const canvas = document.createElement('canvas');
     lastCanvas = canvas;
+    let statusMsg = '';
+    const onCreationError = (ev: Event) => {
+      const msg = (ev as WebGLContextEvent).statusMessage;
+      if (msg) statusMsg = msg;
+    };
+    canvas.addEventListener('webglcontextcreationerror', onCreationError);
     try {
       const gl = (
         opts ? canvas.getContext('webgl2', opts) : canvas.getContext('webgl2')
       ) as WebGL2RenderingContext | null;
 
       if (!gl) {
-        lastError = 'WebGL2 non disponibile';
+        if (statusMsg) lastStatusMessage = statusMsg;
+        lastError = statusMsg || 'WebGL2 non disponibile';
         continue;
       }
       if (gl.isContextLost()) {
@@ -370,6 +378,23 @@ function acquireWebGLContextSafe(): WebGLProbeResult {
       };
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Errore inizializzazione WebGL2';
+    } finally {
+      canvas.removeEventListener('webglcontextcreationerror', onCreationError);
+    }
+  }
+
+  // Diagnostic-only check: distinguish "only WebGL1 exposed" vs "all WebGL blocked by browser/GPU"
+  if (!lastStatusMessage) {
+    try {
+      const diagCanvas = document.createElement('canvas');
+      const hasWebGL1 = Boolean(
+        diagCanvas.getContext('webgl') || diagCanvas.getContext('experimental-webgl')
+      );
+      lastError = hasWebGL1
+        ? 'Solo WebGL1 attivo (WebGL2 disattivato o bloccato)'
+        : lastError ?? 'WebGL2 bloccato dal browser';
+    } catch {
+      lastError = lastError ?? 'WebGL2 non supportato';
     }
   }
 
@@ -1874,16 +1899,28 @@ export function SimulationCanvas({
 
     // Last-resort retry letting Three.js create its own WebGL2 context directly
     if (!renderer) {
+      const freshCanvas = document.createElement('canvas');
+      let lastResortMsg = '';
+      const onLastResortErr = (ev: Event) => {
+        const msg = (ev as WebGLContextEvent).statusMessage;
+        if (msg) lastResortMsg = msg;
+      };
+      freshCanvas.addEventListener('webglcontextcreationerror', onLastResortErr);
       try {
-        const freshCanvas = document.createElement('canvas');
         renderer = new THREE.WebGLRenderer({
           canvas: freshCanvas,
           antialias: !probe.isXboxBrowser,
           powerPreference: 'default',
         });
       } catch (err) {
-        initErrorReason = err instanceof Error ? err.message : initErrorReason ?? 'Errore WebGL2';
+        // Preserve the most specific diagnostic message (probe statusMessage or Three.js error)
+        initErrorReason =
+          lastResortMsg ||
+          probe.errorReason ||
+          (err instanceof Error ? err.message : 'Errore WebGL2');
         renderer = null;
+      } finally {
+        freshCanvas.removeEventListener('webglcontextcreationerror', onLastResortErr);
       }
     }
 
@@ -3635,18 +3672,15 @@ export function SimulationCanvas({
       envTarget?.dispose();
       rendererRef.current = null;
       activeRenderer.dispose();
-      if (isXboxBrowser) {
-        try {
-          activeRenderer.getContext().getExtension('WEBGL_lose_context')?.loseContext();
-        } catch {
-          // Safe cleanup on Xbox Edge slot-limited GPU pool
-        }
-      }
+      // Never call WEBGL_lose_context.loseContext() intentionally: Chromium tracks context losses
+      // and temporarily blocks WebGL2 creation ("Error creating WebGL context.") on Xbox Edge.
       if (activeRenderer.domElement.parentNode === container) {
         container.removeChild(activeRenderer.domElement);
       }
     };
   }, [rendererRetryNonce]);
+
+  const isXbox = isXboxEdgeBrowser();
 
   return (
     <>
@@ -3659,11 +3693,13 @@ export function SimulationCanvas({
       {(webglFallbackActive || webglContextLost) && (
         <div
           data-testid="webgl-status-banner"
-          className="fixed top-24 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-2.5 rounded-xl bg-amber-950/92 border border-amber-400/70 px-3.5 py-2 text-[11px] font-semibold text-amber-100 shadow-2xl backdrop-blur-sm max-w-[92vw]"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-wrap items-center justify-center gap-2.5 rounded-xl bg-amber-950/95 border border-amber-400/70 px-3.5 py-2 text-[11px] font-semibold text-amber-100 shadow-2xl backdrop-blur-sm max-w-[92vw] text-center"
         >
           <span>
             {webglFallbackActive
-              ? `Vista 2D di emergenza (${webglErrorReason ?? 'WebGL2 non avviato'})`
+              ? isXbox
+                ? `Vista 2D di emergenza: ${webglErrorReason ?? 'WebGL2 bloccato'}. Chiudi e riapri Edge (o chiudi le altre schede) e riprova.`
+                : `Vista 2D di emergenza (${webglErrorReason ?? 'WebGL2 non avviato'})`
               : 'Ripristino grafica 3D in corso...'}
           </span>
           <button
@@ -3673,7 +3709,7 @@ export function SimulationCanvas({
               setWebglErrorReason(null);
               setRendererRetryNonce((n) => n + 1);
             }}
-            className="rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-2.5 py-1 text-[10.5px] cursor-pointer"
+            className="rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-2.5 py-1 text-[10.5px] cursor-pointer shrink-0"
           >
             Riprova 3D
           </button>

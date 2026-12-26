@@ -55,6 +55,11 @@ import {
 import { buildVehicleVisualRig, type VehicleVisualRig } from './vehicleMesh';
 import { buildWeatherEffectsRig, type WeatherEffectsRig } from './weatherEffects';
 import {
+  computeCanvasRenderSize,
+  formatWebGLDiagTag,
+  shouldSubmitXboxFrame,
+} from './xboxRenderProfile';
+import {
   createAcademySessionRuntime,
   evaluateAcademyDebrief,
   getLessonById,
@@ -306,16 +311,10 @@ function acquireWebGLContextSafe(): WebGLProbeResult {
   const attempts: Array<WebGLContextAttributes | undefined> = isXboxBrowser
     ? [
         {
-          antialias: true,
-          alpha: false,
-          depth: true,
-          powerPreference: 'default',
-          failIfMajorPerformanceCaveat: false,
-        },
-        {
           antialias: false,
           alpha: false,
           depth: true,
+          powerPreference: 'default',
           failIfMajorPerformanceCaveat: false,
         },
         undefined,
@@ -1888,7 +1887,7 @@ export function SimulationCanvas({
         renderer = new THREE.WebGLRenderer({
           canvas: probe.canvas,
           context: probe.context,
-          antialias: !probe.isSoftwareGl,
+          antialias: !probe.isSoftwareGl && !probe.isXboxBrowser,
           powerPreference: 'default',
         });
       } catch (err) {
@@ -2032,7 +2031,30 @@ export function SimulationCanvas({
     rendererRef.current = activeRenderer;
     const isSoftwareGl = probe.isSoftwareGl;
     const isXboxBrowser = probe.isXboxBrowser;
+    const isLowSpec = isSoftwareGl || isXboxBrowser;
     let isContextLost = false;
+    let framesRendered = 0;
+    let lastXboxRenderMs = 0;
+    let activeRenderSize = computeCanvasRenderSize(width, height, isXboxBrowser);
+
+    const captureDiagTag = (cause: string, err?: unknown) => {
+      let glError = 0;
+      try {
+        glError = activeRenderer.getContext().getError();
+      } catch {
+        glError = 0;
+      }
+      const errMsg = err instanceof Error && err.message ? `:${err.message.slice(0, 60)}` : '';
+      return formatWebGLDiagTag({
+        cause: `${cause}${errMsg}`,
+        frames: framesRendered,
+        mode: appModeRef.current,
+        camera: cameraModeRef.current,
+        renderW: activeRenderSize.width,
+        renderH: activeRenderSize.height,
+        glError,
+      });
+    };
 
     activeRenderer.outputColorSpace = THREE.SRGBColorSpace;
     // Keep ACESFilmicToneMapping on Xbox too (pure arithmetic, prevents HDR white blowout from raw light values)
@@ -2046,8 +2068,8 @@ export function SimulationCanvas({
     activeRenderer.setPixelRatio(
       isSoftwareGl || isXboxBrowser ? 1 : Math.min(window.devicePixelRatio, 2)
     );
-    activeRenderer.setSize(Math.max(1, width), Math.max(1, height));
-    activeRenderer.shadowMap.enabled = !isSoftwareGl && !isXboxBrowser;
+    activeRenderer.setSize(activeRenderSize.width, activeRenderSize.height, false);
+    activeRenderer.shadowMap.enabled = !isLowSpec;
     activeRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
     activeRenderer.domElement.tabIndex = -1;
     activeRenderer.domElement.style.userSelect = 'none';
@@ -2060,16 +2082,20 @@ export function SimulationCanvas({
     const handleContextLost = (e: Event) => {
       e.preventDefault();
       isContextLost = true;
+      setWebglErrorReason(captureDiagTag('contextlost'));
       setWebglContextLost(true);
     };
     const handleContextRestored = () => {
       isContextLost = false;
+      setWebglErrorReason(null);
       setWebglContextLost(false);
       activeRenderer.setClearColor(0xcbd9e8, 1);
-      activeRenderer.setSize(
-        Math.max(1, container.clientWidth || width),
-        Math.max(1, container.clientHeight || height)
+      activeRenderSize = computeCanvasRenderSize(
+        container.clientWidth || width,
+        container.clientHeight || height,
+        isXboxBrowser
       );
+      activeRenderer.setSize(activeRenderSize.width, activeRenderSize.height, false);
       activeRenderer.toneMappingExposure = isXboxBrowser
         ? 1.0
         : graphicStyleRef.current === 'motorsport_pro'
@@ -2136,7 +2162,7 @@ export function SimulationCanvas({
       isSoftwareGl || isXboxBrowser
         ? 1
         : Math.min(8, activeRenderer.capabilities.getMaxAnisotropy());
-    const provingGround = buildProvingGround(maxAnisotropy, isSoftwareGl);
+    const provingGround = buildProvingGround(maxAnisotropy, isLowSpec);
     provingGround.setGraphicStyle(graphicStyleRef.current);
     provingGround.updateConfig(surfaceConfigRef.current);
     provingGround.updateEnvironmentVisuals(
@@ -2148,7 +2174,7 @@ export function SimulationCanvas({
     provingGroundRef.current = provingGround;
     scene.add(provingGround.group);
 
-    const academyRig = buildAcademySceneRig(maxAnisotropy, isSoftwareGl);
+    const academyRig = buildAcademySceneRig(maxAnisotropy, isLowSpec);
     academyRig.group.visible = appModeRef.current === 'academy';
     if (academyConfigRef.current) {
       academyRig.setLesson(academyConfigRef.current.lessonId, academyConfigRef.current.variant);
@@ -2163,7 +2189,7 @@ export function SimulationCanvas({
     academyRigRef.current = academyRig;
     scene.add(academyRig.group);
 
-    const trackRenderer = buildTrackRenderer(maxAnisotropy, isSoftwareGl);
+    const trackRenderer = buildTrackRenderer(maxAnisotropy, isLowSpec);
     trackRenderer.setGraphicStyle(graphicStyleRef.current);
     trackRenderer.setTrack(customTrackRef.current);
     trackRenderer.updateEnvironmentVisuals(
@@ -2178,7 +2204,7 @@ export function SimulationCanvas({
     scene.add(trackRenderer.group);
 
     // Connected Pista Test Completa rendered beside the Proving Ground (without altering user customTrack)
-    const connectedTrackRenderer = buildTrackRenderer(maxAnisotropy, isSoftwareGl);
+    const connectedTrackRenderer = buildTrackRenderer(maxAnisotropy, isLowSpec);
     connectedTrackRenderer.setGraphicStyle(graphicStyleRef.current);
     connectedTrackRenderer.setTrack(PRESET_CONNECTED_TEST_TRACK);
     connectedTrackRenderer.updateEnvironmentVisuals(
@@ -2189,7 +2215,7 @@ export function SimulationCanvas({
     connectedTrackRendererRef.current = connectedTrackRenderer;
     scene.add(connectedTrackRenderer.group);
 
-    const realTrackRig = buildRealTrackSceneRig(maxAnisotropy, isSoftwareGl);
+    const realTrackRig = buildRealTrackSceneRig(maxAnisotropy, isLowSpec);
     realTrackRig.setGraphicStyle(graphicStyleRef.current);
     realTrackRig.setRoadImperfectionSettings(roadImperfectionsRef.current);
     realTrackRig.setShowPoiSigns(showPoiSignsRef.current);
@@ -2216,7 +2242,7 @@ export function SimulationCanvas({
 
     const freeRoamEngine = new FreeRoamWorldEngine({
       maxAnisotropy,
-      isSoftwareGl,
+      isSoftwareGl: isLowSpec,
       showPoiSigns: showPoiSignsRef.current,
     });
     freeRoamEngine.setGraphicStyle(graphicStyleRef.current);
@@ -2243,16 +2269,16 @@ export function SimulationCanvas({
     ghostVehicleRigRef.current = ghostVehicleRig;
     scene.add(ghostVehicleRig.root);
 
-    const weatherRig = buildWeatherEffectsRig(isSoftwareGl);
+    const weatherRig = buildWeatherEffectsRig(isLowSpec);
     weatherRig.setGraphicStyle(graphicStyleRef.current);
     weatherRigRef.current = weatherRig;
     scene.add(weatherRig.group);
 
-    const tireEffectsRig = buildTireEffectsRig(isSoftwareGl);
+    const tireEffectsRig = buildTireEffectsRig(isLowSpec, isXboxBrowser);
     tireEffectsRigRef.current = tireEffectsRig;
     scene.add(tireEffectsRig.group);
 
-    const vehicleRig: VehicleVisualRig = buildVehicleVisualRig(isSoftwareGl);
+    const vehicleRig: VehicleVisualRig = buildVehicleVisualRig(isLowSpec, isXboxBrowser);
     vehicleRig.setGraphicStyle(graphicStyleRef.current);
     vehicleRig.applySetup(vehicleSetupRef.current);
     vehicleRigRef.current = vehicleRig;
@@ -2278,7 +2304,8 @@ export function SimulationCanvas({
         const h = Math.max(1, entry.contentRect.height);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        activeRenderer.setSize(w, h);
+        activeRenderSize = computeCanvasRenderSize(w, h, isXboxBrowser);
+        activeRenderer.setSize(activeRenderSize.width, activeRenderSize.height, false);
       }
     });
     resizeObserver.observe(container);
@@ -3559,12 +3586,27 @@ export function SimulationCanvas({
         emitRaceLiveSnapshot();
       }
 
-      if (!isContextLost) {
+      if (!isContextLost && shouldSubmitXboxFrame(nowMs, lastXboxRenderMs, isXboxBrowser)) {
+        lastXboxRenderMs = nowMs;
+        let glLostNow = false;
         try {
-          activeRenderer.render(scene, camera);
+          glLostNow = activeRenderer.getContext().isContextLost();
         } catch {
+          glLostNow = true;
+        }
+        if (glLostNow) {
           isContextLost = true;
+          setWebglErrorReason(captureDiagTag('gl_lost_poll'));
           setWebglContextLost(true);
+        } else {
+          try {
+            activeRenderer.render(scene, camera);
+            framesRendered += 1;
+          } catch (err) {
+            isContextLost = true;
+            setWebglErrorReason(captureDiagTag('render_throw', err));
+            setWebglContextLost(true);
+          }
         }
       }
 
@@ -3622,8 +3664,10 @@ export function SimulationCanvas({
       if (!isContextLost) {
         try {
           activeRenderer.render(scene, camera);
-        } catch {
+          framesRendered += 1;
+        } catch (err) {
           isContextLost = true;
+          setWebglErrorReason(captureDiagTag('editor_render_throw', err));
           setWebglContextLost(true);
         }
       }
@@ -3700,7 +3744,9 @@ export function SimulationCanvas({
               ? isXbox
                 ? `Vista 2D di emergenza: ${webglErrorReason ?? 'WebGL2 bloccato'}. Chiudi e riapri Edge (o chiudi le altre schede) e riprova.`
                 : `Vista 2D di emergenza (${webglErrorReason ?? 'WebGL2 non avviato'})`
-              : 'Ripristino grafica 3D in corso...'}
+              : webglErrorReason
+                ? `Ripristino grafica 3D in corso... ${webglErrorReason}`
+                : 'Ripristino grafica 3D in corso...'}
           </span>
           <button
             type="button"

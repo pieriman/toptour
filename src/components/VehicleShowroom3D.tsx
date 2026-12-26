@@ -12,6 +12,10 @@ import { VehiclePhysicsEngine } from '../physics/vehiclePhysics';
 import { isXboxEdgeBrowser } from '../input/gamepadAndInputModel';
 import type { GraphicStyle } from '../scene/graphicStyle';
 import { buildVehicleVisualRig, type VehicleVisualRig } from '../scene/vehicleMesh';
+import {
+  computeCanvasRenderSize,
+  shouldSubmitXboxFrame,
+} from '../scene/xboxRenderProfile';
 
 interface VehicleShowroom3DProps {
   setup: VehicleSetup;
@@ -162,10 +166,11 @@ export function VehicleShowroom3D({
       setWebglFallback(true);
       return;
     }
+    const initRenderSize = computeCanvasRenderSize(width, height, isXboxBrowser);
     renderer.setPixelRatio(
       isSoftwareGl || isXboxBrowser ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
-    renderer.setSize(width, height, false);
+    renderer.setSize(initRenderSize.width, initRenderSize.height, false);
     renderer.setClearColor(0x070b12, 1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = isXboxBrowser ? 1.0 : 1.14;
@@ -313,7 +318,7 @@ export function VehicleShowroom3D({
     physics.reset(0, 0, 0, 0);
     physicsRef.current = physics;
 
-    const rig = buildVehicleVisualRig(isSoftwareGl);
+    const rig = buildVehicleVisualRig(isSoftwareGl || isXboxBrowser, isXboxBrowser);
     rig.setGraphicStyle(graphicStyleRef.current);
     rig.setCockpitView(false);
     rig.applySetup(setupRef.current);
@@ -370,7 +375,8 @@ export function VehicleShowroom3D({
       if (!rect || rect.width <= 0 || rect.height <= 0 || disposed) return;
       camera.aspect = rect.width / rect.height;
       camera.updateProjectionMatrix();
-      renderer.setSize(rect.width, rect.height, false);
+      const nextSize = computeCanvasRenderSize(rect.width, rect.height, isXboxBrowser);
+      renderer.setSize(nextSize.width, nextSize.height, false);
       if (isSoftwareGl) {
         requestSoftwareRender();
       }
@@ -387,15 +393,20 @@ export function VehicleShowroom3D({
       renderer.render(scene, camera);
       requestSoftwareRender();
     } else {
-      let lastMs = performance.now();
+      let lastRenderMs = 0;
       const tickGpu = () => {
         if (disposed) return;
         const now = performance.now();
-        const dt = Math.min(0.05, Math.max(0.001, (now - lastMs) / 1000));
-        lastMs = now;
-        void dt;
         controls.update();
-        renderer.render(scene, camera);
+        if (shouldSubmitXboxFrame(now, lastRenderMs, isXboxBrowser)) {
+          lastRenderMs = now;
+          try {
+            renderer.render(scene, camera);
+          } catch {
+            setWebglFallback(true);
+            return;
+          }
+        }
         frameId = requestAnimationFrame(tickGpu);
       };
       frameId = requestAnimationFrame(tickGpu);

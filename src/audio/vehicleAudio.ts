@@ -746,6 +746,16 @@ export class VehicleAudioEngine {
       clack.start(t);
       clack.stop(t + 0.06);
     }
+
+    if (outNode) {
+      osc.onended = () => {
+        try {
+          outNode.disconnect();
+        } catch {
+          // Ignore already disconnected node
+        }
+      };
+    }
   }
 
   /**

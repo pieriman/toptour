@@ -21,6 +21,10 @@ import {
 import { ALL_WHEEL_IDS, type VehicleTelemetry } from '../physics/vehiclePhysics';
 import type { GraphicStyle } from './graphicStyle';
 import { createContactShadowTexture } from './textures';
+import {
+  XBOX_DROPS_UPLOAD_INTERVAL_SEC,
+  XBOX_GAUGE_UPLOAD_INTERVAL_MS,
+} from './xboxRenderProfile';
 
 export interface VehicleVisualRig {
   root: THREE.Group;
@@ -298,7 +302,10 @@ function computeBodyGeometryKey(setup: VehicleSetup, graphicStyle: GraphicStyle)
   ].join('|');
 }
 
-export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
+export function buildVehicleVisualRig(
+  isSoftwareGl: boolean,
+  isXboxBrowser = false
+): VehicleVisualRig {
   const root = new THREE.Group();
   const chassisGroup = new THREE.Group();
   root.add(chassisGroup);
@@ -522,7 +529,16 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
   gaugeCanvas.width = GAUGE_W;
   gaugeCanvas.height = GAUGE_H;
   const gaugeCtx = gaugeCanvas.getContext('2d')!;
-  const gaugeTex = trackPersist(new THREE.CanvasTexture(gaugeCanvas));
+  // On Xbox Edge, upload a 512x128 downscaled copy to cut VRAM & D3D11 staging upload traffic by 4x
+  const gaugeUploadCanvas = isXboxBrowser ? document.createElement('canvas') : null;
+  if (gaugeUploadCanvas) {
+    gaugeUploadCanvas.width = 512;
+    gaugeUploadCanvas.height = 128;
+  }
+  const gaugeUploadCtx = gaugeUploadCanvas ? gaugeUploadCanvas.getContext('2d') : null;
+  const gaugeTex = trackPersist(
+    new THREE.CanvasTexture(gaugeUploadCanvas ?? gaugeCanvas)
+  );
   gaugeTex.colorSpace = THREE.SRGBColorSpace;
   gaugeTex.generateMipmaps = false;
   gaugeTex.minFilter = THREE.LinearFilter;
@@ -2510,12 +2526,20 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
     gaugeCtx.font = '700 13px "Chakra Petch", sans-serif';
     gaugeCtx.fillText(worstState, cx, 236);
 
+    if (gaugeUploadCtx && gaugeUploadCanvas) {
+      gaugeUploadCtx.clearRect(0, 0, gaugeUploadCanvas.width, gaugeUploadCanvas.height);
+      gaugeUploadCtx.drawImage(gaugeCanvas, 0, 0, gaugeUploadCanvas.width, gaugeUploadCanvas.height);
+    }
     gaugeTex.needsUpdate = true;
   }
 
   let lastGaugeRedrawMs = 0;
 
   gaugeCtx.drawImage(staticGaugeBase, 0, 0);
+  if (gaugeUploadCtx && gaugeUploadCanvas) {
+    gaugeUploadCtx.clearRect(0, 0, gaugeUploadCanvas.width, gaugeUploadCanvas.height);
+    gaugeUploadCtx.drawImage(gaugeCanvas, 0, 0, gaugeUploadCanvas.width, gaugeUploadCanvas.height);
+  }
   gaugeTex.needsUpdate = true;
 
   const _tmpQuat = new THREE.Quaternion();
@@ -2556,7 +2580,8 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
 
     if (isCockpitMode) {
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (lastGaugeRedrawMs === 0 || nowMs - lastGaugeRedrawMs >= 85) {
+      const minGaugeIntervalMs = isXboxBrowser ? XBOX_GAUGE_UPLOAD_INTERVAL_MS : 85;
+      if (lastGaugeRedrawMs === 0 || nowMs - lastGaugeRedrawMs >= minGaugeIntervalMs) {
         lastGaugeRedrawMs = nowMs;
         redrawDigitalCluster(telemetry, avgConsumptionPer100Km);
       }
@@ -2662,7 +2687,8 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
     dropsPlane.visible = true;
 
     dropsAccumDt += dt;
-    if (dropsAccumDt < 0.075) return;
+    const minDropsInterval = isXboxBrowser ? XBOX_DROPS_UPLOAD_INTERVAL_SEC : 0.075;
+    if (dropsAccumDt < minDropsInterval) return;
     const stepDt = dropsAccumDt;
     dropsAccumDt = 0;
 

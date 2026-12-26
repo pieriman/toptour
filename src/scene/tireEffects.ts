@@ -76,7 +76,10 @@ function createSmokePuffTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function buildTireEffectsRig(isSoftwareGl: boolean): TireEffectsRig {
+export function buildTireEffectsRig(
+  isSoftwareGl: boolean,
+  isXboxBrowser = false
+): TireEffectsRig {
   const group = new THREE.Group();
 
   // ---------------------------------------------------------------------------
@@ -146,10 +149,17 @@ export function buildTireEffectsRig(isSoftwareGl: boolean): TireEffectsRig {
   // ---------------------------------------------------------------------------
   // 2. Lightweight Tire Particles (Smoke / Water Spray / Dirt & Mud / Snow / Grass)
   // ---------------------------------------------------------------------------
-  const particleCount = isSoftwareGl ? 160 : MAX_PARTICLES;
+  const particleCount = isXboxBrowser ? 64 : isSoftwareGl ? 160 : MAX_PARTICLES;
   const pPos = new Float32Array(particleCount * 3);
   const pSize = new Float32Array(particleCount);
   const pColor = new Float32Array(particleCount * 4);
+  const pColorRgb = isXboxBrowser ? new Float32Array(particleCount * 3) : null;
+
+  if (isXboxBrowser) {
+    for (let i = 0; i < particleCount; i++) {
+      pPos[i * 3 + 1] = -1000;
+    }
+  }
 
   const pVx = new Float32Array(particleCount);
   const pVy = new Float32Array(particleCount);
@@ -176,42 +186,60 @@ export function buildTireEffectsRig(isSoftwareGl: boolean): TireEffectsRig {
   pSizeAttr.setUsage(THREE.DynamicDrawUsage);
   const pColAttr = new THREE.BufferAttribute(pColor, 4);
   pColAttr.setUsage(THREE.DynamicDrawUsage);
+  const pColRgbAttr = pColorRgb ? new THREE.BufferAttribute(pColorRgb, 3) : null;
+  if (pColRgbAttr) {
+    pColRgbAttr.setUsage(THREE.DynamicDrawUsage);
+  }
 
   particleGeo.setAttribute('position', pPosAttr);
-  particleGeo.setAttribute('aSize', pSizeAttr);
-  particleGeo.setAttribute('aColor', pColAttr);
-
-  const particleMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uMap: { value: puffTex },
-      uScale: { value: 420.0 },
-    },
-    vertexShader: /* glsl */ `
-      attribute float aSize;
-      attribute vec4 aColor;
-      varying vec4 vColor;
-      uniform float uScale;
-      void main() {
-        vColor = aColor;
-        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = clamp(aSize * (uScale / max(1.0, -mvPosition.z)), 1.0, 96.0);
-        gl_Position = projectionMatrix * mvPosition;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uMap;
-      varying vec4 vColor;
-      void main() {
-        if (vColor.a <= 0.005) discard;
-        vec4 texel = texture2D(uMap, gl_PointCoord);
-        float alpha = texel.a * vColor.a;
-        if (alpha <= 0.004) discard;
-        gl_FragColor = vec4(vColor.rgb * texel.rgb, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-  });
+  let particleMat: THREE.Material;
+  if (isXboxBrowser && pColRgbAttr) {
+    // Built-in PointsMaterial avoids custom ShaderMaterial gl_PointCoord/discard emulation on Xbox ANGLE/D3D11
+    particleGeo.setAttribute('color', pColRgbAttr);
+    particleMat = new THREE.PointsMaterial({
+      size: 0.9,
+      map: puffTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+  } else {
+    particleGeo.setAttribute('aSize', pSizeAttr);
+    particleGeo.setAttribute('aColor', pColAttr);
+    particleMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: puffTex },
+        uScale: { value: 420.0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute float aSize;
+        attribute vec4 aColor;
+        varying vec4 vColor;
+        uniform float uScale;
+        void main() {
+          vColor = aColor;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * (uScale / max(1.0, -mvPosition.z)), 1.0, 96.0);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uMap;
+        varying vec4 vColor;
+        void main() {
+          if (vColor.a <= 0.005) discard;
+          vec4 texel = texture2D(uMap, gl_PointCoord);
+          float alpha = texel.a * vColor.a;
+          if (alpha <= 0.004) discard;
+          gl_FragColor = vec4(vColor.rgb * texel.rgb, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+    });
+  }
 
   const particlePoints = new THREE.Points(particleGeo, particleMat);
   particlePoints.frustumCulled = false;
@@ -238,10 +266,19 @@ export function buildTireEffectsRig(isSoftwareGl: boolean): TireEffectsRig {
     pAlive.fill(0);
     pSize.fill(0);
     pColor.fill(0);
+    if (pColorRgb && pColRgbAttr) {
+      pColorRgb.fill(0);
+      for (let i = 0; i < particleCount; i++) {
+        pPos[i * 3 + 1] = -1000;
+      }
+      pPosAttr.needsUpdate = true;
+      pColRgbAttr.needsUpdate = true;
+    } else {
+      pSizeAttr.needsUpdate = true;
+      pColAttr.needsUpdate = true;
+    }
     pMinY.fill(0);
     particleHead = 0;
-    pSizeAttr.needsUpdate = true;
-    pColAttr.needsUpdate = true;
   }
 
   function spawnParticle(
@@ -287,6 +324,11 @@ export function buildTireEffectsRig(isSoftwareGl: boolean): TireEffectsRig {
     pColor[i * 4 + 1] = g;
     pColor[i * 4 + 2] = b;
     pColor[i * 4 + 3] = alpha;
+    if (pColorRgb) {
+      pColorRgb[i * 3 + 0] = r;
+      pColorRgb[i * 3 + 1] = g;
+      pColorRgb[i * 3 + 2] = b;
+    }
   }
 
   function emitSkidSegment(
@@ -814,6 +856,9 @@ export function buildTireEffectsRig(isSoftwareGl: boolean): TireEffectsRig {
         pAlive[i] = 0;
         pSize[i] = 0;
         pColor[i * 4 + 3] = 0;
+        if (pColorRgb) {
+          pPos[i * 3 + 1] = -1000;
+        }
         continue;
       }
 
@@ -831,12 +876,22 @@ export function buildTireEffectsRig(isSoftwareGl: boolean): TireEffectsRig {
       pColor[i * 4 + 1] = pG[i];
       pColor[i * 4 + 2] = pB[i];
       pColor[i * 4 + 3] = pBaseA[i] * (1 - t) * (1 - t * 0.35);
+      if (pColorRgb) {
+        const fade = Math.max(0, 1 - t);
+        pColorRgb[i * 3 + 0] = pR[i] * fade;
+        pColorRgb[i * 3 + 1] = pG[i] * fade;
+        pColorRgb[i * 3 + 2] = pB[i] * fade;
+      }
     }
 
     if (anyParticleActive) {
       pPosAttr.needsUpdate = true;
-      pSizeAttr.needsUpdate = true;
-      pColAttr.needsUpdate = true;
+      if (pColRgbAttr) {
+        pColRgbAttr.needsUpdate = true;
+      } else {
+        pSizeAttr.needsUpdate = true;
+        pColAttr.needsUpdate = true;
+      }
     }
   }
 

@@ -5,6 +5,7 @@ import {
   KEYBOARD_THROTTLE_CONFIG,
   GAMEPAD_BTN,
   classifyGamepadKind,
+  isXboxEdgeBrowser,
   mapGamepadStickAxis,
   mapGamepadTrigger,
   readStandardGamepadFrame,
@@ -166,6 +167,37 @@ test('readStandardGamepadFrame detects Xbox & PlayStation pads, analog axes, and
   const f3 = readStandardGamepadFrame([psPad], []);
   assert.equal(f3.status.kind, 'playstation');
   assert.equal(f3.actions.cycleShiftModePrev, true);
+  assert.equal(f3.anyInputActive, true);
+
+  // Idle connected pad (e.g. Xbox Edge still in Browser Cursor Mode) reports anyInputActive = false
+  const idleXboxPad = makePad(
+    'Xbox Wireless Controller (STANDARD GAMEPAD)',
+    [0, 0, 0, 0],
+    makeButtons()
+  );
+  const fIdle = readStandardGamepadFrame([idleXboxPad], []);
+  assert.equal(fIdle.status.connected, true);
+  assert.equal(fIdle.anyInputActive, false);
+
+  // Xbox Edge User-Agent detection
+  assert.equal(
+    isXboxEdgeBrowser(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64; Xbox; Xbox Series X) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0'
+    ),
+    true
+  );
+  assert.equal(
+    isXboxEdgeBrowser(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0'
+    ),
+    false
+  );
+  assert.equal(
+    isXboxEdgeBrowser(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'
+    ),
+    false
+  );
 });
 
 test('analogSteer gives direct full lock at speed while pneumatic truck brakes still lag realistically', () => {

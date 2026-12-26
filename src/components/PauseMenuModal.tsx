@@ -21,7 +21,10 @@ import {
   type MobileControlsSettings,
   type MobileSteerInputMode,
 } from '../input/mobileControlsModel';
-import type { GamepadStatus } from '../input/gamepadAndInputModel';
+import {
+  isXboxEdgeBrowser,
+  type GamepadStatus,
+} from '../input/gamepadAndInputModel';
 import type { AudioMixerSettings } from '../audio/audioMixer';
 import { AudioMixerSliders } from './AudioMixerPopover';
 import type { AppMode } from '../scene/SimulationCanvas';
@@ -305,12 +308,18 @@ export function PauseMenuModal({
               <span className="inline-flex items-center gap-1.5 text-slate-300 font-semibold">
                 <Gamepad2
                   className={`w-3.5 h-3.5 ${
-                    gamepadStatus?.connected ? 'text-emerald-400' : 'text-slate-500'
+                    gamepadStatus?.connected
+                      ? isXboxEdgeBrowser() && !gamepadStatus.receivingInput
+                        ? 'text-amber-400'
+                        : 'text-emerald-400'
+                      : 'text-slate-500'
                   }`}
                 />
                 <span>
                   {gamepadStatus?.connected
-                    ? `${gamepadStatus.label} connesso`
+                    ? isXboxEdgeBrowser() && !gamepadStatus.receivingInput
+                      ? `${gamepadStatus.label} (modalità cursore)`
+                      : `${gamepadStatus.label} connesso`
                     : 'Controller Xbox / PS pronto'}
                 </span>
               </span>

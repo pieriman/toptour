@@ -11,7 +11,10 @@ import {
   type SharedVirtualInputRefState,
 } from '../input/mobileControlsModel';
 import { VehicleInputManager } from '../input/vehicleControls';
-import type { GamepadStatus } from '../input/gamepadAndInputModel';
+import {
+  isXboxEdgeBrowser,
+  type GamepadStatus,
+} from '../input/gamepadAndInputModel';
 import type { EnvironmentConfig, WiperMode } from '../physics/environment';
 import {
   DEFAULT_SOLAR_LAT_DEG,
@@ -286,22 +289,34 @@ const _headQuat = new THREE.Quaternion();
 interface WebGLProbeResult {
   supported: boolean;
   isSoftwareGl: boolean;
+  isXboxBrowser: boolean;
   canvas: HTMLCanvasElement;
   context: WebGL2RenderingContext | WebGLRenderingContext | null;
 }
 
 function acquireWebGLContextSafe(): WebGLProbeResult {
   const canvas = document.createElement('canvas');
+  const isXboxBrowser = isXboxEdgeBrowser();
   let context: WebGL2RenderingContext | WebGLRenderingContext | null = null;
   let isSoftwareGl = false;
 
   try {
-    const opts: WebGLContextAttributes = {
-      antialias: true,
-      alpha: false,
-      powerPreference: 'default',
-      failIfMajorPerformanceCaveat: false,
-    };
+    const opts: WebGLContextAttributes = isXboxBrowser
+      ? {
+          antialias: false,
+          stencil: false,
+          depth: true,
+          alpha: false,
+          preserveDrawingBuffer: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+        }
+      : {
+          antialias: true,
+          alpha: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+        };
     context =
       (canvas.getContext('webgl2', opts) as WebGL2RenderingContext | null) ||
       (canvas.getContext('webgl', opts) as WebGLRenderingContext | null);
@@ -323,6 +338,7 @@ function acquireWebGLContextSafe(): WebGLProbeResult {
   return {
     supported: context !== null,
     isSoftwareGl,
+    isXboxBrowser,
     canvas,
     context,
   };
@@ -689,7 +705,7 @@ export function SimulationCanvas({
     freeRoamEngineRef.current?.setGraphicStyle(graphicStyle);
     weatherRigRef.current?.setGraphicStyle(graphicStyle);
     vehicleRigRef.current?.setGraphicStyle(graphicStyle);
-    if (rendererRef.current) {
+    if (rendererRef.current && !isXboxEdgeBrowser()) {
       rendererRef.current.toneMappingExposure =
         graphicStyle === 'motorsport_pro' ? 1.12 : 1.04;
     }
@@ -853,7 +869,9 @@ export function SimulationCanvas({
       );
     }
     if (cam && compiled) {
-      const desiredFar = Math.max(2600, compiled.boundM * 2.1);
+      const desiredFar = isXboxEdgeBrowser()
+        ? Math.min(1850, Math.max(1200, compiled.boundM * 1.9))
+        : Math.max(2600, compiled.boundM * 2.1);
       if (Math.abs(cam.far - desiredFar) > 10) {
         cam.far = desiredFar;
         cam.updateProjectionMatrix();
@@ -926,8 +944,9 @@ export function SimulationCanvas({
     if (rw) rw.group.visible = useReal;
     if (fr) fr.group.visible = isFreeRoam;
 
-    if (cam && !useReal && !isFreeRoam && cam.far !== 2600) {
-      cam.far = 2600;
+    const defaultCamFar = isXboxEdgeBrowser() ? 1850 : 2600;
+    if (cam && !useReal && !isFreeRoam && cam.far !== defaultCamFar) {
+      cam.far = defaultCamFar;
       cam.updateProjectionMatrix();
     }
 
@@ -957,7 +976,7 @@ export function SimulationCanvas({
         onRealTrackNavUpdateRef.current?.(null);
         physics.setTrack(null);
         if (cam) {
-          cam.far = 3600;
+          cam.far = isXboxEdgeBrowser() ? 1850 : 3600;
           cam.updateProjectionMatrix();
         }
         // World initializes via the freeRoamTarget effect below
@@ -1801,7 +1820,7 @@ export function SimulationCanvas({
         renderer = new THREE.WebGLRenderer({
           canvas: probe.canvas,
           context: probe.context,
-          antialias: !probe.isSoftwareGl,
+          antialias: !probe.isSoftwareGl && !probe.isXboxBrowser,
           powerPreference: 'default',
         });
       } catch {
@@ -1912,38 +1931,75 @@ export function SimulationCanvas({
     const activeRenderer = renderer;
     rendererRef.current = activeRenderer;
     const isSoftwareGl = probe.isSoftwareGl;
+    const isXboxBrowser = probe.isXboxBrowser;
 
     activeRenderer.outputColorSpace = THREE.SRGBColorSpace;
-    activeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-    activeRenderer.toneMappingExposure =
-      graphicStyleRef.current === 'motorsport_pro' ? 1.12 : 1.04;
-    activeRenderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    activeRenderer.toneMapping = isXboxBrowser
+      ? THREE.NoToneMapping
+      : THREE.ACESFilmicToneMapping;
+    activeRenderer.toneMappingExposure = isXboxBrowser
+      ? 1.0
+      : graphicStyleRef.current === 'motorsport_pro'
+        ? 1.12
+        : 1.04;
+    activeRenderer.setPixelRatio(
+      isSoftwareGl || isXboxBrowser ? 1 : Math.min(window.devicePixelRatio, 2)
+    );
     activeRenderer.setSize(width, height);
-    activeRenderer.shadowMap.enabled = !isSoftwareGl;
+    activeRenderer.shadowMap.enabled = !isSoftwareGl && !isXboxBrowser;
     activeRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    activeRenderer.domElement.tabIndex = -1;
+    activeRenderer.domElement.style.userSelect = 'none';
+    activeRenderer.domElement.style.touchAction = 'none';
     container.appendChild(activeRenderer.domElement);
 
     const handleContextLost = (e: Event) => {
       e.preventDefault();
     };
+    const handleContextRestored = () => {
+      activeRenderer.setSize(
+        Math.max(1, container.clientWidth || width),
+        Math.max(1, container.clientHeight || height)
+      );
+      if (!isXboxBrowser) {
+        activeRenderer.toneMappingExposure =
+          graphicStyleRef.current === 'motorsport_pro' ? 1.12 : 1.04;
+      }
+    };
     activeRenderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+    activeRenderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
     const scene = new THREE.Scene();
     const skyColor = new THREE.Color(0xcbd9e8);
     scene.background = skyColor;
     scene.fog = new THREE.Fog(skyColor, 95, 380);
 
-    const pmremGenerator = new THREE.PMREMGenerator(activeRenderer);
-    const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    pmremGenerator.dispose();
+    // Skip float16 PMREM RoomEnvironment on Xbox Edge (D3D11/ANGLE half-float corruption causes black/white flashes)
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    if (!isXboxBrowser) {
+      const pmremGenerator = new THREE.PMREMGenerator(activeRenderer);
+      envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envTarget.texture;
+      pmremGenerator.dispose();
+    } else {
+      scene.environment = null;
+    }
 
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x475569, 0.85);
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x475569, isXboxBrowser ? 1.25 : 0.85);
     scene.add(hemiLight);
+
+    const xboxFillLight = isXboxBrowser
+      ? new THREE.DirectionalLight(0xdbeafe, 0.55)
+      : null;
+    if (xboxFillLight) {
+      xboxFillLight.position.set(-45, 38, -36);
+      xboxFillLight.castShadow = false;
+      scene.add(xboxFillLight);
+    }
 
     const sunLight = new THREE.DirectionalLight(0xfff8eb, 2.2);
     sunLight.position.set(48, 76, 42);
-    sunLight.castShadow = !isSoftwareGl;
+    sunLight.castShadow = !isSoftwareGl && !isXboxBrowser;
     sunLight.shadow.mapSize.set(isSoftwareGl ? 1024 : 2048, isSoftwareGl ? 1024 : 2048);
     sunLight.shadow.camera.near = 8;
     sunLight.shadow.camera.far = 220;
@@ -1958,12 +2014,18 @@ export function SimulationCanvas({
     scene.add(sunLight);
     scene.add(sunLight.target);
 
-    const camera = new THREE.PerspectiveCamera(62, width / height, 0.08, 2600);
+    const camera = new THREE.PerspectiveCamera(
+      62,
+      width / height,
+      isXboxBrowser ? 0.14 : 0.08,
+      isXboxBrowser ? 1850 : 2600
+    );
     cameraObjRef.current = camera;
 
-    const maxAnisotropy = isSoftwareGl
-      ? 1
-      : Math.min(8, activeRenderer.capabilities.getMaxAnisotropy());
+    const maxAnisotropy =
+      isSoftwareGl || isXboxBrowser
+        ? 1
+        : Math.min(8, activeRenderer.capabilities.getMaxAnisotropy());
     const provingGround = buildProvingGround(maxAnisotropy, isSoftwareGl);
     provingGround.setGraphicStyle(graphicStyleRef.current);
     provingGround.updateConfig(surfaceConfigRef.current);
@@ -2028,7 +2090,9 @@ export function SimulationCanvas({
       realTrackCompiledRef.current = compiled;
       if (compiled) {
         racePlanRef.current = buildRealTrackCheckpoints(compiled);
-        camera.far = Math.max(2600, compiled.boundM * 2.1);
+        camera.far = isXboxBrowser
+          ? Math.min(1850, Math.max(1200, compiled.boundM * 1.9))
+          : Math.max(2600, compiled.boundM * 2.1);
         camera.updateProjectionMatrix();
       }
       realTrackRig.updateEnvironmentVisuals(
@@ -3025,6 +3089,12 @@ export function SimulationCanvas({
         activeSolarLat,
         activeSolarLon
       );
+      if (xboxFillLight) {
+        // Balance lighting without float16 PMREM reflections on Xbox Edge
+        const dayFactor = Math.max(0.18, 1 - solarState.nightFactor * 0.82);
+        xboxFillLight.intensity = 0.55 * dayFactor;
+        hemiLight.intensity = Math.max(hemiLight.intensity, 1.15 * dayFactor);
+      }
       latestLampsOnFactorRef.current = solarState.lampsOnFactor;
       latestNightFactorRef.current = solarState.nightFactor;
       if (lastRecommendedHeadlightsRef.current !== solarState.recommendHeadlights) {
@@ -3455,6 +3525,7 @@ export function SimulationCanvas({
       inputManager.detach();
       audioEngine.dispose();
       activeRenderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      activeRenderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       vehicleRig.dispose();
       ghostVehicleRig.dispose();
       checkpointGatesRig.dispose();
@@ -3472,7 +3543,7 @@ export function SimulationCanvas({
       cameraObjRef.current = null;
       academyRig.dispose();
       provingGround.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
       rendererRef.current = null;
       activeRenderer.dispose();
       if (activeRenderer.domElement.parentNode === container) {

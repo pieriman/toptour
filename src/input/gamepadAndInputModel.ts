@@ -4,13 +4,27 @@ export interface GamepadStatus {
   connected: boolean;
   kind: GamepadKind;
   label: string;
+  /** True once at least one real Gamepad API axis/button signal has been read for this connected pad */
+  receivingInput?: boolean;
 }
 
 export const DISCONNECTED_GAMEPAD_STATUS: GamepadStatus = {
   connected: false,
   kind: 'generic',
   label: '',
+  receivingInput: false,
 };
+
+/** Detects Microsoft Edge running on Xbox One / Xbox Series consoles */
+export function isXboxEdgeBrowser(userAgent?: string): boolean {
+  const ua =
+    userAgent !== undefined
+      ? userAgent
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent
+        : '';
+  return /\bXbox\b/i.test(ua);
+}
 
 /** Minimal structural shape matching standard browser Gamepad objects for pure testing */
 export interface GamepadButtonLike {
@@ -99,6 +113,8 @@ export interface GamepadFrameState {
   analogSteerActive: boolean;
   /** True when RT/LT analog triggers are being pressed */
   analogPedalsActive: boolean;
+  /** True when any analog stick, trigger, or button reports live Gamepad API input */
+  anyInputActive: boolean;
   /** Current raw digital button states for rising-edge comparison */
   buttonsPressed: boolean[];
   actions: GamepadActions;
@@ -249,6 +265,7 @@ export function readStandardGamepadFrame(
       handbrake: false,
       analogSteerActive: false,
       analogPedalsActive: false,
+      anyInputActive: false,
       buttonsPressed: [],
       actions: emptyGamepadActions(),
     };
@@ -271,14 +288,20 @@ export function readStandardGamepadFrame(
   const brake = mapGamepadTrigger(pad.buttons[GAMEPAD_BTN.LT_L2]);
   const handbrake = Boolean(pad.buttons[GAMEPAD_BTN.A_CROSS]?.pressed);
 
+  const analogSteerActive = Math.abs(steer) > 0;
+  const analogPedalsActive = throttle > 0 || brake > 0;
+  const anyInputActive =
+    analogPedalsActive || analogSteerActive || handbrake || buttonsPressed.some(Boolean);
+
   return {
     status,
     throttle,
     brake,
     steer,
     handbrake,
-    analogSteerActive: Math.abs(steer) > 0,
-    analogPedalsActive: throttle > 0 || brake > 0,
+    analogSteerActive,
+    analogPedalsActive,
+    anyInputActive,
     buttonsPressed,
     actions: {
       toggleCamera: justPressed(GAMEPAD_BTN.Y_TRIANGLE),

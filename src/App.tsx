@@ -31,6 +31,7 @@ import {
 } from './audio/audioMixer';
 import {
   DISCONNECTED_GAMEPAD_STATUS,
+  isXboxEdgeBrowser,
   type GamepadStatus,
 } from './input/gamepadAndInputModel';
 import { AudioMixerPopover } from './components/AudioMixerPopover';
@@ -571,6 +572,20 @@ export default function App() {
   useEffect(() => {
     document.body.dataset.state = simActive ? appMode : 'title';
   }, [simActive, appMode]);
+
+  useEffect(() => {
+    if (!simActive || pauseMenuOpen || activeStudioView !== 'none' || realMapOpen || freeRoamPickerOpen) {
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    if (
+      active &&
+      active !== document.body &&
+      !['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)
+    ) {
+      active.blur();
+    }
+  }, [simActive, pauseMenuOpen, activeStudioView, realMapOpen, freeRoamPickerOpen]);
 
   useEffect(() => {
     if (!editorStatusBanner) return;
@@ -3845,16 +3860,40 @@ export default function App() {
         />
       )}
 
-      {simActive && gamepadStatus.connected && !pauseMenuOpen && (
-        <div
-          data-testid="gamepad-connected-badge"
-          className="fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none inline-flex items-center gap-1.5 rounded-lg bg-slate-950/75 border border-emerald-400/40 px-2.5 py-1 text-[10.5px] font-semibold text-emerald-100 shadow-lg backdrop-blur-sm"
-        >
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-          <Gamepad2 className="w-3.5 h-3.5 text-emerald-300" />
-          <span>{gamepadStatus.label}</span>
-        </div>
-      )}
+      {simActive && gamepadStatus.connected && !pauseMenuOpen && (() => {
+        const needsXboxGameControlsMode =
+          isXboxEdgeBrowser() && !gamepadStatus.receivingInput;
+        return (
+          <div
+            data-testid="gamepad-connected-badge"
+            className={
+              needsXboxGameControlsMode
+                ? 'fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none inline-flex items-center gap-2 rounded-lg bg-amber-950/90 border border-amber-400/70 px-3 py-1.5 text-[11px] font-semibold text-amber-100 shadow-xl backdrop-blur-sm max-w-[92vw] text-center'
+                : 'fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none inline-flex items-center gap-1.5 rounded-lg bg-slate-950/75 border border-emerald-400/40 px-2.5 py-1 text-[10.5px] font-semibold text-emerald-100 shadow-lg backdrop-blur-sm'
+            }
+          >
+            <span
+              className={
+                needsXboxGameControlsMode
+                  ? 'w-2 h-2 shrink-0 rounded-full bg-amber-400 animate-pulse'
+                  : 'w-1.5 h-1.5 shrink-0 rounded-full bg-emerald-400'
+              }
+            />
+            <Gamepad2
+              className={
+                needsXboxGameControlsMode
+                  ? 'w-3.5 h-3.5 shrink-0 text-amber-300'
+                  : 'w-3.5 h-3.5 shrink-0 text-emerald-300'
+              }
+            />
+            <span>
+              {needsXboxGameControlsMode
+                ? 'Xbox Edge in modalità cursore — premi ☰ (Menu) sul pad → "Usa controlli di gioco"'
+                : `${gamepadStatus.label}${gamepadStatus.receivingInput ? ' · Attivo' : ''}`}
+            </span>
+          </div>
+        );
+      })()}
 
       {simActive && pauseMenuOpen && (
         <PauseMenuModal

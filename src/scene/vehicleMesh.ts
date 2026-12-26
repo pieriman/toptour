@@ -524,7 +524,10 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
   const gaugeCtx = gaugeCanvas.getContext('2d')!;
   const gaugeTex = trackPersist(new THREE.CanvasTexture(gaugeCanvas));
   gaugeTex.colorSpace = THREE.SRGBColorSpace;
-  gaugeTex.anisotropy = isSoftwareGl ? 1 : 4;
+  gaugeTex.generateMipmaps = false;
+  gaugeTex.minFilter = THREE.LinearFilter;
+  gaugeTex.magFilter = THREE.LinearFilter;
+  gaugeTex.anisotropy = 1;
 
   const gaugeMat = trackPersist(new THREE.MeshBasicMaterial({ map: gaugeTex }));
   const gaugePlane = new THREE.Mesh(
@@ -623,6 +626,10 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
   const dropsCtx = dropsCanvas.getContext('2d')!;
   const dropsTex = trackPersist(new THREE.CanvasTexture(dropsCanvas));
   dropsTex.colorSpace = THREE.SRGBColorSpace;
+  dropsTex.generateMipmaps = false;
+  dropsTex.minFilter = THREE.LinearFilter;
+  dropsTex.magFilter = THREE.LinearFilter;
+  dropsTex.anisotropy = 1;
   const dropsMat = trackPersist(
     new THREE.MeshBasicMaterial({
       map: dropsTex,
@@ -2199,6 +2206,7 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
     lastAidsKey = aidsKey;
     lastFaceType = telemetry.engineType;
 
+    gaugeCtx.clearRect(0, 0, GAUGE_W, GAUGE_H);
     gaugeCtx.drawImage(staticGaugeBase, 0, 0);
 
     // Bottom-Left: Fuel / Battery % + Real-Time & Average Consumption

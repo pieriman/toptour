@@ -107,11 +107,11 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
         vec3 d = normalize(vWorldDir);
         float h = d.y;
         vec3 skyCol = h >= 0.0
-          ? mix(uHorizonColor, uZenithColor, pow(clamp(h, 0.0, 1.0), 0.54))
+          ? mix(uHorizonColor, uZenithColor, pow(max(0.0001, clamp(h, 0.0, 1.0)), 0.54))
           : mix(uHorizonColor, uGroundColor, clamp(-h * 3.0, 0.0, 1.0));
 
-        // Sun halo + crisp solar disc
-        float sunDot = max(0.0, dot(d, normalize(uSunDir)));
+        // Sun halo + crisp solar disc (guard pow() bases against NaN on strict D3D11/Xbox ANGLE)
+        float sunDot = max(0.0001, dot(d, normalize(uSunDir)));
         float halo = pow(sunDot, 7.0) * 0.36 * uSunStrength;
         float corona = pow(sunDot, 90.0) * 0.85 * uSunStrength;
         float disc = smoothstep(0.9985, 0.9994, sunDot) * 1.45 * uSunStrength;
@@ -119,7 +119,7 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
 
         // Soft moon halo + disc at night
         if (uMoonStrength > 0.01 && h > -0.05) {
-          float moonDot = max(0.0, dot(d, normalize(uMoonDir)));
+          float moonDot = max(0.0001, dot(d, normalize(uMoonDir)));
           float moonHalo = pow(moonDot, 16.0) * 0.22 * uMoonStrength;
           float moonDisc = smoothstep(0.9982, 0.9991, moonDot) * 1.15 * uMoonStrength;
           col += vec3(0.76, 0.85, 1.0) * (moonHalo + moonDisc);
@@ -138,7 +138,7 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
           }
         }
 
-        gl_FragColor = vec4(col, 1.0);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.5)), 1.0);
       }
     `,
   });

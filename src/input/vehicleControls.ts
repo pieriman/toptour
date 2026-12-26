@@ -50,6 +50,7 @@ export class VehicleInputManager {
   private kbThrottleValue = 0;
   private kbBrakeValue = 0;
   private prevGamepadButtons: boolean[] = [];
+  private hasReceivedGamepadInput = false;
   private lastGamepadStatus: GamepadStatus = DISCONNECTED_GAMEPAD_STATUS;
   private interacted = false;
   private callbacks: VehicleInputCallbacks;
@@ -92,6 +93,7 @@ export class VehicleInputManager {
     this.kbThrottleValue = 0;
     this.kbBrakeValue = 0;
     this.prevGamepadButtons = [];
+    this.hasReceivedGamepadInput = false;
   }
 
   /** Hook for mobile touch pedals / on-screen steering */
@@ -120,10 +122,13 @@ export class VehicleInputManager {
   }
 
   private emitGamepadStatus(status: GamepadStatus): void {
+    const nextReceiving = Boolean(status.receivingInput);
+    const prevReceiving = Boolean(this.lastGamepadStatus.receivingInput);
     if (
       status.connected !== this.lastGamepadStatus.connected ||
       status.kind !== this.lastGamepadStatus.kind ||
-      status.label !== this.lastGamepadStatus.label
+      status.label !== this.lastGamepadStatus.label ||
+      nextReceiving !== prevReceiving
     ) {
       this.lastGamepadStatus = status;
       this.callbacks.onGamepadStatusChange?.(status);
@@ -135,8 +140,16 @@ export class VehicleInputManager {
       this.queryBrowserGamepads(),
       this.prevGamepadButtons
     );
+    if (!frame.status.connected) {
+      this.hasReceivedGamepadInput = false;
+    } else if (frame.anyInputActive) {
+      this.hasReceivedGamepadInput = true;
+    }
     this.prevGamepadButtons = frame.buttonsPressed;
-    this.emitGamepadStatus(frame.status);
+    this.emitGamepadStatus({
+      ...frame.status,
+      receivingInput: this.hasReceivedGamepadInput,
+    });
   }
 
   public readControlInput(dtSec = 1 / 60): ControlInput {
@@ -144,8 +157,16 @@ export class VehicleInputManager {
       this.queryBrowserGamepads(),
       this.prevGamepadButtons
     );
+    if (!padFrame.status.connected) {
+      this.hasReceivedGamepadInput = false;
+    } else if (padFrame.anyInputActive) {
+      this.hasReceivedGamepadInput = true;
+    }
     this.prevGamepadButtons = padFrame.buttonsPressed;
-    this.emitGamepadStatus(padFrame.status);
+    this.emitGamepadStatus({
+      ...padFrame.status,
+      receivingInput: this.hasReceivedGamepadInput,
+    });
 
     const canPause = this.callbacks.canTogglePause?.() ?? false;
     if (padFrame.actions.togglePause && canPause) {

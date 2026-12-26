@@ -1,5 +1,5 @@
 import type { CylinderCount, EngineType } from '../physics/vehicleConfig';
-import type { VehicleTelemetry, WheelId } from '../physics/vehiclePhysics';
+import type { RoadDefectKind, VehicleTelemetry, WheelId } from '../physics/vehiclePhysics';
 import {
   DEFAULT_AUDIO_MIXER_SETTINGS,
   DEFAULT_VEHICLE_AUDIO_CONTEXT,
@@ -546,8 +546,8 @@ export class VehicleAudioEngine {
     // 4. Rhythmic Curb & Rough Asphalt Rumble
     const rumbleFilter = ctx.createBiquadFilter();
     rumbleFilter.type = 'lowpass';
-    rumbleFilter.frequency.value = 115;
-    rumbleFilter.Q.value = 1.6;
+    rumbleFilter.frequency.value = 140;
+    rumbleFilter.Q.value = 1.2;
     const rumbleModGain = ctx.createGain();
     rumbleModGain.gain.value = 0.65;
     const rumbleGain = ctx.createGain();
@@ -658,38 +658,94 @@ export class VehicleAudioEngine {
   }
 
   /**
-   * Short damped low-frequency thump (65-110 Hz) when a wheel absorbs a sharp bump,
-   * manhole cover, asphalt patch, or landing. Panned gently to the wheel's L/R side.
+   * Rich multi-layer damped mechanical impact when a wheel hits a manhole cover,
+   * asphalt repair patch, pothole, or landing. Panned L/R with distinct front/rear voicing
+   * ("tu-tum") plus a short cast-iron clack for metallic manholes.
    */
-  private triggerSuspensionThump(strength: number, freqHz: number, panValue: number): void {
+  private triggerSuspensionThump(
+    strength: number,
+    freqHz: number,
+    panValue: number,
+    kind: RoadDefectKind = 'bump',
+    isFront: boolean = true
+  ): void {
     if (!this.ctx || !this.tiresBus) return;
     const t = this.ctx.currentTime;
+    const s = Math.max(0.15, Math.min(1, strength));
+    // Front axle sounds slightly tighter/higher; rear axle ~11 Hz deeper -> classic "tu-tum"
+    const axlePitch = isFront ? 1.06 : 0.87;
+    const baseFreq = Math.max(46, freqHz * axlePitch);
 
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freqHz * 1.18, t);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(42, freqHz * 0.58), t + 0.085);
-
-    const env = this.ctx.createGain();
-    const peak = 0.065 + strength * 0.14;
-    env.gain.setValueAtTime(0.001, t);
-    env.gain.linearRampToValueAtTime(peak, t + 0.007);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
-
-    const pan =
+    const outNode =
       typeof this.ctx.createStereoPanner === 'function' ? this.ctx.createStereoPanner() : null;
-    if (pan) {
-      pan.pan.value = panValue;
-      osc.connect(env);
-      env.connect(pan);
-      pan.connect(this.tiresBus);
-    } else {
-      osc.connect(env);
-      env.connect(this.tiresBus);
+    const dest: AudioNode = outNode ? outNode : this.tiresBus;
+    if (outNode) {
+      outNode.pan.value = panValue;
+      outNode.connect(this.tiresBus);
     }
 
+    // 1. Deep rubber-tire & chassis body thump
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(baseFreq * 1.38, t);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(36, baseFreq * 0.50), t + 0.105);
+
+    const oscEnv = this.ctx.createGain();
+    const punchPeak = (kind === 'manhole' ? 0.20 : kind === 'patch' ? 0.15 : 0.13) + s * 0.22;
+    oscEnv.gain.setValueAtTime(0.001, t);
+    oscEnv.gain.linearRampToValueAtTime(punchPeak, t + 0.006);
+    oscEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.135);
+    osc.connect(oscEnv);
+    oscEnv.connect(dest);
     osc.start(t);
-    osc.stop(t + 0.125);
+    osc.stop(t + 0.15);
+
+    // 2. Mechanical suspension / tire-carcass knock burst (audible on all speakers!)
+    if (this.texBuffer) {
+      const knockSrc = this.ctx.createBufferSource();
+      knockSrc.buffer = this.texBuffer;
+      knockSrc.loop = false;
+
+      const knockFilter = this.ctx.createBiquadFilter();
+      knockFilter.type = 'bandpass';
+      knockFilter.frequency.setValueAtTime((kind === 'manhole' ? 260 : 195) * axlePitch, t);
+      knockFilter.Q.value = 1.45;
+
+      const knockEnv = this.ctx.createGain();
+      const knockPeak = (kind === 'manhole' ? 0.24 : kind === 'patch' ? 0.16 : 0.12) + s * 0.22;
+      knockEnv.gain.setValueAtTime(0.001, t);
+      knockEnv.gain.linearRampToValueAtTime(knockPeak, t + 0.005);
+      knockEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.072);
+
+      knockSrc.connect(knockFilter);
+      knockFilter.connect(knockEnv);
+      knockEnv.connect(dest);
+      knockSrc.start(t, Math.random() * 0.8, 0.085);
+    }
+
+    // 3. Cast-iron metallic manhole rim clack
+    if (kind === 'manhole') {
+      const clack = this.ctx.createOscillator();
+      clack.type = 'square';
+      clack.frequency.setValueAtTime(isFront ? 540 : 460, t);
+      clack.frequency.exponentialRampToValueAtTime(isFront ? 320 : 270, t + 0.042);
+
+      const clackFilter = this.ctx.createBiquadFilter();
+      clackFilter.type = 'bandpass';
+      clackFilter.frequency.value = isFront ? 560 : 470;
+      clackFilter.Q.value = 3.8;
+
+      const clackEnv = this.ctx.createGain();
+      clackEnv.gain.setValueAtTime(0.001, t);
+      clackEnv.gain.linearRampToValueAtTime(0.075 + s * 0.095, t + 0.003);
+      clackEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.052);
+
+      clack.connect(clackFilter);
+      clackFilter.connect(clackEnv);
+      clackEnv.connect(dest);
+      clack.start(t);
+      clack.stop(t + 0.06);
+    }
   }
 
   /**
@@ -1077,7 +1133,36 @@ export class VehicleAudioEngine {
       this.grassGain.gain.setTargetAtTime(tireMix.grassGain, t, 0.05);
     }
 
-    // --- Suspension Thumps (65-110 Hz, stereo L/R) + Manhole / Patch Contact Clacks ---
+    // --- Suspension Thumps (stereo L/R, front-then-rear "tu-tum") + 240 Hz Latched Manhole / Patch Events ---
+    const latchedByWheel = new Map<WheelId, { kind: RoadDefectKind; strength: number; isLeft: boolean; isFront: boolean }>();
+    if (audioCtx.roadDefectEvents && audioCtx.roadDefectEvents.length > 0) {
+      for (const ev of audioCtx.roadDefectEvents) {
+        if (ev.wheelId === 'FL' || ev.wheelId === 'FR' || ev.wheelId === 'RL' || ev.wheelId === 'RR') {
+          const prev = latchedByWheel.get(ev.wheelId);
+          if (!prev || ev.kind === 'manhole' || ev.strength > prev.strength) {
+            latchedByWheel.set(ev.wheelId, {
+              kind: ev.kind,
+              strength: ev.strength,
+              isLeft: ev.isLeft,
+              isFront: ev.isFront,
+            });
+          }
+        } else {
+          // 6/8-wheel extra axles map cleanly to L/R stereo side
+          const slot: WheelId = ev.isFront ? (ev.isLeft ? 'FL' : 'FR') : ev.isLeft ? 'RL' : 'RR';
+          const prev = latchedByWheel.get(slot);
+          if (!prev || ev.strength > prev.strength) {
+            latchedByWheel.set(slot, {
+              kind: ev.kind,
+              strength: ev.strength,
+              isLeft: ev.isLeft,
+              isFront: ev.isFront,
+            });
+          }
+        }
+      }
+    }
+
     if (this.initializedWheelState) {
       for (const id of WHEEL_IDS) {
         const w = telemetry.wheels[id];
@@ -1089,35 +1174,50 @@ export class VehicleAudioEngine {
           audioCtx.dt,
           telemetry.speedKmh
         );
+        const latched = latchedByWheel.get(id);
         const enteringManhole =
-          w.surfaceLabel === 'Tombino Ghisa' &&
-          prevLabel !== 'Tombino Ghisa' &&
-          telemetry.speedKmh > 6;
+          (latched?.kind === 'manhole') ||
+          (w.surfaceLabel === 'Tombino Ghisa' &&
+            prevLabel !== 'Tombino Ghisa' &&
+            telemetry.speedKmh > 6);
         const enteringPatch =
-          w.surfaceLabel === 'Toppa Asfalto' &&
-          prevLabel !== 'Toppa Asfalto' &&
-          telemetry.speedKmh > 14;
+          (latched?.kind === 'patch') ||
+          (w.surfaceLabel === 'Toppa Asfalto' &&
+            prevLabel !== 'Toppa Asfalto' &&
+            telemetry.speedKmh > 10);
+        const latchedBump = latched?.kind === 'bump';
 
-        if ((impact.triggered || enteringManhole || enteringPatch) && t - this.lastWheelThumpTime[id] > 0.11) {
+        if (
+          (impact.triggered || enteringManhole || enteringPatch || latchedBump) &&
+          t - this.lastWheelThumpTime[id] > 0.095
+        ) {
           this.lastWheelThumpTime[id] = t;
-          const speedScale = Math.min(1, Math.max(0.35, telemetry.speedKmh / 65));
-          const panSide = w.isLeft ? -0.38 : 0.38;
+          const speedScale = Math.min(1, Math.max(0.38, telemetry.speedKmh / 58));
+          const panSide = w.isLeft ? -0.45 : 0.45;
           if (enteringManhole) {
-            // Crisp cast-iron manhole clack + low suspension thump
             this.triggerSuspensionThump(
-              Math.max(impact.strength, 0.58 * speedScale),
-              98,
-              panSide
+              Math.max(impact.strength, latched?.strength ?? 0, 0.72 * speedScale),
+              96,
+              panSide,
+              'manhole',
+              w.isFront
             );
           } else if (enteringPatch) {
-            // Softer tar seam bump
             this.triggerSuspensionThump(
-              Math.max(impact.strength, 0.30 * speedScale),
-              74,
-              panSide
+              Math.max(impact.strength, latched?.strength ?? 0, 0.48 * speedScale),
+              78,
+              panSide,
+              'patch',
+              w.isFront
             );
           } else {
-            this.triggerSuspensionThump(impact.strength, impact.freqHz, panSide);
+            this.triggerSuspensionThump(
+              Math.max(impact.strength, latched?.strength ?? 0),
+              impact.freqHz,
+              panSide,
+              'bump',
+              w.isFront
+            );
           }
         }
         this.prevWheelCompression[id] = w.suspensionCompression;

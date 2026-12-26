@@ -1285,6 +1285,57 @@ test('Manholes, asphalt patches & roughness physics: urban density, Rally/Circui
     roughDefaultRun.maxVertGDev > smoothRun.maxVertGDev + 0.015,
     `Expected tangible vertical G response on default 30% city road: rough=${roughDefaultRun.maxVertGDev.toFixed(4)} smooth=${smoothRun.maxVertGDev.toFixed(4)}`
   );
+
+  // Verify wet manhole preserves 'Tombino Ghisa' label & low slippery grip even under heavy rain
+  const rainEngine = new VehiclePhysicsEngine();
+  rainEngine.setVehicleSetup(DEFAULT_VEHICLE_SETUP);
+  rainEngine.setEnvironmentConfig({
+    temperatureC: 14,
+    weather: 'storm',
+    windSpeedKmh: 0,
+    windDirectionDeg: 0,
+    lightingMode: 'manual',
+    manualTimeMinutes: 720,
+  });
+  const rainSampler = createRealWorldGroundSampler(
+    circuitUrban,
+    () => ({ enabled: true, roughnessPct: 100 }),
+    () => 0.9
+  );
+  rainEngine.setCustomGroundSampler(rainSampler);
+  // Align the left tire track (FL/RL) directly over the first cast-iron manhole!
+  const targetM = circuitUrban.manholes[0];
+  const halfTrack = DEFAULT_VEHICLE_SETUP.dimensions.trackWidthM * 0.5;
+  rainEngine.reset(targetM.x + halfTrack, targetM.z + 18, 0, targetM.y);
+  let sawFrontManhole = false;
+  let sawRearManhole = false;
+  let sawFrontDefect = false;
+  let sawRearDefect = false;
+  let maxLoadSpreadKg = 0;
+  let maxSteerKickRad = 0;
+  for (let step = 0; step < 360; step++) {
+    rainEngine.step(1 / 60, { throttle: 0.75, brake: 0, steer: 0, handbrake: false });
+    const events = rainEngine.consumeRoadDefectEvents();
+    for (const ev of events) {
+      if (ev.isFront) sawFrontDefect = true;
+      else sawRearDefect = true;
+      if (ev.kind === 'manhole') {
+        if (ev.isFront) sawFrontManhole = true;
+        else sawRearManhole = true;
+      }
+    }
+    const disp = rainEngine.getDisplayTelemetrySnapshot();
+    const loads = disp.allWheels.map((w) => w.verticalLoadKg);
+    const spread = Math.max(...loads) - Math.min(...loads);
+    if (spread > maxLoadSpreadKg) maxLoadSpreadKg = spread;
+    if (Math.abs(disp.steerWheelAngleRad) > maxSteerKickRad) {
+      maxSteerKickRad = Math.abs(disp.steerWheelAngleRad);
+    }
+  }
+  assert.ok(sawFrontDefect && sawRearDefect, `Expected front & rear defect events (front=${sawFrontDefect}, rear=${sawRearDefect})`);
+  assert.ok(sawFrontManhole && sawRearManhole, `Expected FL->RL manhole tu-tum events in storm (front=${sawFrontManhole}, rear=${sawRearManhole})`);
+  assert.ok(maxLoadSpreadKg >= 50, `Expected visible vertical load kg variation, got ${maxLoadSpreadKg} kg`);
+  assert.ok(maxSteerKickRad > 0.02, `Expected subtle steering wheel kick over manhole/rough road, got ${maxSteerKickRad.toFixed(4)} rad`);
 });
 
 test('Smooth bounce-free uphill driving across track, circuit and rally (no segment-snap steps)', () => {

@@ -1,7 +1,7 @@
 import type { WeatherCondition } from '../physics/environment';
 import type { SurfaceLevel, SurfaceType } from '../physics/surfaces';
 import type { EngineType } from '../physics/vehicleConfig';
-import type { VehicleTelemetry, WheelId } from '../physics/vehiclePhysics';
+import type { RoadDefectEvent, VehicleTelemetry, WheelId } from '../physics/vehiclePhysics';
 
 export interface AudioMixerSettings {
   master: number; // 0..1
@@ -26,6 +26,7 @@ export interface VehicleAudioContext {
   wiperMode: 'off' | 'low' | 'high';
   roadRoughnessPct: number; // 0..100
   curbIntensity: number; // 0..1 (from road curb apron / shoulder detection)
+  roadDefectEvents?: readonly RoadDefectEvent[];
 }
 
 export const DEFAULT_VEHICLE_AUDIO_CONTEXT: VehicleAudioContext = {
@@ -363,7 +364,8 @@ export interface SuspensionImpact {
 }
 
 /**
- * Detects sudden upward wheel compression spikes (dossi, tombini, toppe, atterraggi).
+ * Detects sudden wheel compression OR sharp drop-into-hole spikes
+ * (dossi, tombini incassati/rialzati, toppe, atterraggi).
  */
 export function computeSuspensionImpact(
   prevCompression: number,
@@ -373,17 +375,18 @@ export function computeSuspensionImpact(
 ): SuspensionImpact {
   const safeDt = Math.max(1 / 240, Math.min(0.08, dt));
   const delta = currCompression - prevCompression;
-  if (delta <= 0.020) {
+  const absDelta = Math.abs(delta);
+  if (absDelta <= 0.017) {
     return { triggered: false, strength: 0, freqHz: 85 };
   }
-  const vel = delta / safeDt; // normalized travel / sec
-  // Ignore gentle weight transfer; fire on crisp bumps, manholes, patch seams & landings
-  const threshold = speedKmh > 12 ? 1.12 : 1.8;
+  const vel = absDelta / safeDt; // normalized travel / sec
+  // Ignore gentle weight transfer; fire on crisp bumps, recessed/proud manholes, patch seams & landings
+  const threshold = speedKmh > 12 ? 0.92 : 1.55;
   if (vel < threshold) {
     return { triggered: false, strength: 0, freqHz: 85 };
   }
-  const norm = Math.max(0, Math.min(1, (vel - threshold) / 4.8));
-  const strength = Math.pow(norm, 0.82);
+  const norm = Math.max(0, Math.min(1, (vel - threshold) / 4.2));
+  const strength = Math.pow(norm, 0.78);
   // Harder hits sound slightly tighter/higher within 65..110 Hz
   const freqHz = 66 + strength * 42;
   return { triggered: true, strength, freqHz };
@@ -396,7 +399,8 @@ export interface SurfaceRumbleMix {
 }
 
 /**
- * Computes rhythmic low-frequency rumble for curbs (cordoli), rough/patched asphalt, and manholes.
+ * Computes rhythmic low-frequency suspension rumble for curbs (cordoli),
+ * rough/patched asphalt (% Dissesto Stradale), and cast-iron manholes.
  */
 export function computeSurfaceRumbleMix(
   telemetry: VehicleTelemetry,
@@ -405,9 +409,9 @@ export function computeSurfaceRumbleMix(
 ): SurfaceRumbleMix {
   const speedKmh = telemetry.speedKmh;
   if (speedKmh < 5) {
-    return { gain: 0, freqHz: 85, modHz: 18 };
+    return { gain: 0, freqHz: 115, modHz: 18 };
   }
-  const speedNorm = Math.min(1, speedKmh / 95);
+  const speedNorm = Math.min(1, speedKmh / 85);
   const clampedRough = Math.max(0, Math.min(1, roadRoughnessPct / 100));
   const clampedCurb = Math.max(0, Math.min(1, curbIntensity));
 
@@ -430,27 +434,31 @@ export function computeSurfaceRumbleMix(
   const roughLevelFactor = Math.min(1, roughSurfaceCount / 4);
   const patchFactor = Math.min(1, patchCount / 2);
 
+  // Continuous suspension rumble proportional to % Dissesto even below the 48% label threshold
+  const dissestoDemand =
+    clampedRough > 0.04 ? Math.pow((clampedRough - 0.04) / 0.96, 0.72) * 0.82 : 0;
+
   const roughDemand = Math.max(
-    roughLevelFactor * 0.68,
-    patchFactor * 0.56,
-    manholeCount > 0 ? 0.65 : 0,
-    clampedRough > 0.12 ? Math.pow((clampedRough - 0.12) / 0.88, 0.8) * 0.44 : 0
+    roughLevelFactor * 0.90,
+    patchFactor * 0.76,
+    manholeCount > 0 ? 0.86 : 0,
+    dissestoDemand
   );
   const combined = Math.min(1, Math.max(clampedCurb * 0.95, roughDemand));
 
   if (combined <= 0.02) {
-    return { gain: 0, freqHz: 85, modHz: 18 };
+    return { gain: 0, freqHz: 115, modHz: 18 };
   }
 
   return {
-    gain: combined * (0.30 + 0.70 * speedNorm) * 0.24,
+    gain: combined * (0.28 + 0.72 * speedNorm) * 0.34,
     freqHz:
       manholeCount > 0
-        ? 112 + speedNorm * 32
+        ? 148 + speedNorm * 48
         : clampedCurb > roughDemand
-          ? 96 + speedNorm * 36
-          : 74 + speedNorm * 34,
-    modHz: clampedCurb > roughDemand ? 20 + speedNorm * 24 : 15 + speedNorm * 16,
+          ? 122 + speedNorm * 46
+          : 118 + speedNorm * 58,
+    modHz: clampedCurb > roughDemand ? 20 + speedNorm * 24 : 13 + speedNorm * 21,
   };
 }
 

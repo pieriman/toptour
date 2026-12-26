@@ -388,8 +388,28 @@ export function resolveEffectiveSurfaceSpec(
         surfaceWetness > 0.72
           ? SURFACE_CATALOG.wet_asphalt.levels[3]
           : SURFACE_CATALOG.wet_asphalt.levels[2];
+      const blended = blendSurfaceSpecs(baseSpec, wetTarget, Math.min(1, surfaceWetness * 1.1));
+      const isRoadDefect =
+        baseSpec.label === 'Tombino Ghisa' ||
+        baseSpec.label === 'Toppa Asfalto' ||
+        baseSpec.label === 'Asfalto Dissestato';
+      if (isRoadDefect) {
+        return {
+          surface: {
+            ...blended,
+            label: baseSpec.label,
+            levelLabel: baseSpec.levelLabel,
+            shortLabel: baseSpec.shortLabel,
+            // Never let rain "heal" slippery cast-iron manholes, tar patches, or rough asphalt
+            peakGripMu: Math.min(blended.peakGripMu, baseSpec.peakGripMu),
+            lateralGripRatio: Math.min(blended.lateralGripRatio, baseSpec.lateralGripRatio),
+            roughnessAmplitude: Math.max(blended.roughnessAmplitude, baseSpec.roughnessAmplitude),
+          },
+          isBlackIce: false,
+        };
+      }
       return {
-        surface: blendSurfaceSpecs(baseSpec, wetTarget, Math.min(1, surfaceWetness * 1.1)),
+        surface: blended,
         isBlackIce: false,
       };
     }

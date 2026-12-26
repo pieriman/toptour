@@ -1873,6 +1873,7 @@ export function SimulationCanvas({
             ? roadImperfectionsRef.current.roughnessPct
             : 0,
           curbIntensity: 0,
+          roadDefectEvents: physics.consumeRoadDefectEvents(),
         });
 
         telemetryTimer += dt;
@@ -2732,6 +2733,7 @@ export function SimulationCanvas({
             ? roadImperfectionsRef.current.roughnessPct
             : 0,
           curbIntensity,
+          roadDefectEvents: physics.consumeRoadDefectEvents(),
         }
       );
 

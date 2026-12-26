@@ -212,6 +212,17 @@ export interface VehicleTelemetry {
   damage: VehicleDamageTelemetry;
 }
 
+export type RoadDefectKind = 'manhole' | 'patch' | 'bump';
+
+export interface RoadDefectEvent {
+  kind: RoadDefectKind;
+  wheelId: AllWheelId;
+  isLeft: boolean;
+  isFront: boolean;
+  strength: number; // 0..1
+  wetness: number; // 0..1
+}
+
 interface Vec3 {
   x: number;
   y: number;
@@ -255,6 +266,9 @@ interface WheelRuntime {
   smoothMu: number;
   tempC: number;
   smoothTempC: number;
+  prevSurfaceLabel: string;
+  prevGroundHeight: number | null;
+  lastDefectEventTimeSec: number;
 }
 
 const GRAVITY = 9.81;
@@ -523,6 +537,11 @@ export class VehiclePhysicsEngine {
   private frontAlignmentPullDeg: number = 0;
   private puncturedWheels = new Set<AllWheelId>();
   private damageHitCooldown: number = 0;
+
+  // Road imperfection / manhole / patch 240Hz feedback & latched audio events
+  private simClockSec: number = 0;
+  private bumpSteerKickRad: number = 0;
+  private roadDefectEvents: RoadDefectEvent[] = [];
   private waterDepthM: number = 0;
   private waterSplashIntensity: number = 0;
 
@@ -798,7 +817,21 @@ export class VehiclePhysicsEngine {
       smoothMu: tel.effectiveMu,
       tempC: DEFAULT_ENVIRONMENT_CONFIG.temperatureC,
       smoothTempC: DEFAULT_ENVIRONMENT_CONFIG.temperatureC,
+      prevSurfaceLabel: tel.surfaceLabel,
+      prevGroundHeight: null,
+      lastDefectEventTimeSec: -10,
     };
+  }
+
+  /**
+   * Returns and clears all road defect impacts (manholes, patches, sharp bumps)
+   * recorded across 240 Hz physics substeps since the previous call.
+   */
+  public consumeRoadDefectEvents(): RoadDefectEvent[] {
+    if (this.roadDefectEvents.length === 0) return [];
+    const out = this.roadDefectEvents;
+    this.roadDefectEvents = [];
+    return out;
   }
 
   public setVehicleSetup(setup: VehicleSetup): void {
@@ -1099,6 +1132,8 @@ export class VehiclePhysicsEngine {
     this.shiftCutTimer = 0;
     this.shiftRevMatchTimer = 0;
     this.brakeStopHoldActive = false;
+    this.bumpSteerKickRad = 0;
+    this.roadDefectEvents = [];
     this.gear = this.gear === -1 ? 1 : Math.max(1, this.gear);
 
     const savedFuelUnits = this.fuelRemainingUnits;
@@ -1113,6 +1148,8 @@ export class VehiclePhysicsEngine {
       wr.prevCompression = 0.14;
       wr.omega = 0;
       wr.steerAngle = 0;
+      wr.prevGroundHeight = null;
+      wr.lastDefectEventTimeSec = -10;
     }
 
     for (let i = 0; i < 80; i++) {
@@ -1198,6 +1235,8 @@ export class VehiclePhysicsEngine {
     this.instantConsumptionPer100Km = 0;
     this.hudConsumptionPer100Km = 0;
     this.overturnedTimer = 0;
+    this.bumpSteerKickRad = 0;
+    this.roadDefectEvents = [];
     this.repairVehicle();
     this.syncMassFromFuelLevel();
 
@@ -1210,6 +1249,8 @@ export class VehiclePhysicsEngine {
       wr.steerAngle = 0;
       wr.tempC = this.environmentConfig.temperatureC;
       wr.smoothTempC = this.environmentConfig.temperatureC;
+      wr.prevGroundHeight = null;
+      wr.lastDefectEventTimeSec = -10;
     }
 
     for (let i = 0; i < 240; i++) {
@@ -1288,6 +1329,9 @@ export class VehiclePhysicsEngine {
     this.shiftCutTimer = Math.max(0, this.shiftCutTimer - dt);
     this.shiftRevMatchTimer = Math.max(0, this.shiftRevMatchTimer - dt);
     this.damageHitCooldown = Math.max(0, this.damageHitCooldown - dt);
+    this.simClockSec += dt;
+    this.bumpSteerKickRad *= Math.exp(-12.5 * dt);
+    if (Math.abs(this.bumpSteerKickRad) < 1e-5) this.bumpSteerKickRad = 0;
 
     rotateVecByQuat(this._chassisUpLocal, this.quat, this._chassisUpWorld);
     rotateVecByQuat(this._fwdLocal, this.quat, this._fwdWorld);
@@ -1373,7 +1417,8 @@ export class VehiclePhysicsEngine {
     const alignmentPullRad = this.damageEnabled
       ? -(this.frontAlignmentPullDeg * Math.PI) / 180
       : 0;
-    this.steerWheelAngleRad = this.smoothedSteer * 7.85 - alignmentPullRad * 7.5;
+    this.steerWheelAngleRad =
+      this.smoothedSteer * 7.85 - alignmentPullRad * 7.5 + this.bumpSteerKickRad * 8.5;
 
     const track = this.trackWidthM;
     for (const id of this.activeWheelIds) {
@@ -1382,7 +1427,7 @@ export class VehiclePhysicsEngine {
       if (cfg.steerRatio <= 0) {
         wr.steerAngle = 0;
       } else if (Math.abs(centerSteerRad) <= 0.002) {
-        wr.steerAngle = alignmentPullRad * cfg.steerRatio;
+        wr.steerAngle = (alignmentPullRad + this.bumpSteerKickRad * 0.55) * cfg.steerRatio;
       } else {
         const axleSteer = centerSteerRad * cfg.steerRatio;
         const turnRadius = wheelbase / Math.tan(Math.abs(axleSteer));
@@ -2065,9 +2110,99 @@ export class VehiclePhysicsEngine {
           });
         }
 
-        normalLoads[id] = Math.max(0, springF + aeroHeaveF + damperF + bumpStopF);
+        // Detect crisp road defect crossings (manholes, patches, sharp steps) at full 240 Hz
+        const prevH = wr.prevGroundHeight;
+        const groundDeltaM = prevH !== null ? sample.height - prevH : 0;
+        const absGroundDeltaM = Math.abs(groundDeltaM);
+        const surfLabel = sample.surface.label;
+        const prevLabel = wr.prevSurfaceLabel;
+        const enteringManhole =
+          surfLabel === 'Tombino Ghisa' &&
+          prevLabel !== 'Tombino Ghisa' &&
+          absSpeedMs > 1.8;
+        const enteringPatch =
+          surfLabel === 'Toppa Asfalto' &&
+          prevLabel !== 'Toppa Asfalto' &&
+          absSpeedMs > 2.8;
+        const sharpStep =
+          prevH !== null &&
+          absSpeedMs > 2.4 &&
+          absGroundDeltaM > 0.015 &&
+          absGroundDeltaM < 0.25;
+
+        let defectImpulseF = 0;
+        if (enteringManhole || enteringPatch || sharpStep) {
+          const speedScale = Math.min(1, Math.max(0.32, absSpeedMs / 20));
+          const kind: RoadDefectKind = enteringManhole
+            ? 'manhole'
+            : enteringPatch
+              ? 'patch'
+              : 'bump';
+          const stepStrength = Math.min(1, absGroundDeltaM / 0.042);
+          const strength = enteringManhole
+            ? Math.min(1, Math.max(0.68 * speedScale, stepStrength))
+            : enteringPatch
+              ? Math.min(1, Math.max(0.46 * speedScale, stepStrength * 0.9))
+              : Math.min(0.95, stepStrength * speedScale);
+
+          if (this.simClockSec - wr.lastDefectEventTimeSec > 0.095) {
+            wr.lastDefectEventTimeSec = this.simClockSec;
+            if (this.roadDefectEvents.length < 32) {
+              this.roadDefectEvents.push({
+                kind,
+                wheelId: id,
+                isLeft: cfg.isLeft,
+                isFront: cfg.isFront,
+                strength,
+                wetness: this.surfaceWetness,
+              });
+            }
+          }
+
+          // Crisp bounded vertical wheel-hub bump force (gives unmistakable front-then-rear "tu-tum"
+          // body jolt & telemetry kg jump without ever destabilizing or flipping the vehicle)
+          const staticCornerN = (this.massKg * GRAVITY) / Math.max(4, this.activeWheelIds.length);
+          const impulseGain = enteringManhole ? 0.52 : enteringPatch ? 0.34 : 0.26;
+          defectImpulseF = staticCornerN * impulseGain * strength * (enteringManhole || groundDeltaM >= 0 ? 1 : -0.45);
+
+          // Asymmetric steering-wheel kick on front wheel defect impacts
+          if (cfg.isFront && absSpeedMs > 2.2) {
+            const sideSign = cfg.isLeft ? 1 : -1;
+            const kickAmp = (enteringManhole ? 0.015 : enteringPatch ? 0.009 : 0.006) * strength;
+            this.bumpSteerKickRad = Math.max(
+              -0.022,
+              Math.min(0.022, this.bumpSteerKickRad + sideSign * kickAmp)
+            );
+          }
+        }
+
+        // Subtle continuous steering feedback from asymmetric rough asphalt L/R compression
+        if (
+          cfg.isFront &&
+          sample.surface.roughnessAmplitude > 0.005 &&
+          absSpeedMs > 3.5 &&
+          sample.surface.label === 'Asfalto Dissestato'
+        ) {
+          const sideSign = cfg.isLeft ? 1 : -1;
+          const microKick =
+            sideSign *
+            (wr.compression - wr.prevCompression) *
+            Math.min(1, sample.surface.roughnessAmplitude / 0.02) *
+            0.35;
+          this.bumpSteerKickRad = Math.max(
+            -0.022,
+            Math.min(0.022, this.bumpSteerKickRad + microKick)
+          );
+        }
+
+        wr.prevSurfaceLabel = surfLabel;
+        wr.prevGroundHeight = sample.height;
+
+        normalLoads[id] = Math.max(0, springF + aeroHeaveF + damperF + bumpStopF + defectImpulseF);
       } else {
         wr.compression = 0;
+        wr.prevSurfaceLabel = sample.surface.label;
+        wr.prevGroundHeight = sample.height;
         normalLoads[id] = 0;
       }
     }
@@ -2327,10 +2462,10 @@ export class VehiclePhysicsEngine {
 
       const wt = wr.telemetry;
       const instantLoadKg = reportedLoadN / GRAVITY;
-      const hudSmoothAlpha = Math.min(1, 7.5 * dt);
+      const hudSmoothAlpha = Math.min(1, 15.0 * dt);
       wr.smoothLoadKg += (instantLoadKg - wr.smoothLoadKg) * hudSmoothAlpha;
       wr.smoothUtil += (tireOut.utilization - wr.smoothUtil) * hudSmoothAlpha;
-      wr.smoothMu += (tireOut.effectiveMu - wr.smoothMu) * hudSmoothAlpha;
+      wr.smoothMu += (tireOut.effectiveMu - wr.smoothMu) * Math.min(1, 12.0 * dt);
       wr.smoothTempC += (wr.tempC - wr.smoothTempC) * Math.min(1, 4.0 * dt);
 
       wt.surfaceType = sample.surface.type;
@@ -2843,12 +2978,13 @@ export class VehiclePhysicsEngine {
     const cleanSpeedKmh = postSpeedKmh < 0.25 && driveThrottle < 0.02 ? 0 : postSpeedKmh;
     const { pitch, roll } = this.getEulerAngles();
     const displayAlpha = Math.min(1, 7.0 * dt);
+    const bodyAttitudeAlpha = Math.min(1, 16.0 * dt);
     this.hudSpeedKmh += (cleanSpeedKmh - this.hudSpeedKmh) * Math.min(1, 12 * dt);
     this.hudRpm += (this.rpm - this.hudRpm) * Math.min(1, 10 * dt);
     this.hudGLong += (this.gLong - this.hudGLong) * displayAlpha;
     this.hudGLat += (this.gLat - this.hudGLat) * displayAlpha;
-    this.hudPitchRad += (pitch - this.hudPitchRad) * displayAlpha;
-    this.hudRollRad += (roll - this.hudRollRad) * displayAlpha;
+    this.hudPitchRad += (pitch - this.hudPitchRad) * bodyAttitudeAlpha;
+    this.hudRollRad += (roll - this.hudRollRad) * bodyAttitudeAlpha;
     this.hudAeroDownforceKg += (this.aeroDownforceN / GRAVITY - this.hudAeroDownforceKg) * displayAlpha;
     this.hudConsumptionPer100Km +=
       (this.instantConsumptionPer100Km - this.hudConsumptionPer100Km) * Math.min(1, 5.5 * dt);

@@ -222,7 +222,7 @@ test('computeAeroWindMix activates above ~62 km/h, scales with dragAreaCdA, and 
   assert.ok(gusty.gustFactor > 0.4);
 });
 
-test('computeSuspensionImpact fires damped 65-110Hz thump only on crisp compression spikes', () => {
+test('computeSuspensionImpact fires damped 65-110Hz thump on crisp compression and recessed drops', () => {
   const gentle = computeSuspensionImpact(0.35, 0.365, 1 / 60, 80);
   assert.equal(gentle.triggered, false);
 
@@ -230,6 +230,11 @@ test('computeSuspensionImpact fires damped 65-110Hz thump only on crisp compress
   assert.equal(pothole.triggered, true);
   assert.ok(pothole.strength > 0.4);
   assert.ok(pothole.freqHz >= 65 && pothole.freqHz <= 110);
+
+  const recessedDrop = computeSuspensionImpact(0.38, 0.30, 1 / 60, 75);
+  assert.equal(recessedDrop.triggered, true);
+  assert.ok(recessedDrop.strength > 0.35);
+  assert.ok(recessedDrop.freqHz >= 65 && recessedDrop.freqHz <= 110);
 });
 
 test('computeSurfaceRumbleMix responds to curb contact, rough asphalt, manholes, and patches', () => {
@@ -239,20 +244,25 @@ test('computeSurfaceRumbleMix responds to curb contact, rough asphalt, manholes,
   const curb = computeSurfaceRumbleMix(smooth, 0, 0.9);
   assert.ok(curb.gain > 0.12);
 
+  const dissesto30 = computeSurfaceRumbleMix(smooth, 30, 0);
+  const dissesto85 = computeSurfaceRumbleMix(smooth, 85, 0);
+  assert.ok(dissesto30.gain > 0.08, `Expected audible 30% dissesto rumble, got ${dissesto30.gain}`);
+  assert.ok(dissesto85.gain > dissesto30.gain * 1.5, 'Higher % dissesto must produce stronger rumble');
+
   const rough = makeTelemetryStub({ speedKmh: 90 });
   for (const w of rough.allWheels) w.surfaceLevel = 3;
-  assert.ok(computeSurfaceRumbleMix(rough, 50, 0).gain > 0.08);
+  assert.ok(computeSurfaceRumbleMix(rough, 50, 0).gain > 0.12);
 
   const manhole = makeTelemetryStub({ speedKmh: 70 });
   manhole.wheels.FL.surfaceLabel = 'Tombino Ghisa';
   const manholeRumble = computeSurfaceRumbleMix(manhole, 30, 0);
-  assert.ok(manholeRumble.gain > 0.11);
+  assert.ok(manholeRumble.gain > 0.15);
   assert.ok(manholeRumble.freqHz >= 112);
 
   const patch = makeTelemetryStub({ speedKmh: 70 });
   patch.wheels.FL.surfaceLabel = 'Toppa Asfalto';
   patch.wheels.RL.surfaceLabel = 'Toppa Asfalto';
-  assert.ok(computeSurfaceRumbleMix(patch, 30, 0).gain > 0.09);
+  assert.ok(computeSurfaceRumbleMix(patch, 30, 0).gain > 0.12);
 });
 
 test('computeShiftCutGain dips thermal engines ~80ms and leaves electric seamless', () => {

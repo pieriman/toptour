@@ -291,56 +291,95 @@ interface WebGLProbeResult {
   isSoftwareGl: boolean;
   isXboxBrowser: boolean;
   canvas: HTMLCanvasElement;
-  context: WebGL2RenderingContext | WebGLRenderingContext | null;
+  context: WebGL2RenderingContext | null;
+  errorReason: string | null;
 }
 
+/**
+ * Acquires a WebGL2 context safely without falling through to WebGL1
+ * (Three.js r187 dropped WebGL1 support, so passing a WebGL1 context crashes WebGLRenderer).
+ * On Xbox Edge, retries across progressively simpler WebGL2 attributes on fresh canvases
+ * without forcing stencil:false so the console browser never drops into the 2D fallback needlessly.
+ */
 function acquireWebGLContextSafe(): WebGLProbeResult {
-  const canvas = document.createElement('canvas');
   const isXboxBrowser = isXboxEdgeBrowser();
-  let context: WebGL2RenderingContext | WebGLRenderingContext | null = null;
-  let isSoftwareGl = false;
-
-  try {
-    const opts: WebGLContextAttributes = isXboxBrowser
-      ? {
-          antialias: false,
-          stencil: false,
-          depth: true,
+  const attempts: Array<WebGLContextAttributes | undefined> = isXboxBrowser
+    ? [
+        {
+          antialias: true,
           alpha: false,
-          preserveDrawingBuffer: false,
+          depth: true,
           powerPreference: 'default',
           failIfMajorPerformanceCaveat: false,
-        }
-      : {
+        },
+        {
+          antialias: false,
+          alpha: false,
+          depth: true,
+          failIfMajorPerformanceCaveat: false,
+        },
+        undefined,
+      ]
+    : [
+        {
           antialias: true,
           alpha: false,
           powerPreference: 'default',
           failIfMajorPerformanceCaveat: false,
-        };
-    context =
-      (canvas.getContext('webgl2', opts) as WebGL2RenderingContext | null) ||
-      (canvas.getContext('webgl', opts) as WebGLRenderingContext | null);
+        },
+        undefined,
+      ];
 
-    if (context && context.isContextLost()) {
-      context = null;
-    }
+  let lastCanvas = document.createElement('canvas');
+  let lastError: string | null = null;
 
-    if (context) {
-      const ext = context.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : context.RENDERER;
-      const gpu = String(context.getParameter(param) ?? '');
-      isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Disabled/i.test(gpu);
+  for (const opts of attempts) {
+    const canvas = document.createElement('canvas');
+    lastCanvas = canvas;
+    try {
+      const gl = (
+        opts ? canvas.getContext('webgl2', opts) : canvas.getContext('webgl2')
+      ) as WebGL2RenderingContext | null;
+
+      if (!gl) {
+        lastError = 'WebGL2 non disponibile';
+        continue;
+      }
+      if (gl.isContextLost()) {
+        lastError = 'Contesto WebGL2 perso in avvio';
+        continue;
+      }
+
+      let isSoftwareGl = false;
+      try {
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param) ?? '');
+        isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Disabled/i.test(gpu);
+      } catch {
+        // Ignore renderer-info lookup errors on restricted browsers
+      }
+
+      return {
+        supported: true,
+        isSoftwareGl,
+        isXboxBrowser,
+        canvas,
+        context: gl,
+        errorReason: null,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Errore inizializzazione WebGL2';
     }
-  } catch {
-    context = null;
   }
 
   return {
-    supported: context !== null,
-    isSoftwareGl,
+    supported: false,
+    isSoftwareGl: false,
     isXboxBrowser,
-    canvas,
-    context,
+    canvas: lastCanvas,
+    context: null,
+    errorReason: lastError ?? 'WebGL2 non supportato',
   };
 }
 
@@ -429,6 +468,9 @@ export function SimulationCanvas({
 }: SimulationCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglFallbackActive, setWebglFallbackActive] = useState(false);
+  const [webglErrorReason, setWebglErrorReason] = useState<string | null>(null);
+  const [webglContextLost, setWebglContextLost] = useState(false);
+  const [rendererRetryNonce, setRendererRetryNonce] = useState(0);
 
   const simActiveRef = useRef(simActive);
   const pausedRef = useRef(paused);
@@ -1812,18 +1854,35 @@ export function SimulationCanvas({
     });
     inputManager.attach();
 
-    // Acquire WebGL safely without creating/losing throwaway probe contexts
+    // Acquire WebGL2 safely with multi-attempt fallback before ever dropping to 2D
     const probe = acquireWebGLContextSafe();
     let renderer: THREE.WebGLRenderer | null = null;
+    let initErrorReason: string | null = probe.errorReason;
     if (probe.supported && probe.context) {
       try {
         renderer = new THREE.WebGLRenderer({
           canvas: probe.canvas,
           context: probe.context,
-          antialias: !probe.isSoftwareGl && !probe.isXboxBrowser,
+          antialias: !probe.isSoftwareGl,
           powerPreference: 'default',
         });
-      } catch {
+      } catch (err) {
+        initErrorReason = err instanceof Error ? err.message : 'Errore WebGLRenderer';
+        renderer = null;
+      }
+    }
+
+    // Last-resort retry letting Three.js create its own WebGL2 context directly
+    if (!renderer) {
+      try {
+        const freshCanvas = document.createElement('canvas');
+        renderer = new THREE.WebGLRenderer({
+          canvas: freshCanvas,
+          antialias: !probe.isXboxBrowser,
+          powerPreference: 'default',
+        });
+      } catch (err) {
+        initErrorReason = err instanceof Error ? err.message : initErrorReason ?? 'Errore WebGL2';
         renderer = null;
       }
     }
@@ -1831,9 +1890,11 @@ export function SimulationCanvas({
     let disposed = false;
     let frameId = 0;
 
-    // Fallback 2D Physics Lab Canvas if WebGL is disabled in browser
+    // Fallback 2D Physics Lab Canvas if WebGL2 truly cannot be created
     if (!renderer) {
       setWebglFallbackActive(true);
+      setWebglContextLost(false);
+      setWebglErrorReason(initErrorReason ?? 'WebGL2 non disponibile');
       const canvas2d = document.createElement('canvas');
       canvas2d.width = width;
       canvas2d.height = height;
@@ -1926,45 +1987,57 @@ export function SimulationCanvas({
       };
     }
 
-    // Standard Three.js WebGL 3D Pipeline
+    // Standard Three.js WebGL2 3D Pipeline
     setWebglFallbackActive(false);
+    setWebglErrorReason(null);
+    setWebglContextLost(false);
     const activeRenderer = renderer;
     rendererRef.current = activeRenderer;
     const isSoftwareGl = probe.isSoftwareGl;
     const isXboxBrowser = probe.isXboxBrowser;
+    let isContextLost = false;
 
     activeRenderer.outputColorSpace = THREE.SRGBColorSpace;
-    activeRenderer.toneMapping = isXboxBrowser
-      ? THREE.NoToneMapping
-      : THREE.ACESFilmicToneMapping;
+    // Keep ACESFilmicToneMapping on Xbox too (pure arithmetic, prevents HDR white blowout from raw light values)
+    activeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
     activeRenderer.toneMappingExposure = isXboxBrowser
       ? 1.0
       : graphicStyleRef.current === 'motorsport_pro'
         ? 1.12
         : 1.04;
+    activeRenderer.setClearColor(0xcbd9e8, 1);
     activeRenderer.setPixelRatio(
       isSoftwareGl || isXboxBrowser ? 1 : Math.min(window.devicePixelRatio, 2)
     );
-    activeRenderer.setSize(width, height);
+    activeRenderer.setSize(Math.max(1, width), Math.max(1, height));
     activeRenderer.shadowMap.enabled = !isSoftwareGl && !isXboxBrowser;
     activeRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
     activeRenderer.domElement.tabIndex = -1;
     activeRenderer.domElement.style.userSelect = 'none';
     activeRenderer.domElement.style.touchAction = 'none';
+    activeRenderer.domElement.style.display = 'block';
+    activeRenderer.domElement.style.width = '100%';
+    activeRenderer.domElement.style.height = '100%';
     container.appendChild(activeRenderer.domElement);
 
     const handleContextLost = (e: Event) => {
       e.preventDefault();
+      isContextLost = true;
+      setWebglContextLost(true);
     };
     const handleContextRestored = () => {
+      isContextLost = false;
+      setWebglContextLost(false);
+      activeRenderer.setClearColor(0xcbd9e8, 1);
       activeRenderer.setSize(
         Math.max(1, container.clientWidth || width),
         Math.max(1, container.clientHeight || height)
       );
-      if (!isXboxBrowser) {
-        activeRenderer.toneMappingExposure =
-          graphicStyleRef.current === 'motorsport_pro' ? 1.12 : 1.04;
-      }
+      activeRenderer.toneMappingExposure = isXboxBrowser
+        ? 1.0
+        : graphicStyleRef.current === 'motorsport_pro'
+          ? 1.12
+          : 1.04;
     };
     activeRenderer.domElement.addEventListener('webglcontextlost', handleContextLost);
     activeRenderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
@@ -1985,11 +2058,11 @@ export function SimulationCanvas({
       scene.environment = null;
     }
 
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x475569, isXboxBrowser ? 1.25 : 0.85);
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x475569, isXboxBrowser ? 0.98 : 0.85);
     scene.add(hemiLight);
 
     const xboxFillLight = isXboxBrowser
-      ? new THREE.DirectionalLight(0xdbeafe, 0.55)
+      ? new THREE.DirectionalLight(0xdbeafe, 0.38)
       : null;
     if (xboxFillLight) {
       xboxFillLight.position.set(-45, 38, -36);
@@ -2157,7 +2230,8 @@ export function SimulationCanvas({
     );
     camera.lookAt(initialTelemetry.posX, initialTelemetry.posY + 0.5, initialTelemetry.posZ - 1.5);
 
-    if (!isSoftwareGl) {
+    // Skip synchronous all-scenes compile on Xbox Edge to avoid UWP GPU shader watchdog / context loss at startup
+    if (!isSoftwareGl && !isXboxBrowser) {
       activeRenderer.compile(scene, camera);
     }
 
@@ -3090,10 +3164,11 @@ export function SimulationCanvas({
         activeSolarLon
       );
       if (xboxFillLight) {
-        // Balance lighting without float16 PMREM reflections on Xbox Edge
+        // Balance lighting cleanly without float16 PMREM reflections on Xbox Edge (avoid white blowout)
         const dayFactor = Math.max(0.18, 1 - solarState.nightFactor * 0.82);
-        xboxFillLight.intensity = 0.55 * dayFactor;
-        hemiLight.intensity = Math.max(hemiLight.intensity, 1.15 * dayFactor);
+        xboxFillLight.intensity = 0.38 * dayFactor;
+        hemiLight.intensity = Math.max(hemiLight.intensity, 0.95 * dayFactor);
+        sunLight.intensity = Math.min(sunLight.intensity, 1.95);
       }
       latestLampsOnFactorRef.current = solarState.lampsOnFactor;
       latestNightFactorRef.current = solarState.nightFactor;
@@ -3447,7 +3522,14 @@ export function SimulationCanvas({
         emitRaceLiveSnapshot();
       }
 
-      activeRenderer.render(scene, camera);
+      if (!isContextLost) {
+        try {
+          activeRenderer.render(scene, camera);
+        } catch {
+          isContextLost = true;
+          setWebglContextLost(true);
+        }
+      }
 
       scheduleNextTick();
     }
@@ -3500,7 +3582,14 @@ export function SimulationCanvas({
         ...editorOverlayState,
         resolution: res,
       });
-      activeRenderer.render(scene, camera);
+      if (!isContextLost) {
+        try {
+          activeRenderer.render(scene, camera);
+        } catch {
+          isContextLost = true;
+          setWebglContextLost(true);
+        }
+      }
     };
 
     if (isSoftwareGl) {
@@ -3546,18 +3635,50 @@ export function SimulationCanvas({
       envTarget?.dispose();
       rendererRef.current = null;
       activeRenderer.dispose();
+      if (isXboxBrowser) {
+        try {
+          activeRenderer.getContext().getExtension('WEBGL_lose_context')?.loseContext();
+        } catch {
+          // Safe cleanup on Xbox Edge slot-limited GPU pool
+        }
+      }
       if (activeRenderer.domElement.parentNode === container) {
         container.removeChild(activeRenderer.domElement);
       }
     };
-  }, []);
+  }, [rendererRetryNonce]);
 
   return (
-    <div
-      ref={mountRef}
-      data-testid="simulation-canvas-host"
-      data-webgl-fallback={webglFallbackActive ? '2d' : '3d'}
-      className="fixed inset-0 w-full h-full overflow-hidden"
-    />
+    <>
+      <div
+        ref={mountRef}
+        data-testid="simulation-canvas-host"
+        data-webgl-fallback={webglFallbackActive ? '2d' : '3d'}
+        className="fixed inset-0 w-full h-full overflow-hidden"
+      />
+      {(webglFallbackActive || webglContextLost) && (
+        <div
+          data-testid="webgl-status-banner"
+          className="fixed top-24 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-2.5 rounded-xl bg-amber-950/92 border border-amber-400/70 px-3.5 py-2 text-[11px] font-semibold text-amber-100 shadow-2xl backdrop-blur-sm max-w-[92vw]"
+        >
+          <span>
+            {webglFallbackActive
+              ? `Vista 2D di emergenza (${webglErrorReason ?? 'WebGL2 non avviato'})`
+              : 'Ripristino grafica 3D in corso...'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setWebglContextLost(false);
+              setWebglErrorReason(null);
+              setRendererRetryNonce((n) => n + 1);
+            }}
+            className="rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-2.5 py-1 text-[10.5px] cursor-pointer"
+          >
+            Riprova 3D
+          </button>
+        </div>
+      )}
+    </>
   );
 }

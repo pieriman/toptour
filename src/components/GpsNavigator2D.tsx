@@ -289,7 +289,7 @@ export function GpsNavigator2D({
     >
       <div
         style={{ width: sizePx }}
-        className="rounded-2xl bg-[#0b1019]/92 border border-sky-400/45 shadow-2xl overflow-hidden backdrop-blur-sm"
+        className="rounded-2xl bg-[#0b1019]/95 border border-sky-400/45 shadow-2xl overflow-hidden"
       >
         {/* Header bar */}
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-900/90 border-b border-slate-700/60">

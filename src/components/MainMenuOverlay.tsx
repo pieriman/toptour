@@ -288,7 +288,7 @@ export function MainMenuOverlay({
                 data-testid="app-version-badge"
                 className="inline-flex items-center rounded-md bg-sky-500/20 border border-sky-400/45 px-2 py-0.5 font-mono-num text-[11px] font-bold text-sky-200 tracking-wide"
               >
-                v2.4.1
+                v2.4.2
               </span>
             </div>
           </div>

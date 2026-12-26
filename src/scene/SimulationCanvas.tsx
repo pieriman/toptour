@@ -3693,7 +3693,7 @@ export function SimulationCanvas({
       {(webglFallbackActive || webglContextLost) && (
         <div
           data-testid="webgl-status-banner"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-wrap items-center justify-center gap-2.5 rounded-xl bg-amber-950/95 border border-amber-400/70 px-3.5 py-2 text-[11px] font-semibold text-amber-100 shadow-2xl backdrop-blur-sm max-w-[92vw] text-center"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-wrap items-center justify-center gap-2.5 rounded-xl bg-amber-950/95 border border-amber-400/70 px-3.5 py-2 text-[11px] font-semibold text-amber-100 shadow-2xl max-w-[92vw] text-center"
         >
           <span>
             {webglFallbackActive
@@ -3707,7 +3707,9 @@ export function SimulationCanvas({
             onClick={() => {
               setWebglContextLost(false);
               setWebglErrorReason(null);
-              setRendererRetryNonce((n) => n + 1);
+              window.setTimeout(() => {
+                setRendererRetryNonce((n) => n + 1);
+              }, 220);
             }}
             className="rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-2.5 py-1 text-[10.5px] cursor-pointer shrink-0"
           >

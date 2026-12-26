@@ -2513,6 +2513,8 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
     gaugeTex.needsUpdate = true;
   }
 
+  let lastGaugeRedrawMs = 0;
+
   gaugeCtx.drawImage(staticGaugeBase, 0, 0);
   gaugeTex.needsUpdate = true;
 
@@ -2552,7 +2554,13 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
     }
     rpmNeedlePivot.rotation.z = 2.26 - gaugeNorm * 4.52;
 
-    redrawDigitalCluster(telemetry, avgConsumptionPer100Km);
+    if (isCockpitMode) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (lastGaugeRedrawMs === 0 || nowMs - lastGaugeRedrawMs >= 85) {
+        lastGaugeRedrawMs = nowMs;
+        redrawDigitalCluster(telemetry, avgConsumptionPer100Km);
+      }
+    }
 
     brakeLightMaterial.emissiveIntensity = isBraking ? 3.2 : 0.35;
 
@@ -2740,6 +2748,9 @@ export function buildVehicleVisualRig(isSoftwareGl: boolean): VehicleVisualRig {
     brakeLightMaterial,
     contactShadowMesh,
     setCockpitView: (isCockpit: boolean) => {
+      if (isCockpit && !isCockpitMode) {
+        lastGaugeRedrawMs = 0;
+      }
       isCockpitMode = isCockpit;
       cockpitInteriorGroup.visible = isCockpit;
       for (const m of f1HaloCenterMeshes) {

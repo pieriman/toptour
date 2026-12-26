@@ -3744,10 +3744,10 @@ export default function App() {
             !freeRoamPickerOpen && (
               <div
                 data-testid="free-roam-status-toast"
-                className={`fixed top-14 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3.5 py-1.5 rounded-xl border text-xs font-semibold shadow-xl backdrop-blur-sm ${
+                className={`fixed top-14 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3.5 py-1.5 rounded-xl border text-xs font-semibold shadow-xl ${
                   freeRoamStatus.phase === 'error'
-                    ? 'bg-rose-950/92 border-rose-400/60 text-rose-100'
-                    : 'bg-[#0b1019]/92 border-emerald-400/50 text-emerald-100'
+                    ? 'bg-rose-950/95 border-rose-400/60 text-rose-100'
+                    : 'bg-[#0b1019]/95 border-emerald-400/50 text-emerald-100'
                 }`}
               >
                 {freeRoamStatus.phase === 'error'
@@ -3868,14 +3868,14 @@ export default function App() {
             data-testid="gamepad-connected-badge"
             className={
               needsXboxGameControlsMode
-                ? 'fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none inline-flex items-center gap-2 rounded-lg bg-amber-950/90 border border-amber-400/70 px-3 py-1.5 text-[11px] font-semibold text-amber-100 shadow-xl backdrop-blur-sm max-w-[92vw] text-center'
-                : 'fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none inline-flex items-center gap-1.5 rounded-lg bg-slate-950/75 border border-emerald-400/40 px-2.5 py-1 text-[10.5px] font-semibold text-emerald-100 shadow-lg backdrop-blur-sm'
+                ? 'fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none inline-flex items-center gap-2 rounded-lg bg-amber-950/95 border border-amber-400/70 px-3 py-1.5 text-[11px] font-semibold text-amber-100 shadow-xl max-w-[92vw] text-center'
+                : 'fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none inline-flex items-center gap-1.5 rounded-lg bg-slate-950/90 border border-emerald-400/40 px-2.5 py-1 text-[10.5px] font-semibold text-emerald-100 shadow-lg'
             }
           >
             <span
               className={
                 needsXboxGameControlsMode
-                  ? 'w-2 h-2 shrink-0 rounded-full bg-amber-400 animate-pulse'
+                  ? 'w-2 h-2 shrink-0 rounded-full bg-amber-400'
                   : 'w-1.5 h-1.5 shrink-0 rounded-full bg-emerald-400'
               }
             />

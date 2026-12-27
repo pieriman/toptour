@@ -172,7 +172,7 @@ export function TelemetryHUD({
     <div
       data-testid="hud-shift-mode-selector"
       className="flex items-center gap-0.5 rounded-md bg-slate-900/90 border border-slate-600/45 p-0.5 shrink-0"
-      title="Modalità cambio automatico (Eco / Standard / Sport)"
+      title="Modalità cambio (Eco / Standard / Sport / Manuale: palette o E/Q)"
     >
       {SHIFT_MODE_ORDER.map((mode) => {
         const active = shiftMode === mode;
@@ -194,7 +194,9 @@ export function TelemetryHUD({
                   ? 'bg-emerald-400 text-slate-950'
                   : mode === 'sport'
                     ? 'bg-rose-400 text-slate-950'
-                    : 'bg-sky-400 text-slate-950'
+                    : mode === 'manual'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-sky-400 text-slate-950'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800'
             }`}
           >

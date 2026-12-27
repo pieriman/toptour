@@ -9,6 +9,7 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Sliders,
   Smartphone,
   Trophy,
   Wrench,
@@ -25,6 +26,10 @@ import {
   isXboxEdgeBrowser,
   type GamepadStatus,
 } from '../input/gamepadAndInputModel';
+import {
+  WHEEL_ROTATION_OPTIONS,
+  type WheelCalibrationConfig,
+} from '../input/wheelCalibrationModel';
 import type { AudioMixerSettings } from '../audio/audioMixer';
 import { AudioMixerSliders } from './AudioMixerPopover';
 import type { AppMode } from '../scene/SimulationCanvas';
@@ -38,6 +43,10 @@ interface PauseMenuModalProps {
   mobileControlsActive: boolean;
   gyroStatus: GyroStatus;
   gamepadStatus?: GamepadStatus;
+  wheelConfig?: WheelCalibrationConfig;
+  wheelStatus?: { connected: boolean; active: boolean; label: string };
+  onChangeWheelConfig?: (patch: Partial<WheelCalibrationConfig>) => void;
+  onOpenWheelWizard?: () => void;
   onChangeMobileSettings: (patch: Partial<MobileControlsSettings>) => void;
   onRecenterGyro: () => void;
   onRequestGyroPermission: () => void;
@@ -66,6 +75,10 @@ export function PauseMenuModal({
   mobileControlsActive,
   gyroStatus,
   gamepadStatus,
+  wheelConfig,
+  wheelStatus,
+  onChangeWheelConfig,
+  onOpenWheelWizard,
   onChangeMobileSettings,
   onRecenterGyro,
   onRequestGyroPermission,
@@ -326,8 +339,122 @@ export function PauseMenuModal({
               <span className="text-[9.5px] text-slate-400">Shift: 50% gas/freno</span>
             </div>
             <p className="text-[9.5px] text-slate-400">
-              RT/LT o R2/L2: gas/freno · Stick sx: sterzo · A/✕: freno a mano · Y/△: visuale · B/○: raddrizza · X/□: reset · RB/LB: fari/tergi · D-Pad: HUD/cambio · Menu: pausa. Su Xbox Edge attiva <span className="text-slate-200 font-semibold">Menu ☰ → Usa controlli di gioco</span>.
+              RT/LT o R2/L2: gas/freno · Stick sx: sterzo · A/✕: freno a mano · Y/△: visuale · B/○: raddrizza · X/□: reset · RB/LB: fari/tergi · D-Pad: HUD/cambio · E/Q: cambio manuale · Menu: pausa. Su Xbox Edge attiva <span className="text-slate-200 font-semibold">Menu ☰ → Usa controlli di gioco</span>.
             </p>
+          </div>
+
+          {/* USB Steering Wheel & Pedals Section */}
+          <div className="pt-2 border-t border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-200">
+                <Sliders
+                  className={`w-3.5 h-3.5 ${
+                    wheelStatus?.active
+                      ? 'text-emerald-400'
+                      : wheelConfig?.data.calibrated
+                        ? 'text-sky-400'
+                        : 'text-slate-400'
+                  }`}
+                />
+                <span>Volante &amp; Pedaliera USB</span>
+              </span>
+              {wheelConfig && wheelConfig.data.calibrated && onChangeWheelConfig && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="pause-toggle-wheel-enabled"
+                  onClick={() => onChangeWheelConfig({ enabled: !wheelConfig.enabled })}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-colors ${
+                    wheelConfig.enabled
+                      ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                      : 'bg-slate-800 text-slate-300 border-slate-600 hover:text-white'
+                  }`}
+                >
+                  {wheelConfig.enabled ? '1:1 Attivo' : 'Disattivato'}
+                </button>
+              )}
+            </div>
+
+            <div className="text-[10px] text-slate-400">
+              {wheelStatus?.active
+                ? `Attivo: ${wheelStatus.label || 'Volante USB'} · ${wheelConfig?.rotationDeg ?? 270}° diretto 1:1`
+                : wheelConfig?.data.calibrated
+                  ? wheelStatus?.connected
+                    ? `Rilevato (${wheelStatus.label || 'Volante USB'}) — premi 1:1 per attivarlo`
+                    : 'Calibrazione salvata (volante non connesso)'
+                  : 'Non configurato · supporto universale 270°–1080°'}
+            </div>
+
+            {wheelConfig && (wheelConfig.data.calibrated || wheelConfig.enabled) && onChangeWheelConfig && (
+              <div className="space-y-2 pt-0.5">
+                <div className="grid grid-cols-5 gap-1">
+                  {WHEEL_ROTATION_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.deg}
+                      type="button"
+                      tabIndex={-1}
+                      data-testid={`pause-wheel-rot-${opt.deg}`}
+                      onClick={() => onChangeWheelConfig({ rotationDeg: opt.deg })}
+                      className={`py-1 rounded text-[10px] font-bold border cursor-pointer ${
+                        wheelConfig.rotationDeg === opt.deg
+                          ? 'bg-sky-400 text-slate-950 border-sky-300'
+                          : 'bg-slate-950 text-slate-300 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px] text-slate-300">
+                      <span>Zona Morta</span>
+                      <span className="font-mono-num text-sky-300">{wheelConfig.deadzonePct.toFixed(1)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={10}
+                      step={0.5}
+                      value={wheelConfig.deadzonePct}
+                      onChange={(e) => onChangeWheelConfig({ deadzonePct: Number(e.target.value) })}
+                      className="w-full h-1 accent-sky-400 cursor-pointer"
+                    />
+                  </label>
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px] text-slate-300">
+                      <span>Linearità</span>
+                      <span className="font-mono-num text-sky-300">{wheelConfig.linearity.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.0}
+                      step={0.05}
+                      value={wheelConfig.linearity}
+                      onChange={(e) => onChangeWheelConfig({ linearity: Number(e.target.value) })}
+                      className="w-full h-1 accent-sky-400 cursor-pointer"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {onOpenWheelWizard && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="pause-btn-wheel-wizard"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenWheelWizard();
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/50 text-sky-200 text-[11px] font-bold cursor-pointer transition-colors"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span>Configura Volante &amp; Pedali</span>
+              </button>
+            )}
           </div>
         </div>
 

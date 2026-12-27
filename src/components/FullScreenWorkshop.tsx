@@ -2064,7 +2064,7 @@ export function FullScreenWorkshop({
                       Propulsione elettrica monomarcia a presa diretta (nessuna cambiata meccanica).
                     </div>
                   ) : (
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {SHIFT_MODE_ORDER.map((mode: ShiftMode) => {
                         const active = (setup.shiftMode ?? 'standard') === mode;
                         const spec = SHIFT_MODE_SPECS[mode];
@@ -2080,7 +2080,9 @@ export function FullScreenWorkshop({
                                   ? 'bg-emerald-400 text-slate-950 border-emerald-300'
                                   : mode === 'sport'
                                     ? 'bg-rose-400 text-slate-950 border-rose-300'
-                                    : 'bg-sky-400 text-slate-950 border-sky-300'
+                                    : mode === 'manual'
+                                      ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                      : 'bg-sky-400 text-slate-950 border-sky-300'
                                 : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
                             }`}
                             title={spec.description}

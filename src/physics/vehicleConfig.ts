@@ -13,7 +13,7 @@ export type SuspensionSetup = 'comfort' | 'street' | 'sport';
 export type AeroLevel = 'none' | 'medium' | 'high' | 'extreme' | 'formula';
 export type BodyVariant = 'standard' | 'formula' | 'prototype' | 'monovolume' | 'camper_van';
 export type GarageCategory = 'reali' | 'elettriche' | 'epoca' | 'prototipi' | 'esperimenti';
-export type ShiftMode = 'eco' | 'standard' | 'sport';
+export type ShiftMode = 'eco' | 'standard' | 'sport' | 'manual';
 
 export interface ShiftModeSpec {
   id: ShiftMode;
@@ -23,7 +23,7 @@ export interface ShiftModeSpec {
   description: string;
 }
 
-export const SHIFT_MODE_ORDER: ShiftMode[] = ['eco', 'standard', 'sport'];
+export const SHIFT_MODE_ORDER: ShiftMode[] = ['eco', 'standard', 'sport', 'manual'];
 
 export const SHIFT_MODE_SPECS: Record<ShiftMode, ShiftModeSpec> = {
   eco: {
@@ -49,6 +49,14 @@ export const SHIFT_MODE_SPECS: Record<ShiftMode, ShiftModeSpec> = {
     hudBadge: 'SPT',
     description:
       'Tira ogni marcia fino a ~93% del limitatore a pieno gas, tiene il rapporto in rilascio e scala prontamente in frenata (~48% del limitatore).',
+  },
+  manual: {
+    id: 'manual',
+    label: 'Manuale (M)',
+    shortLabel: 'Man',
+    hudBadge: 'MAN',
+    description:
+      'Nessun cambio automatico: le marce rispondono solo alle palette/leva del volante o ai tasti E (su) / Q (giù), con limitatore di giri reale.',
   },
 };
 
@@ -1363,6 +1371,14 @@ export function computeAutomaticShiftDecision(params: {
   }
 
   const mode: ShiftMode = setup.shiftMode ?? 'standard';
+  if (mode === 'manual') {
+    return {
+      nextGear: currentGear,
+      shifted: false,
+      upshiftRpm: pt.redlineRpm,
+      downshiftRpm: 0,
+    };
+  }
   const isDiesel = setup.engineType === 'diesel' || setup.engineType === 'diesel_na';
   const isRoadPetrol =
     !isDiesel &&

@@ -73,8 +73,12 @@ export interface ControlInput {
   steer: number; // -1 (left) .. +1 (right)
   handbrake: boolean;
   analogSteer?: boolean; // Direct thumbstick control (no keyboard slew delay or artificial speed lock cut)
+  wheelDirectSteer?: boolean; // True 1:1 steering wheel mode (zero smoothing delay, zero speed lock cuts, 1:1 cabin wheel angle)
+  wheelRotationDeg?: number; // Physical wheel lock-to-lock angle (270 / 360 / 540 / 900 / 1080)
   analogPedals?: boolean; // Direct analog trigger modulation (preserves pneumatic air-brake lag on heavy trucks)
   keyboardPedals?: boolean; // Pedal values already shaped by progressive keyboard foot curve (preserves pneumatic air-brake lag)
+  shiftUp?: boolean; // Rising-edge manual upshift command (paddle / sequential / E key)
+  shiftDown?: boolean; // Rising-edge manual downshift command (paddle / sequential / Q key)
 }
 
 export interface CustomHorizontalCollider {
@@ -388,7 +392,12 @@ function cloneSetupNormalized(raw: VehicleSetup): VehicleSetup {
         ? Math.max(4, Math.min(130, raw.batteryCapacityKwh))
         : tpl.defaultBatteryCapacityKwh,
     infiniteFuel: typeof raw.infiniteFuel === 'boolean' ? raw.infiniteFuel : false,
-    shiftMode: raw.shiftMode === 'eco' || raw.shiftMode === 'sport' ? raw.shiftMode : 'standard',
+    shiftMode:
+      raw.shiftMode === 'eco' ||
+      raw.shiftMode === 'sport' ||
+      raw.shiftMode === 'manual'
+        ? raw.shiftMode
+        : 'standard',
     differentialType: raw.differentialType ?? tpl.defaultDifferential,
     payloadKg: typeof raw.payloadKg === 'number' ? Math.max(0, Math.min(3500, raw.payloadKg)) : 0,
     tireWidth: raw.tireWidth ?? sectionWidthToTireWidthTier(dims.tireSectionWidthMm),
@@ -1302,9 +1311,15 @@ export class VehiclePhysicsEngine {
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     const fixedDt = 1 / 240;
     let remaining = clampedDt;
+    let isFirstSubstep = true;
     while (remaining > 1e-6) {
       const subDt = Math.min(fixedDt, remaining);
-      this.stepSubstep(subDt, input);
+      const substepInput =
+        isFirstSubstep || (!input.shiftUp && !input.shiftDown)
+          ? input
+          : { ...input, shiftUp: false, shiftDown: false };
+      this.stepSubstep(subDt, substepInput);
+      isFirstSubstep = false;
       remaining -= subDt;
     }
   }
@@ -1382,16 +1397,21 @@ export class VehiclePhysicsEngine {
     const isCountersteeringSlide =
       Math.abs(latSlipForSteer) > 0.075 &&
       (targetSteer * latSlipForSteer > 0.015 || this.smoothedSteer * latSlipForSteer > 0.015);
-    const steerRate = input.analogSteer
-      ? 32.0
-      : isCountersteeringSlide
-        ? Math.max(4.6, steerSlewIn * 2.0)
-        : Math.abs(targetSteer) > Math.abs(this.smoothedSteer) &&
-          Math.sign(targetSteer) === Math.sign(this.smoothedSteer)
-          ? steerSlewIn
-          : steerReturn;
+    if (input.wheelDirectSteer) {
+      // True 1:1 steering wheel: zero slew lag, zero high-speed angle clamping
+      this.smoothedSteer = targetSteer;
+    } else {
+      const steerRate = input.analogSteer
+        ? 32.0
+        : isCountersteeringSlide
+          ? Math.max(4.6, steerSlewIn * 2.0)
+          : Math.abs(targetSteer) > Math.abs(this.smoothedSteer) &&
+            Math.sign(targetSteer) === Math.sign(this.smoothedSteer)
+            ? steerSlewIn
+            : steerReturn;
 
-    this.smoothedSteer += (targetSteer - this.smoothedSteer) * Math.min(1, steerRate * dt);
+      this.smoothedSteer += (targetSteer - this.smoothedSteer) * Math.min(1, steerRate * dt);
+    }
 
     const wheelbase = this.wheelbaseM;
     const baseMaxSteerRad = 0.58;
@@ -1408,17 +1428,24 @@ export class VehiclePhysicsEngine {
     const countersteerMargin = isCountersteeringSlide
       ? Math.min(0.32, (Math.abs(latSlipForSteer) - 0.055) * 0.95)
       : 0;
-    const effectiveMaxSteer = input.analogSteer
-      ? baseMaxSteerRad
-      : absSpeedKmh <= 25
+    const effectiveMaxSteer =
+      input.wheelDirectSteer || input.analogSteer
         ? baseMaxSteerRad
-        : Math.max(0.08, Math.min(baseMaxSteerRad, safeSteer + countersteerMargin));
+        : absSpeedKmh <= 25
+          ? baseMaxSteerRad
+          : Math.max(0.08, Math.min(baseMaxSteerRad, safeSteer + countersteerMargin));
     const centerSteerRad = -this.smoothedSteer * effectiveMaxSteer;
     const alignmentPullRad = this.damageEnabled
       ? -(this.frontAlignmentPullDeg * Math.PI) / 180
       : 0;
-    this.steerWheelAngleRad =
-      this.smoothedSteer * 7.85 - alignmentPullRad * 7.5 + this.bumpSteerKickRad * 8.5;
+    if (input.wheelDirectSteer) {
+      const lockDeg = Math.max(180, Math.min(1440, input.wheelRotationDeg ?? 270));
+      const halfLockRad = ((lockDeg * Math.PI) / 180) * 0.5;
+      this.steerWheelAngleRad = this.smoothedSteer * halfLockRad;
+    } else {
+      this.steerWheelAngleRad =
+        this.smoothedSteer * 7.85 - alignmentPullRad * 7.5 + this.bumpSteerKickRad * 8.5;
+    }
 
     const track = this.trackWidthM;
     for (const id of this.activeWheelIds) {
@@ -1445,7 +1472,10 @@ export class VehiclePhysicsEngine {
       }
     }
 
-    // 2. Automatic Drive / Reverse state (hold service brake if braking down from forward travel)
+    // 2. Drive / Reverse state
+    // In Automatic modes (eco/standard/sport), brake at standstill shifts seamlessly into Reverse.
+    // In Manual mode, driver controls 1 <-> R via Shift Up/Down (or paddles) when slow.
+    const isManualShiftMode = (setup.shiftMode ?? 'standard') === 'manual' && !engineSpec.singleSpeed;
     let driveThrottle = this.smoothedThrottle;
     let serviceBrake = this.smoothedBrake;
 
@@ -1456,7 +1486,11 @@ export class VehiclePhysicsEngine {
     }
 
     if (this.gear === -1) {
-      if (input.throttle > 0.05) {
+      if (isManualShiftMode) {
+        // In Manual Reverse, gas drives backwards and brake slows down
+        driveThrottle = this.smoothedThrottle;
+        serviceBrake = this.smoothedBrake;
+      } else if (input.throttle > 0.05) {
         driveThrottle = 0;
         serviceBrake = Math.max(serviceBrake, input.throttle);
         if (Math.abs(forwardSpeedMs) < 0.65) {
@@ -1467,7 +1501,7 @@ export class VehiclePhysicsEngine {
         driveThrottle = this.smoothedBrake;
         serviceBrake = 0;
       }
-    } else {
+    } else if (!isManualShiftMode) {
       if (
         input.brake > 0.08 &&
         forwardSpeedMs < 0.25 &&
@@ -1525,31 +1559,60 @@ export class VehiclePhysicsEngine {
     const shiftCheckRpm =
       groundWheelOmega * (60 / (2 * Math.PI)) * Math.abs(currentRatio) * effectiveFinalDrive;
 
-    const shiftDecision = computeAutomaticShiftDecision({
-      setup,
-      currentGear: this.gear,
-      wheelCheckRpm: shiftCheckRpm,
-      speedKmh: absSpeedKmh,
-      throttle: this.gear >= 1 ? input.throttle : driveThrottle,
-      brake: serviceBrake,
-      cooldownRemainingSec: this.shiftCooldownTimer,
-    });
-    if (shiftDecision.shifted) {
-      const prevGear = this.gear;
-      const mode = setup.shiftMode ?? 'standard';
-      this.gear = shiftDecision.nextGear;
-      if (shiftDecision.nextGear > prevGear) {
-        // Tactile upshift torque cut (faster in Sport DCT, smoother in Eco)
-        this.shiftCutTotal = mode === 'sport' ? 0.08 : mode === 'eco' ? 0.16 : 0.12;
-        this.shiftCutTimer = this.shiftCutTotal;
-        this.shiftCooldownTimer = 0.28;
-      } else {
-        // Crisp downshift rev-match blip window
-        this.shiftRevMatchTimer = mode === 'sport' ? 0.18 : 0.14;
-        this.shiftCooldownTimer = 0.30;
+    const activeShiftMode = setup.shiftMode ?? 'standard';
+    if (!engineSpec.singleSpeed && (input.shiftUp || input.shiftDown)) {
+      if (input.shiftUp) {
+        if (this.gear === -1 && absSpeedKmh < 18) {
+          this.gear = 1;
+          this.shiftCooldownTimer = 0.16;
+        } else if (this.gear >= 1 && this.gear < 6) {
+          this.gear += 1;
+          this.shiftCutTotal = 0.09;
+          this.shiftCutTimer = this.shiftCutTotal;
+          this.shiftCooldownTimer = 0.18;
+        }
+      } else if (input.shiftDown) {
+        if (this.gear === 1 && absSpeedKmh < 12) {
+          this.gear = -1;
+          this.shiftCooldownTimer = 0.16;
+        } else if (this.gear > 1) {
+          const prevRatio = Math.abs(engineSpec.gearRatios[this.gear - 1] ?? 1);
+          const projectedRpm = shiftCheckRpm * (prevRatio / Math.max(0.1, Math.abs(currentRatio)));
+          // Protect against catastrophic mechanical overrev (money shift above 108% redline)
+          if (projectedRpm <= pt.redlineRpm * 1.08) {
+            this.gear -= 1;
+            this.shiftRevMatchTimer = 0.16;
+            this.shiftCooldownTimer = 0.18;
+          }
+        }
       }
-    } else if (engineSpec.singleSpeed && this.gear !== -1) {
-      this.gear = 1;
+    } else if (activeShiftMode !== 'manual') {
+      const shiftDecision = computeAutomaticShiftDecision({
+        setup,
+        currentGear: this.gear,
+        wheelCheckRpm: shiftCheckRpm,
+        speedKmh: absSpeedKmh,
+        throttle: this.gear >= 1 ? input.throttle : driveThrottle,
+        brake: serviceBrake,
+        cooldownRemainingSec: this.shiftCooldownTimer,
+      });
+      if (shiftDecision.shifted) {
+        const prevGear = this.gear;
+        this.gear = shiftDecision.nextGear;
+        if (shiftDecision.nextGear > prevGear) {
+          // Tactile upshift torque cut (faster in Sport DCT, smoother in Eco)
+          this.shiftCutTotal =
+            activeShiftMode === 'sport' ? 0.08 : activeShiftMode === 'eco' ? 0.16 : 0.12;
+          this.shiftCutTimer = this.shiftCutTotal;
+          this.shiftCooldownTimer = 0.28;
+        } else {
+          // Crisp downshift rev-match blip window
+          this.shiftRevMatchTimer = activeShiftMode === 'sport' ? 0.18 : 0.14;
+          this.shiftCooldownTimer = 0.30;
+        }
+      } else if (engineSpec.singleSpeed && this.gear !== -1) {
+        this.gear = 1;
+      }
     }
 
     if (tcsCutAny && driveThrottle > 0.05 && this.gear >= 1) {
@@ -1736,6 +1799,11 @@ export class VehiclePhysicsEngine {
       this.shiftCutTimer > 0 && !engineSpec.singleSpeed
         ? 0.08 + 0.92 * Math.max(0, 1 - this.shiftCutTimer / Math.max(0.05, this.shiftCutTotal)) * 0.25
         : 1.0;
+    // Realistic fuel-cut rev limiter when bouncing at redline (vital in Manual mode!)
+    const revLimiterScale =
+      !engineSpec.singleSpeed && this.rpm >= pt.redlineRpm * 0.985
+        ? Math.max(0, Math.min(1, 1 - (this.rpm - pt.redlineRpm * 0.985) / Math.max(40, pt.redlineRpm * 0.015)))
+        : 1.0;
     const engineTorque = this.engineStalled
       ? 0
       : (computeEngineTorqueNm(setup.engineType, setup.powerHp, normalizedRpm, this.boostBar) / pt.rpmScale) *
@@ -1743,7 +1811,8 @@ export class VehiclePhysicsEngine {
         damagePowerMult *
         effectiveDriveThrottle *
         softSpeedLimiterScale *
-        shiftCutScale;
+        shiftCutScale *
+        revLimiterScale;
 
     // Engine braking / Electric regenerative braking on throttle lift-off
     const engBrakeMult = Math.max(0.4, Math.min(1.8, setup.brakes?.engineBrakingMult ?? 1.0));

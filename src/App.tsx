@@ -34,6 +34,14 @@ import {
   isXboxEdgeBrowser,
   type GamepadStatus,
 } from './input/gamepadAndInputModel';
+import {
+  DEFAULT_WHEEL_CONFIG,
+  clearWheelConfigFromStorage,
+  loadWheelConfigFromStorage,
+  saveWheelConfigToStorage,
+  type WheelCalibrationConfig,
+} from './input/wheelCalibrationModel';
+import { WheelCalibrationWizard } from './components/WheelCalibrationWizard';
 import { AudioMixerPopover } from './components/AudioMixerPopover';
 import {
   DEFAULT_ENVIRONMENT_CONFIG,
@@ -447,6 +455,15 @@ export default function App() {
   const [pauseMenuOpen, setPauseMenuOpen] = useState<boolean>(false);
   const [simPaused, setSimPaused] = useState<boolean>(false);
   const [gamepadStatus, setGamepadStatus] = useState<GamepadStatus>(DISCONNECTED_GAMEPAD_STATUS);
+  const [wheelConfig, setWheelConfig] = useState<WheelCalibrationConfig>(() =>
+    loadWheelConfigFromStorage()
+  );
+  const [wheelStatus, setWheelStatus] = useState<{
+    connected: boolean;
+    active: boolean;
+    label: string;
+  }>({ connected: false, active: false, label: '' });
+  const [wheelWizardOpen, setWheelWizardOpen] = useState<boolean>(false);
   const [connectedTestTrackActive, setConnectedTestTrackActive] = useState<boolean>(false);
   const [timeAttackLaunchState, setTimeAttackLaunchState] = useState<
     'staging' | 'countdown_and_race' | 'running_next_lap' | 'finished'
@@ -1261,12 +1278,36 @@ export default function App() {
   }, []);
 
   const handleCycleShiftMode = useCallback((dir: 1 | -1 = 1) => {
-    const order: ShiftMode[] = ['eco', 'standard', 'sport'];
+    const order: ShiftMode[] = ['eco', 'standard', 'sport', 'manual'];
     setVehicleSetup((prev) => {
       const idx = Math.max(0, order.indexOf(prev.shiftMode ?? 'standard'));
       const next = order[(idx + dir + order.length) % order.length];
       return { ...prev, shiftMode: next };
     });
+  }, []);
+
+  const handleRequestManualShift = useCallback(() => {
+    setVehicleSetup((prev) =>
+      prev.shiftMode === 'manual' ? prev : { ...prev, shiftMode: 'manual' }
+    );
+  }, []);
+
+  const handleChangeWheelConfig = useCallback((patch: Partial<WheelCalibrationConfig>) => {
+    setWheelConfig((prev) => {
+      const next: WheelCalibrationConfig = { ...prev, ...patch };
+      saveWheelConfigToStorage(next);
+      return next;
+    });
+  }, []);
+
+  const handleSaveWheelConfig = useCallback((next: WheelCalibrationConfig) => {
+    setWheelConfig(next);
+    saveWheelConfigToStorage(next);
+  }, []);
+
+  const handleClearWheelConfig = useCallback(() => {
+    setWheelConfig(DEFAULT_WHEEL_CONFIG);
+    clearWheelConfigFromStorage();
   }, []);
 
   const handleRefuelVehicle = useCallback(() => {
@@ -2707,7 +2748,10 @@ export default function App() {
         onToggleEsp={handleToggleEsp}
         onTogglePause={handleToggleSimPause}
         onCycleShiftMode={handleCycleShiftMode}
+        wheelConfig={wheelConfig}
+        onRequestManualShift={handleRequestManualShift}
         onGamepadStatusChange={setGamepadStatus}
+        onWheelStatusChange={setWheelStatus}
         onConnectedTestTrackActiveChange={setConnectedTestTrackActive}
         onEditorAction={handleEditorAction}
         onEditorRotate={handleEditorRotate}
@@ -2737,7 +2781,9 @@ export default function App() {
           leaderboardEntries={leaderboardEntries}
           ghostsById={ghostsById}
           academyProgress={academyProgress}
-          externalOverlayOpen={activeStudioView !== 'none' || realMapOpen || freeRoamPickerOpen}
+          externalOverlayOpen={
+            activeStudioView !== 'none' || realMapOpen || freeRoamPickerOpen || wheelWizardOpen
+          }
           realWorldDraftCount={realWorldDraftCount}
           realWorldTracks={savedRealWorldTracks}
           onEnterFreeLab={handleEnterFreeLab}
@@ -2762,6 +2808,8 @@ export default function App() {
             )
           }
           onLaunchAcademyLesson={handleLaunchAcademyLesson}
+          onOpenWheelWizard={() => setWheelWizardOpen(true)}
+          wheelActive={wheelStatus.active}
         />
       ) : isEditorMode ? (
         <TrackEditorPanel
@@ -3911,6 +3959,13 @@ export default function App() {
           mobileControlsActive={mobileControlsActive}
           gyroStatus={gyroStatus}
           gamepadStatus={gamepadStatus}
+          wheelConfig={wheelConfig}
+          wheelStatus={wheelStatus}
+          onChangeWheelConfig={handleChangeWheelConfig}
+          onOpenWheelWizard={() => {
+            setPauseMenuOpen(false);
+            setWheelWizardOpen(true);
+          }}
           onChangeMobileSettings={handleChangeMobileSettings}
           onRecenterGyro={recenterGyro}
           onRequestGyroPermission={() => {
@@ -4122,6 +4177,14 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <WheelCalibrationWizard
+        open={wheelWizardOpen}
+        config={wheelConfig}
+        onSave={handleSaveWheelConfig}
+        onClear={handleClearWheelConfig}
+        onClose={() => setWheelWizardOpen(false)}
+      />
     </main>
   );
 }

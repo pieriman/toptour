@@ -7,6 +7,11 @@ import {
   stepKeyboardPedal,
   type GamepadStatus,
 } from './gamepadAndInputModel';
+import {
+  DEFAULT_WHEEL_CONFIG,
+  readWheelFrame,
+  type WheelCalibrationConfig,
+} from './wheelCalibrationModel';
 
 export interface VirtualControlAxes {
   throttle?: number;
@@ -33,7 +38,9 @@ export interface VehicleInputCallbacks {
   onToggleEsp?: () => void;
   onTogglePause?: () => void;
   onCycleShiftMode?: (dir: 1 | -1) => void;
+  onRequestManualShift?: () => void;
   onGamepadStatusChange?: (status: GamepadStatus) => void;
+  onWheelStatusChange?: (status: { connected: boolean; active: boolean; label: string }) => void;
   onFirstInteraction?: () => void;
 }
 
@@ -50,6 +57,11 @@ export class VehicleInputManager {
   private kbThrottleValue = 0;
   private kbBrakeValue = 0;
   private prevGamepadButtons: boolean[] = [];
+  private prevWheelButtons: boolean[] = [];
+  private wheelConfig: WheelCalibrationConfig = DEFAULT_WHEEL_CONFIG;
+  private lastWheelStatus = { connected: false, active: false, label: '' };
+  private pendingShiftUp = false;
+  private pendingShiftDown = false;
   private hasReceivedGamepadInput = false;
   private lastGamepadStatus: GamepadStatus = DISCONNECTED_GAMEPAD_STATUS;
   private interacted = false;
@@ -106,8 +118,31 @@ export class VehicleInputManager {
     this.gyroSteer = steer === null ? null : Math.max(-1, Math.min(1, steer));
   }
 
+  public setWheelConfig(config: WheelCalibrationConfig): void {
+    this.wheelConfig = config;
+    this.prevWheelButtons = [];
+    this.syncWheelStatusOnly();
+  }
+
   public getGamepadStatus(): GamepadStatus {
     return this.lastGamepadStatus;
+  }
+
+  private emitWheelStatus(connected: boolean, active: boolean, label: string): void {
+    if (
+      connected !== this.lastWheelStatus.connected ||
+      active !== this.lastWheelStatus.active ||
+      label !== this.lastWheelStatus.label
+    ) {
+      this.lastWheelStatus = { connected, active, label };
+      this.callbacks.onWheelStatusChange?.(this.lastWheelStatus);
+    }
+  }
+
+  private syncWheelStatusOnly(): void {
+    const wf = readWheelFrame(this.queryBrowserGamepads(), this.wheelConfig, this.prevWheelButtons);
+    this.prevWheelButtons = wf.buttonsPressed;
+    this.emitWheelStatus(wf.connected, wf.active, wf.gamepadLabel);
   }
 
   private queryBrowserGamepads(): ReadonlyArray<Gamepad | null> {
@@ -153,8 +188,15 @@ export class VehicleInputManager {
   }
 
   public readControlInput(dtSec = 1 / 60): ControlInput {
+    const browserGamepads = this.queryBrowserGamepads();
+    const wheelFrame = readWheelFrame(browserGamepads, this.wheelConfig, this.prevWheelButtons);
+    this.prevWheelButtons = wheelFrame.buttonsPressed;
+    this.emitWheelStatus(wheelFrame.connected, wheelFrame.active, wheelFrame.gamepadLabel);
+
+    // Avoid letting a calibrated wheel also hijack the generic standard-pad reader
+    const wheelOwnsDevice = wheelFrame.active;
     const padFrame = readStandardGamepadFrame(
-      this.queryBrowserGamepads(),
+      wheelOwnsDevice ? [] : browserGamepads,
       this.prevGamepadButtons
     );
     if (!padFrame.status.connected) {
@@ -169,7 +211,7 @@ export class VehicleInputManager {
     });
 
     const canPause = this.callbacks.canTogglePause?.() ?? false;
-    if (padFrame.actions.togglePause && canPause) {
+    if ((padFrame.actions.togglePause || wheelFrame.actions.togglePause) && canPause) {
       this.notifyInteraction();
       this.callbacks.onTogglePause?.();
     }
@@ -177,6 +219,8 @@ export class VehicleInputManager {
     if (!this.callbacks.isSimActive()) {
       this.kbThrottleValue = 0;
       this.kbBrakeValue = 0;
+      this.pendingShiftUp = false;
+      this.pendingShiftDown = false;
       return { throttle: 0, brake: 0, steer: 0, handbrake: false };
     }
 
@@ -191,19 +235,32 @@ export class VehicleInputManager {
       padFrame.actions.cycleWipers ||
       padFrame.actions.toggleHud ||
       padFrame.actions.cycleShiftModeNext ||
-      padFrame.actions.cycleShiftModePrev
+      padFrame.actions.cycleShiftModePrev ||
+      wheelFrame.anyInputActive
     ) {
       this.notifyInteraction();
     }
 
-    if (padFrame.actions.toggleCamera) this.callbacks.onToggleCamera?.();
-    if (padFrame.actions.rightVehicle) this.callbacks.onRightVehicle?.();
+    if (padFrame.actions.toggleCamera || wheelFrame.actions.toggleCamera) {
+      this.callbacks.onToggleCamera?.();
+    }
+    if (padFrame.actions.rightVehicle || wheelFrame.actions.rightVehicle) {
+      this.callbacks.onRightVehicle?.();
+    }
     if (padFrame.actions.resetVehicle) this.callbacks.onResetVehicle?.();
     if (padFrame.actions.toggleHeadlights) this.callbacks.onToggleHeadlights?.();
     if (padFrame.actions.cycleWipers) this.callbacks.onCycleWipers?.();
     if (padFrame.actions.toggleHud) this.callbacks.onToggleHud?.();
     if (padFrame.actions.cycleShiftModeNext) this.callbacks.onCycleShiftMode?.(1);
     else if (padFrame.actions.cycleShiftModePrev) this.callbacks.onCycleShiftMode?.(-1);
+
+    const shiftUp = this.pendingShiftUp || wheelFrame.actions.shiftUp;
+    const shiftDown = this.pendingShiftDown || wheelFrame.actions.shiftDown;
+    this.pendingShiftUp = false;
+    this.pendingShiftDown = false;
+    if (shiftUp || shiftDown) {
+      this.callbacks.onRequestManualShift?.();
+    }
 
     const kbThrottlePressed = this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp');
     const kbBrakePressed = this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown');
@@ -233,29 +290,45 @@ export class VehicleInputManager {
     const touchThrottle = Math.max(0, Math.min(1, this.virtualAxes.throttle ?? 0));
     const touchBrake = Math.max(0, Math.min(1, this.virtualAxes.brake ?? 0));
 
-    const throttle = Math.max(this.kbThrottleValue, touchThrottle, padFrame.throttle);
-    const brake = Math.max(this.kbBrakeValue, touchBrake, padFrame.brake);
+    const wheelThrottle = wheelFrame.active ? wheelFrame.throttle : 0;
+    const wheelBrake = wheelFrame.active ? wheelFrame.brake : 0;
+
+    const throttle = Math.max(this.kbThrottleValue, touchThrottle, padFrame.throttle, wheelThrottle);
+    const brake = Math.max(this.kbBrakeValue, touchBrake, padFrame.brake, wheelBrake);
+    const wheelControlsPedals =
+      wheelFrame.active &&
+      wheelThrottle >= this.kbThrottleValue &&
+      wheelBrake >= this.kbBrakeValue &&
+      wheelThrottle >= touchThrottle &&
+      wheelBrake >= touchBrake;
     const padControlsPedals =
+      !wheelControlsPedals &&
       padFrame.throttle >= this.kbThrottleValue &&
       padFrame.brake >= this.kbBrakeValue &&
       padFrame.throttle >= touchThrottle &&
       padFrame.brake >= touchBrake;
     const analogPedals =
-      padControlsPedals &&
-      (padFrame.analogPedalsActive ||
-        (padFrame.status.connected &&
-          this.kbThrottleValue === 0 &&
-          this.kbBrakeValue === 0 &&
-          touchThrottle === 0 &&
-          touchBrake === 0));
+      wheelControlsPedals ||
+      (padControlsPedals &&
+        (padFrame.analogPedalsActive ||
+          (padFrame.status.connected &&
+            this.kbThrottleValue === 0 &&
+            this.kbBrakeValue === 0 &&
+            touchThrottle === 0 &&
+            touchBrake === 0)));
     const keyboardPedals =
       !analogPedals &&
-      ((kbThrottlePressed || this.kbThrottleValue > 0) && this.kbThrottleValue >= touchThrottle ||
-        (kbBrakePressed || this.kbBrakeValue > 0) && this.kbBrakeValue >= touchBrake);
+      (((kbThrottlePressed || this.kbThrottleValue > 0) && this.kbThrottleValue >= touchThrottle) ||
+        ((kbBrakePressed || this.kbBrakeValue > 0) && this.kbBrakeValue >= touchBrake));
 
     let steer = kbSteer;
     let analogSteer = false;
-    if (steer === 0 && padFrame.analogSteerActive) {
+    let wheelDirectSteer = false;
+    if (wheelFrame.active && steer === 0) {
+      steer = wheelFrame.steer;
+      analogSteer = true;
+      wheelDirectSteer = true;
+    } else if (steer === 0 && padFrame.analogSteerActive) {
       steer = padFrame.steer;
       analogSteer = true;
     } else if (steer === 0 && typeof this.virtualAxes.steer === 'number') {
@@ -265,7 +338,10 @@ export class VehicleInputManager {
     }
 
     const handbrake =
-      kbHandbrake || Boolean(this.virtualAxes.handbrake) || padFrame.handbrake;
+      kbHandbrake ||
+      Boolean(this.virtualAxes.handbrake) ||
+      padFrame.handbrake ||
+      (wheelFrame.active && wheelFrame.handbrake);
 
     return {
       throttle,
@@ -273,8 +349,12 @@ export class VehicleInputManager {
       steer,
       handbrake,
       analogSteer,
+      wheelDirectSteer,
+      wheelRotationDeg: wheelDirectSteer ? this.wheelConfig.rotationDeg : undefined,
       analogPedals,
       keyboardPedals,
+      shiftUp,
+      shiftDown,
     };
   }
 
@@ -328,6 +408,10 @@ export class VehicleInputManager {
         this.callbacks.onCycleWipers?.();
       } else if (code === 'KeyL') {
         this.callbacks.onToggleHeadlights?.();
+      } else if (code === 'KeyE') {
+        this.pendingShiftUp = true;
+      } else if (code === 'KeyQ') {
+        this.pendingShiftDown = true;
       } else if (code === 'Digit1') {
         this.callbacks.onToggleAbs?.();
       } else if (code === 'Digit2') {
@@ -348,6 +432,8 @@ export class VehicleInputManager {
     this.keysDown.clear();
     this.kbThrottleValue = 0;
     this.kbBrakeValue = 0;
+    this.pendingShiftUp = false;
+    this.pendingShiftDown = false;
   };
 
   private handleVisibilityChange = (): void => {

@@ -15,6 +15,10 @@ import {
   isXboxEdgeBrowser,
   type GamepadStatus,
 } from '../input/gamepadAndInputModel';
+import {
+  DEFAULT_WHEEL_CONFIG,
+  type WheelCalibrationConfig,
+} from '../input/wheelCalibrationModel';
 import type { EnvironmentConfig, WiperMode } from '../physics/environment';
 import {
   DEFAULT_SOLAR_LAT_DEG,
@@ -266,7 +270,10 @@ interface SimulationCanvasProps {
   onToggleEsp: () => void;
   onTogglePause?: () => void;
   onCycleShiftMode?: (dir: 1 | -1) => void;
+  wheelConfig?: WheelCalibrationConfig;
+  onRequestManualShift?: () => void;
   onGamepadStatusChange?: (status: GamepadStatus) => void;
+  onWheelStatusChange?: (status: { connected: boolean; active: boolean; label: string }) => void;
   onConnectedTestTrackActiveChange?: (active: boolean) => void;
   onEditorAction: (resolution: EditorPointerResolution, isRightClick: boolean) => void;
   onEditorRotate: () => void;
@@ -474,7 +481,10 @@ export function SimulationCanvas({
   onToggleEsp,
   onTogglePause,
   onCycleShiftMode,
+  wheelConfig = DEFAULT_WHEEL_CONFIG,
+  onRequestManualShift,
   onGamepadStatusChange,
+  onWheelStatusChange,
   onConnectedTestTrackActiveChange,
   onEditorAction,
   onEditorRotate,
@@ -573,7 +583,11 @@ export function SimulationCanvas({
   const onToggleEspRef = useRef(onToggleEsp);
   const onTogglePauseRef = useRef(onTogglePause);
   const onCycleShiftModeRef = useRef(onCycleShiftMode);
+  const wheelConfigRef = useRef<WheelCalibrationConfig>(wheelConfig);
+  const inputManagerRef = useRef<VehicleInputManager | null>(null);
+  const onRequestManualShiftRef = useRef(onRequestManualShift);
   const onGamepadStatusChangeRef = useRef(onGamepadStatusChange);
+  const onWheelStatusChangeRef = useRef(onWheelStatusChange);
   const onConnectedTestTrackActiveChangeRef = useRef(onConnectedTestTrackActiveChange);
   const connectedTrackRendererRef = useRef<TrackRendererRig | null>(null);
   const inConnectedTestTrackRef = useRef<boolean>(false);
@@ -1572,6 +1586,19 @@ export function SimulationCanvas({
   }, [onGamepadStatusChange]);
 
   useEffect(() => {
+    onRequestManualShiftRef.current = onRequestManualShift;
+  }, [onRequestManualShift]);
+
+  useEffect(() => {
+    onWheelStatusChangeRef.current = onWheelStatusChange;
+  }, [onWheelStatusChange]);
+
+  useEffect(() => {
+    wheelConfigRef.current = wheelConfig;
+    inputManagerRef.current?.setWheelConfig(wheelConfig);
+  }, [wheelConfig]);
+
+  useEffect(() => {
     onEditorActionRef.current = onEditorAction;
   }, [onEditorAction]);
 
@@ -1873,9 +1900,13 @@ export function SimulationCanvas({
       onToggleEsp: () => onToggleEspRef.current(),
       onTogglePause: () => onTogglePauseRef.current?.(),
       onCycleShiftMode: (dir) => onCycleShiftModeRef.current?.(dir),
+      onRequestManualShift: () => onRequestManualShiftRef.current?.(),
       onGamepadStatusChange: (status) => onGamepadStatusChangeRef.current?.(status),
+      onWheelStatusChange: (status) => onWheelStatusChangeRef.current?.(status),
       onFirstInteraction: () => audioEngine.unlock(),
     });
+    inputManager.setWheelConfig(wheelConfigRef.current);
+    inputManagerRef.current = inputManager;
     inputManager.attach();
 
     // Acquire WebGL2 safely with multi-attempt fallback before ever dropping to 2D
@@ -3693,6 +3724,7 @@ export function SimulationCanvas({
       window.removeEventListener('keydown', handleEditorKeyDown);
       window.removeEventListener('keyup', handleEditorKeyUp);
       inputManager.detach();
+      inputManagerRef.current = null;
       audioEngine.dispose();
       activeRenderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       activeRenderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);

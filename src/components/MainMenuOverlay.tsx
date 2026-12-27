@@ -14,6 +14,7 @@ import {
   Hammer,
   Map as MapIcon,
   Play,
+  Sliders,
   Star,
   Trophy,
   Upload,
@@ -90,6 +91,8 @@ interface MainMenuOverlayProps {
   ) => { ok: boolean; track?: CustomTrack; error?: string };
   onOpenLeaderboard: (track: CustomTrack) => void;
   onLaunchAcademyLesson: (lessonId: AcademyLessonId) => void;
+  onOpenWheelWizard?: () => void;
+  wheelActive?: boolean;
 }
 
 export function MainMenuOverlay({
@@ -120,6 +123,8 @@ export function MainMenuOverlay({
   onImportJsonText,
   onOpenLeaderboard,
   onLaunchAcademyLesson,
+  onOpenWheelWizard,
+  wheelActive = false,
 }: MainMenuOverlayProps) {
   const [view, setView] = useState<MenuInitialView>(initialView);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState<boolean>(false);
@@ -307,6 +312,25 @@ export function MainMenuOverlay({
             <FlaskConical className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span>Banco Prova Fisica (12 Test + Rulli)</span>
           </button>
+
+          {onOpenWheelWizard && (
+            <button
+              type="button"
+              data-testid="menu-btn-wheel-wizard"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenWheelWizard();
+              }}
+              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
+                wheelActive
+                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/55 text-emerald-200'
+                  : 'bg-[#0f172a]/95 hover:bg-slate-800 border-slate-500/45 text-slate-200'
+              }`}
+            >
+              <Sliders className={`w-3.5 h-3.5 shrink-0 ${wheelActive ? 'text-emerald-300' : 'text-sky-400'}`} />
+              <span>{wheelActive ? 'Volante 1:1 Attivo' : 'Volante & Pedali'}</span>
+            </button>
+          )}
 
           <div className="flex items-center gap-2 rounded-xl bg-[#0f172a]/95 border border-slate-500/30 px-3 py-2 text-xs text-slate-200">
             <Wrench className="w-3.5 h-3.5 text-sky-400 shrink-0" />
@@ -1181,7 +1205,7 @@ export function MainMenuOverlay({
 
       {/* Bottom Controls Hint */}
       <p className="text-xs text-slate-300 text-center max-w-4xl">
-        W/S o Frecce: Gas/Freno (Shift: 50%) · A/D: Sterzo · Spazio: Freno a mano · Pad Xbox/PS: RT/LT gas/freno, Stick sx sterzo, A/✕ freno a mano, Y/△ visuale · C/G/M/H/R/P. Su Xbox Edge attiva Menu ☰ → Usa controlli di gioco.
+        W/S o Frecce: Gas/Freno (Shift: 50%) · A/D: Sterzo · Spazio: Freno a mano · E/Q: Cambio Man · Volante USB 1:1 · Pad Xbox/PS: RT/LT gas/freno, Stick sx sterzo, A/✕ freno a mano, Y/△ visuale · C/G/M/H/R/P. Su Xbox Edge attiva Menu ☰ → Usa controlli di gioco.
       </p>
 
       <PhysicsDiagnosticsModal

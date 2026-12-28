@@ -52,6 +52,8 @@ export interface CompiledTrackStation {
   curvatureRadPerM: number;
   isTightCorner: boolean;
   hasCurbs: boolean;
+  hasLeftCurb?: boolean;
+  hasRightCurb?: boolean;
   hasLeftBarrier: boolean;
   hasRightBarrier: boolean;
   barrierStyle: 'concrete' | 'guardrail' | 'none';
@@ -649,6 +651,105 @@ function smoothWidthProfile(widths: number[], closedLoop: boolean): number[] {
 }
 
 /**
+ * Assigns realistic racing curb flags per side for compiled real-world tracks:
+ * - 'rally': zero curbs.
+ * - 'circuit' / 'track':
+ *     * inside apex along each curve run,
+ *     * outside exit during the final ~45% of each curve run + up to 18m straight runout,
+ *     * pure straights keep zero curbs.
+ */
+export function applyRealisticCurbFlags(
+  stations: CompiledTrackStation[],
+  closedLoop: boolean,
+  scenario: 'circuit' | 'track' | 'rally',
+  windowStep = 3
+): void {
+  const n = stations.length;
+  for (let i = 0; i < n; i++) {
+    stations[i].hasLeftCurb = false;
+    stations[i].hasRightCurb = false;
+    stations[i].hasCurbs = false;
+  }
+  if (scenario === 'rally' || n < 3) return;
+
+  const step = Math.max(1, Math.min(windowStep, Math.floor(n / 4) || 1));
+  const turnSign = new Int8Array(n);
+  for (let i = 0; i < n; i++) {
+    const backIdx = closedLoop ? (i - step + n) % n : Math.max(0, i - step);
+    const fwdIdx = closedLoop ? (i + step) % n : Math.min(n - 1, i + step);
+    const stB = stations[backIdx];
+    const stF = stations[fwdIdx];
+    const crossTurn = stB.tanX * stF.tanZ - stB.tanZ * stF.tanX;
+    if (stations[i].curvatureRadPerM > 0.0085 && Math.abs(crossTurn) > 0.035) {
+      turnSign[i] = crossTurn > 0 ? 1 : -1;
+    }
+  }
+
+  // Pick a rotation origin on a straight station if closedLoop so curves don't split across index 0
+  let origin = 0;
+  if (closedLoop) {
+    for (let i = 0; i < n; i++) {
+      if (turnSign[i] === 0) {
+        origin = i;
+        break;
+      }
+    }
+  }
+
+  const EXIT_RUNOUT_M = 18;
+  let offset = 0;
+  while (offset < n) {
+    const idx = (origin + offset) % n;
+    const sign = turnSign[idx];
+    if (sign === 0) {
+      offset++;
+      continue;
+    }
+    const runIndices: number[] = [];
+    while (offset < n) {
+      const rIdx = (origin + offset) % n;
+      if (turnSign[rIdx] !== sign) break;
+      runIndices.push(rIdx);
+      offset++;
+    }
+
+    const exitStartPos = Math.floor(runIndices.length * 0.55);
+    for (let k = 0; k < runIndices.length; k++) {
+      const s = stations[runIndices[k]];
+      if (sign > 0) {
+        // Right turn: inside apex = RIGHT, outside exit = LEFT
+        s.hasRightCurb = true;
+        if (k >= exitStartPos) s.hasLeftCurb = true;
+      } else {
+        // Left turn: inside apex = LEFT, outside exit = RIGHT
+        s.hasLeftCurb = true;
+        if (k >= exitStartPos) s.hasRightCurb = true;
+      }
+    }
+
+    // Outside exit curb runout onto following straight (~18m)
+    let runoutDist = 0;
+    let prevSt = stations[runIndices[runIndices.length - 1]];
+    for (let stepOut = 1; stepOut < n; stepOut++) {
+      const rawNext = runIndices[runIndices.length - 1] + stepOut;
+      if (!closedLoop && rawNext >= n) break;
+      const nextIdx = rawNext % n;
+      if (turnSign[nextIdx] !== 0) break;
+      const nextSt = stations[nextIdx];
+      runoutDist += Math.hypot(nextSt.x - prevSt.x, nextSt.z - prevSt.z);
+      prevSt = nextSt;
+      if (sign > 0) nextSt.hasLeftCurb = true;
+      else nextSt.hasRightCurb = true;
+      if (runoutDist >= EXIT_RUNOUT_M) break;
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    stations[i].hasCurbs = Boolean(stations[i].hasLeftCurb || stations[i].hasRightCurb);
+  }
+}
+
+/**
  * Compiles RealWorldTrackData into a spatially indexed 3D spline + physics model.
  * Guarantees 1:1 agreement between visual 3D road/terrain/barriers and 240Hz vehicle physics.
  */
@@ -857,13 +958,13 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
     let runoffRightM = 0;
 
     if (scenario === 'circuit') {
-      hasCurbs = true;
+      hasCurbs = false;
       const needsWall = cur.isUrbanZone || cur.isBridge;
       barrierStyle = needsWall ? 'concrete' : 'none';
       hasLeftBarrier = needsWall;
       hasRightBarrier = needsWall;
     } else if (scenario === 'track') {
-      hasCurbs = true;
+      hasCurbs = false;
       barrierStyle = 'concrete';
       runoffLeftM = isTightCorner || curvatureRadPerM > 0.01 ? 7.5 : 3.2;
       runoffRightM = isTightCorner || curvatureRadPerM > 0.01 ? 7.5 : 3.2;
@@ -907,6 +1008,8 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
       curvatureRadPerM,
       isTightCorner,
       hasCurbs,
+      hasLeftCurb: false,
+      hasRightCurb: false,
       hasLeftBarrier,
       hasRightBarrier,
       barrierStyle,
@@ -914,6 +1017,8 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
       runoffRightM,
     });
   }
+
+  applyRealisticCurbFlags(stations, closedLoop, scenario, windowStep);
 
   const closingDist =
     closedLoop && stations.length >= 2
@@ -3252,7 +3357,9 @@ export function sampleCompiledRoadLayerAt(
     }
 
     // Drivable curb apron on circuit/track with smooth height feathering so wheels never hit a curb lip or sand drop
-    if (st0?.hasCurbs && dist <= halfW + 1.25) {
+    const sideHasCurb =
+      signedSide < 0 ? (st0?.hasLeftCurb ?? st0?.hasCurbs) : (st0?.hasRightCurb ?? st0?.hasCurbs);
+    if (sideHasCurb && dist <= halfW + 1.25) {
       const curbT = Math.max(0, Math.min(1, (dist - (halfW + 0.15)) / 0.45));
       const curbLift = 0.015 * curbT * curbT * (3 - 2 * curbT);
       return {

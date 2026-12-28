@@ -244,6 +244,7 @@ import {
   deleteSavedRealWorldTrack,
   hydrateRealWorldTracksFromIndexedDB,
   loadSavedRealWorldTracks,
+  renameRealWorldTrackInStorage,
   saveRealWorldTrackAsync,
 } from './realMaps/realMapStorage';
 import {
@@ -1049,6 +1050,17 @@ export default function App() {
     setActiveRealWorldTrack((prev) => (prev?.id === id ? null : prev));
   }, []);
 
+  const handleRenameRealWorldTrack = useCallback((id: string, newName: string) => {
+    const { list, renamedTrack } = renameRealWorldTrackInStorage(id, newName);
+    setSavedRealWorldTracks(list);
+    if (!renamedTrack) return;
+    setActiveRealWorldTrack((prev) =>
+      prev && prev.id === id
+        ? { ...prev, config: { ...prev.config, name: renamedTrack.config.name } }
+        : prev
+    );
+  }, []);
+
   const handleLaunchRealWorldTimeAttack = useCallback(
     (
       track: RealWorldTrackData,
@@ -1144,6 +1156,28 @@ export default function App() {
 
   const handleLapCompleted = useCallback(
     (payload: LapCompletedPayload) => {
+      if (payload.invalidated) {
+        if (
+          appMode === 'time_attack' ||
+          appMode === 'track_drive' ||
+          appMode === 'real_world_drive'
+        ) {
+          setLapBanner({
+            id: Date.now() + Math.random(),
+            lapNumber: payload.lapNumber,
+            trackName: payload.trackName,
+            lapSec: payload.lapSec,
+            bestLapSec: payload.lapSec,
+            isNewRecord: false,
+            isNewSetupRecord: false,
+            isClosedCircuit: payload.isClosedCircuit,
+            finalGhostDeltaSec: null,
+            invalidated: true,
+            missedCheckpoints: payload.missedCheckpoints ?? 1,
+          });
+        }
+        return;
+      }
       const setupSig = payload.recordedGhost.setupSignature || activeSetupSignature;
       const setupGhostId = getSetupGhostId(
         payload.trackId,
@@ -2983,6 +3017,8 @@ export default function App() {
           onLaunchRealWorldTimeAttack={handleLaunchRealWorldTimeAttack}
           onLaunchRealWorldDrive={handleDriveRealWorldTrack}
           onDeleteRealWorldTrack={handleDeleteRealWorldTrack}
+          onRenameSavedTrack={handleRenameSavedTrack}
+          onRenameRealWorldTrack={handleRenameRealWorldTrack}
           onImportJsonText={handleImportJsonText}
           onOpenLeaderboard={(track) =>
             setLeaderboardTrackTarget(

@@ -221,6 +221,34 @@ export async function saveRealWorldTrackAsync(
   return next;
 }
 
+export function renameRealWorldTrackInStorage(
+  id: string,
+  newName: string
+): { list: RealWorldTrackData[]; renamedTrack: RealWorldTrackData | null } {
+  const cleanName = newName.trim().slice(0, 48);
+  if (!cleanName) {
+    return { list: loadSavedRealWorldTracks(), renamedTrack: null };
+  }
+  let renamedTrack: RealWorldTrackData | null = null;
+  const next = loadSavedRealWorldTracks().map((t) => {
+    if (t.id !== id) return t;
+    renamedTrack = {
+      ...t,
+      config: {
+        ...t.config,
+        name: cleanName,
+      },
+    };
+    return renamedTrack;
+  });
+  if (renamedTrack) {
+    memoryCache = next;
+    writeLocalStorageMirror(next);
+    void idbPutTrack(renamedTrack);
+  }
+  return { list: next, renamedTrack };
+}
+
 export function deleteSavedRealWorldTrack(id: string): RealWorldTrackData[] {
   const next = loadSavedRealWorldTracks().filter((t) => t.id !== id);
   memoryCache = next;

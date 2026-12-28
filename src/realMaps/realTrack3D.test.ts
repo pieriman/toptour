@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { VehiclePhysicsEngine } from '../physics/vehiclePhysics';
-import { DEFAULT_VEHICLE_SETUP, VEHICLE_PRESETS } from '../physics/vehicleConfig';
+import { DEFAULT_VEHICLE_SETUP, TIRE_COMPOUND_PROFILES, VEHICLE_PRESETS } from '../physics/vehicleConfig';
+import { SURFACE_CATALOG } from '../physics/surfaces';
 import {
   ROAD_DECK_Y_OFFSET,
+  buildRoadEdgeLinesGeometry,
   classifyBuildingFacadeStyle,
   computeNonFoldingEdgePoints,
+  computeRealTrackBrakeMarkers,
   computeVisualTerrainVertexY,
   generateAltitudeTreePlacements,
   selectAltitudeTreeArchetype,
@@ -269,8 +272,16 @@ test('Step 2.2 scenario rules: circuit hybrid (urban walls + countryside open cu
     'Circuit urban zones (<35m) must have concrete racing barriers'
   );
   assert.ok(
-    countryStations.every((s) => s.barrierStyle === 'none' && !s.hasLeftBarrier && s.hasCurbs),
-    'Circuit open countryside must remove walls and keep open curbs'
+    countryStations.every((s) => s.barrierStyle === 'none' && !s.hasLeftBarrier),
+    'Circuit open countryside must remove walls'
+  );
+  assert.ok(
+    circuitCompiled.stations.some((s) => s.hasCurbs),
+    'Circuit curves must receive realistic apex/exit curbs'
+  );
+  assert.ok(
+    circuitCompiled.stations.some((s) => !s.hasCurbs),
+    'Circuit pure straights must NOT have continuous curbs'
   );
 
   // 2. Track: removes all urban houses, adds curbs + gravel runoff + outer concrete walls
@@ -279,7 +290,9 @@ test('Step 2.2 scenario rules: circuit hybrid (urban walls + countryside open cu
   );
   assert.equal(trackCompiled.buildings.length, 0, 'Track scenario must remove urban buildings');
   assert.ok(trackCompiled.stations.some((s) => s.runoffRightM >= 3.2));
-  assert.ok(trackCompiled.stations.every((s) => s.barrierStyle === 'concrete' && s.hasCurbs));
+  assert.ok(trackCompiled.stations.every((s) => s.barrierStyle === 'concrete'));
+  assert.ok(trackCompiled.stations.some((s) => s.hasCurbs), 'Track curves must have curbs');
+  assert.ok(trackCompiled.stations.some((s) => !s.hasCurbs), 'Track straights must stay curb-free');
   const runoffSample = sampleCompiledRoadLayerAt(trackCompiled, 7.5, -40, 0);
   assert.equal(runoffSample.surfaceType, 'dirt_mud', 'Track scenario runoff should sample gravel/dirt');
 
@@ -1477,3 +1490,124 @@ test('Dashed white center line renders only on circuit/rally/free_roam dry aspha
   appendDashedCenterLineQuads(dirtSamples, 'rally', dPos, dNorm, dIdx);
   assert.equal(dIdx.length, 0, 'Unpaved dirt roads must emit zero center line quads');
 });
+
+test('v2.9.2: White outer edge lines render on curb-free asphalt in circuit, track, and rally without duplicating curbs', () => {
+  const pts: RealWorldTrackPoint[] = [];
+  // Long straight (z: 0..-120) then tight right curve
+  for (let i = 0; i <= 6; i++) pts.push(makePoint(0, 0, -i * 20, { widthM: 10 }));
+  pts.push(makePoint(18, 0, -142, { widthM: 10 }));
+  pts.push(makePoint(45, 0, -148, { widthM: 10 }));
+  pts.push(makePoint(70, 0, -130, { widthM: 10 }));
+
+  for (const scenario of ['circuit', 'track', 'rally'] as const) {
+    const compiled = compileRealWorldTrack(makeBaseTrack(pts, { scenario }));
+    const edgeGeo = buildRoadEdgeLinesGeometry(compiled);
+    assert.ok(edgeGeo, `Expected edge lines geometry for scenario=${scenario}`);
+    const pos = edgeGeo.getAttribute('position');
+    const idx = edgeGeo.getIndex();
+    assert.ok(pos && pos.count >= 8 && idx && idx.count >= 12);
+
+    // Every triangle normal should point UP (+Y) and contain only finite coordinates
+    for (let t = 0; t < Math.min(idx.count, 36); t += 3) {
+      const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+      const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
+      const bx = pos.getX(b), by = pos.getY(b), bz = pos.getZ(b);
+      const cx = pos.getX(c), cy = pos.getY(c), cz = pos.getZ(c);
+      assert.ok(Number.isFinite(ax) && Number.isFinite(ay) && Number.isFinite(az));
+      const ux = bx - ax, uz = bz - az;
+      const vx = cx - ax, vz = cz - az;
+      const crossY = uz * vx - ux * vz;
+      assert.ok(crossY > 0, `Expected upward triangle winding (+Y) on ${scenario}, got ${crossY}`);
+    }
+
+    // Straight curb-free stations should count strictly more quads in rally (zero curbs anywhere) than circuit/track (curbed corners)
+    if (scenario === 'rally') {
+      const circuitCompiled = compileRealWorldTrack(makeBaseTrack(pts, { scenario: 'circuit' }));
+      const circuitGeo = buildRoadEdgeLinesGeometry(circuitCompiled);
+      assert.ok(
+        circuitGeo && pos.count > circuitGeo.getAttribute('position').count,
+        `Rally (no curbs) should draw more white edge line vertices (${pos.count}) than circuit (${circuitGeo?.getAttribute('position').count})`
+      );
+    }
+
+    // Edge lines must NOT be emitted inside fully curbed sides
+    const curbedStations = compiled.stations.filter((s) => s.hasLeftCurb && s.hasRightCurb);
+    for (const st of curbedStations) {
+      for (let v = 0; v < pos.count; v++) {
+        const d = Math.hypot(pos.getX(v) - st.x, pos.getZ(v) - st.z);
+        assert.ok(
+          d > st.halfW * 0.4,
+          `Edge line vertex unexpectedly close to curbed centerline in ${scenario}`
+        );
+      }
+    }
+  }
+
+  // Unpaved dirt track emits zero white edge lines
+  const dirtPts = [
+    makePoint(0, 0, 0, { surface: 'dirt_mud', widthM: 9 }),
+    makePoint(0, 0, -40, { surface: 'dirt_mud', widthM: 9 }),
+    makePoint(0, 0, -80, { surface: 'dirt_mud', widthM: 9 }),
+  ];
+  const dirtCompiled = compileRealWorldTrack(makeBaseTrack(dirtPts, { scenario: 'rally' }));
+  assert.equal(buildRoadEdgeLinesGeometry(dirtCompiled), null);
+});
+
+test('v2.9.2: Brake markers 200/150/100/50m appear on the outside of turns only when straight >= 200m', () => {
+  const buildStraightIntoRightTurn = (straightLenM: number): RealWorldTrackPoint[] => {
+    const pts: RealWorldTrackPoint[] = [];
+    const steps = Math.ceil(straightLenM / 20);
+    for (let i = 0; i <= steps; i++) {
+      pts.push(makePoint(0, 0, -Math.min(i * 20, straightLenM), { widthM: 10 }));
+    }
+    const zEnd = -straightLenM;
+    pts.push(makePoint(18, 0, zEnd - 24, { widthM: 10 }));
+    pts.push(makePoint(48, 0, zEnd - 30, { widthM: 10 }));
+    pts.push(makePoint(76, 0, zEnd - 12, { widthM: 10 }));
+    return pts;
+  };
+
+  // Long straight (260m) -> all four [200, 150, 100, 50] boards on the OUTSIDE (left, side === -1) in all 3 scenarios
+  const longPts = buildStraightIntoRightTurn(260);
+  for (const scenario of ['circuit', 'track', 'rally'] as const) {
+    const compiled = compileRealWorldTrack(makeBaseTrack(longPts, { scenario }));
+    const boards = computeRealTrackBrakeMarkers(compiled);
+    assert.deepEqual(
+      boards.map((b) => b.distanceM),
+      [200, 150, 100, 50],
+      `Expected [200, 150, 100, 50] boards for 260m straight in ${scenario}`
+    );
+    for (const b of boards) {
+      assert.equal(b.side, -1, `Right turn boards in ${scenario} should sit on the left (outside)`);
+      assert.ok(b.x < -5.5, `Expected board outside left road edge, got x=${b.x.toFixed(2)}`);
+      // Facing back toward oncoming traffic (+Z): local front +Z rotated by yawRad gives (sin(yaw), cos(yaw))
+      assert.ok(Math.cos(b.yawRad) > 0.9, `Expected board facing oncoming traffic (+Z), yaw=${b.yawRad}`);
+      assert.ok(Number.isFinite(b.groundY));
+    }
+  }
+
+  // Short straight (140m < 200m) -> zero brake boards
+  const shortPts = buildStraightIntoRightTurn(140);
+  for (const scenario of ['circuit', 'track', 'rally'] as const) {
+    const compiled = compileRealWorldTrack(makeBaseTrack(shortPts, { scenario }));
+    const boards = computeRealTrackBrakeMarkers(compiled);
+    assert.equal(boards.length, 0, `140m straight in ${scenario} must emit zero braking boards`);
+  }
+});
+
+test('v2.9.2: Grass grip and rolling resistance reduce snap-spins while staying meaningfully below dry asphalt', () => {
+  const dryAsphalt = SURFACE_CATALOG.dry_asphalt.levels[2];
+  const grassDry = SURFACE_CATALOG.grass.levels[1];
+  const grassWet = SURFACE_CATALOG.grass.levels[2];
+  const grassSoaked = SURFACE_CATALOG.grass.levels[3];
+
+  assert.equal(grassDry.peakGripMu, 0.76);
+  assert.equal(grassDry.rollingResistanceCoeff, 0.038);
+  assert.equal(grassWet.peakGripMu, 0.56);
+  assert.equal(grassSoaked.peakGripMu, 0.42);
+  assert.ok(grassDry.peakGripMu < dryAsphalt.peakGripMu * 0.75, 'Grass must remain clearly slipperier than dry asphalt');
+  assert.ok(grassWet.peakGripMu < grassDry.peakGripMu && grassSoaked.peakGripMu < grassWet.peakGripMu);
+  assert.ok(grassDry.rollingResistanceCoeff < 0.05, 'Dry grass rolling drag must not violently snatch one wheel');
+  assert.equal(TIRE_COMPOUND_PROFILES.slick.gripBySurface.grass, 0.85);
+});
+

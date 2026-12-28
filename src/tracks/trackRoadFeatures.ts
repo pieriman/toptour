@@ -266,9 +266,25 @@ export function getBlockCurbCoverage(
 
   const turn = getBlockTurnDirection(block);
   if (turn !== 0) {
+    if (block.type === 'chicane_s') {
+      return {
+        left: { uStart: 0, uEnd: 1 },
+        right: { uStart: 0, uEnd: 1 },
+      };
+    }
+    // Realistic circuit curbing: full curb on the inside apex, exit-only curb on the outside
+    // (the following straight adds the short outside runout curb).
+    if (turn > 0) {
+      // Right turn (+1): inside apex = RIGHT, outside exit = LEFT
+      return {
+        left: { uStart: 0.5, uEnd: 1 },
+        right: { uStart: 0, uEnd: 1 },
+      };
+    }
+    // Left turn (-1): inside apex = LEFT, outside exit = RIGHT
     return {
       left: { uStart: 0, uEnd: 1 },
-      right: { uStart: 0, uEnd: 1 },
+      right: { uStart: 0.5, uEnd: 1 },
     };
   }
 

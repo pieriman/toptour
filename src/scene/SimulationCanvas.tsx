@@ -81,8 +81,10 @@ import {
   computeLiveGhostDeltaSec,
   estimateTrackProgressM,
   evaluateGateCrossing,
+  evaluateGateInsideCut,
   extractGhostVehicleDims,
   formatSetupGhostLabel,
+  getFlyingLapStartPose,
   interpolateGhostPose,
   isGhostMatchingTrack,
   type GhostRecording,
@@ -201,6 +203,8 @@ export interface LapCompletedPayload {
   trackLayoutHash: string;
   isClosedCircuit: boolean;
   recordedGhost: GhostRecording;
+  invalidated?: boolean;
+  missedCheckpoints?: number;
 }
 
 interface SimulationCanvasProps {
@@ -644,6 +648,9 @@ export function SimulationCanvas({
     lastLapSec: number | null;
     lastLapWasRecord: boolean;
     nextCheckpointIdx: number;
+    lapInvalidated: boolean;
+    missedCheckpoints: number;
+    awaitingFlyingStart: boolean;
     trackProgressM: number;
     prevPos: { x: number; y: number; z: number } | null;
     samples: GhostSample[];
@@ -663,6 +670,9 @@ export function SimulationCanvas({
     lastLapSec: null,
     lastLapWasRecord: false,
     nextCheckpointIdx: 0,
+    lapInvalidated: false,
+    missedCheckpoints: 0,
+    awaitingFlyingStart: false,
     trackProgressM: 0,
     prevPos: null,
     samples: [],
@@ -708,7 +718,13 @@ export function SimulationCanvas({
       absoluteGhostDeltaSec,
       setupGhostDeltaSec,
       activeGhostLabel: activeGhostRef.current?.setupLabel ?? null,
-      canSaveGhost: rt.samples.length >= 2 || rt.completedSamples.length >= 2,
+      canSaveGhost:
+        !rt.lapInvalidated &&
+        !rt.awaitingFlyingStart &&
+        (rt.samples.length >= 2 || rt.completedSamples.length >= 2),
+      lapInvalidated: rt.lapInvalidated,
+      missedCheckpoints: rt.missedCheckpoints,
+      awaitingFlyingStart: rt.awaitingFlyingStart,
       ghostWorldPos: latestGhostWorldPosRef.current,
     });
   };
@@ -716,7 +732,8 @@ export function SimulationCanvas({
   const resetRaceCycle = (
     mode: AppMode,
     launchState: 'staging' | 'countdown_and_race' | 'running_next_lap' | 'finished',
-    keepLapNumber = false
+    keepLapNumber = false,
+    awaitingFlyingStart = false
   ) => {
     const rt = raceRuntimeRef.current;
     rt.countdownElapsedSec = 0;
@@ -733,6 +750,9 @@ export function SimulationCanvas({
     }
     rt.lapElapsedSec = 0;
     rt.nextCheckpointIdx = 0;
+    rt.lapInvalidated = false;
+    rt.missedCheckpoints = 0;
+    rt.awaitingFlyingStart = awaitingFlyingStart;
     rt.trackProgressM = 0;
     rt.prevPos = null;
     rt.samples = [];
@@ -957,6 +977,12 @@ export function SimulationCanvas({
         cam.updateProjectionMatrix();
       }
     }
+    let rwPlan: TrackCheckpointsPlan | null = null;
+    if (compiled) {
+      rwPlan = buildRealTrackCheckpoints(compiled);
+      racePlanRef.current = rwPlan;
+      checkpointGatesRigRef.current?.setPlan(rwPlan);
+    }
     if (physics && compiled) {
       physics.setTrack(null);
       physics.setCustomGroundSampler(
@@ -970,19 +996,21 @@ export function SimulationCanvas({
       );
       if (resetCar) {
         snapChaseCamRef.current = true;
-        physics.reset(
-          compiled.spawnPose.x,
-          compiled.spawnPose.z,
-          compiled.spawnPose.yawRad,
-          compiled.spawnPose.y
-        );
+        if (appModeRef.current === 'time_attack' && rwPlan?.isClosedCircuit && rwPlan.totalLengthM >= 150) {
+          const flyPose = getFlyingLapStartPose(rwPlan, 105);
+          physics.reset(flyPose.x, flyPose.z, flyPose.yawRad, flyPose.y);
+        } else {
+          physics.reset(
+            compiled.spawnPose.x,
+            compiled.spawnPose.z,
+            compiled.spawnPose.yawRad,
+            compiled.spawnPose.y
+          );
+        }
       }
       vehicleRigRef.current?.updateFromTelemetry(physics.getTelemetrySnapshot(), false);
     }
     if (compiled) {
-      const rwPlan = buildRealTrackCheckpoints(compiled);
-      racePlanRef.current = rwPlan;
-      checkpointGatesRigRef.current?.setPlan(rwPlan);
       const sp = compiled.spawnPose;
       onRealTrackNavUpdateRef.current?.(
         queryRealTrackNavigationAt(compiled, sp.x, sp.z, sp.yawRad)
@@ -1087,10 +1115,16 @@ export function SimulationCanvas({
         onRealTrackNavUpdateRef.current?.(null);
         physics.setCustomGroundSampler(null);
         physics.setTrack(customTrackRef.current);
-        physics.resetToTrackStart();
         const plan = buildTrackCheckpoints(customTrackRef.current);
         racePlanRef.current = plan;
         checkpointGatesRigRef.current?.setPlan(plan);
+        if (appMode === 'time_attack' && plan.isClosedCircuit && plan.totalLengthM >= 150) {
+          const flyPose = getFlyingLapStartPose(plan, 105);
+          snapChaseCamRef.current = true;
+          physics.reset(flyPose.x, flyPose.z, flyPose.yawRad, flyPose.y);
+        } else {
+          physics.resetToTrackStart();
+        }
       } else if (appMode === 'track_editor') {
         onRealTrackNavUpdateRef.current?.(null);
         physics.setCustomGroundSampler(null);
@@ -1100,7 +1134,11 @@ export function SimulationCanvas({
         orbitTargetResetRef.current = { x: sp.x, y: sp.y, z: sp.z };
       }
       vehicleRigRef.current?.updateFromTelemetry(physics.getTelemetrySnapshot(), false);
-      resetRaceCycle(appMode, timeAttackLaunchStateRef.current, false);
+      const shouldAwaitFlying =
+        appMode === 'time_attack' &&
+        racePlanRef.current.isClosedCircuit &&
+        racePlanRef.current.totalLengthM >= 150;
+      resetRaceCycle(appMode, timeAttackLaunchStateRef.current, false, shouldAwaitFlying);
       consumptionNonceRef.current += 1;
       lastAvgConsumptionRef.current = null;
       onAvgConsumptionRef.current?.(null);
@@ -1446,14 +1484,24 @@ export function SimulationCanvas({
       physicsRef.current.setTrack(customTrack);
       if (appModeRef.current === 'track_editor' || appModeRef.current === 'time_attack') {
         if (layoutChanged || trackIdChanged) {
-          physicsRef.current.resetToTrackStart();
-          resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false);
+          const isFlying =
+            appModeRef.current === 'time_attack' &&
+            plan.isClosedCircuit &&
+            plan.totalLengthM >= 150;
+          if (isFlying) {
+            const flyPose = getFlyingLapStartPose(plan, 105);
+            snapChaseCamRef.current = true;
+            physicsRef.current.reset(flyPose.x, flyPose.z, flyPose.yawRad, flyPose.y);
+          } else {
+            physicsRef.current.resetToTrackStart();
+          }
+          resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false, isFlying);
         }
       } else if (layoutChanged) {
-        resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false);
+        resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false, false);
       }
     } else if (layoutChanged) {
-      resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false);
+      resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false, false);
     }
 
     if (appModeRef.current === 'track_editor' && !suspendLoopRef.current) {
@@ -1666,12 +1714,22 @@ export function SimulationCanvas({
           applyRealWorldTrackSession(realWorldTrackRef.current, true);
         } else {
           physicsRef.current.setTrack(customTrackRef.current);
-          physicsRef.current.resetToTrackStart();
           const plan = buildTrackCheckpoints(customTrackRef.current);
           racePlanRef.current = plan;
           checkpointGatesRigRef.current?.setPlan(plan);
+          if (appModeRef.current === 'time_attack' && plan.isClosedCircuit && plan.totalLengthM >= 150) {
+            const flyPose = getFlyingLapStartPose(plan, 105);
+            snapChaseCamRef.current = true;
+            physicsRef.current.reset(flyPose.x, flyPose.z, flyPose.yawRad, flyPose.y);
+          } else {
+            physicsRef.current.resetToTrackStart();
+          }
         }
-        resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false);
+        const shouldAwaitFlying =
+          appModeRef.current === 'time_attack' &&
+          racePlanRef.current.isClosedCircuit &&
+          racePlanRef.current.totalLengthM >= 150;
+        resetRaceCycle(appModeRef.current, timeAttackLaunchStateRef.current, false, shouldAwaitFlying);
         consumptionNonceRef.current += 1;
         lastAvgConsumptionRef.current = null;
         onAvgConsumptionRef.current?.(null);
@@ -1735,8 +1793,19 @@ export function SimulationCanvas({
         isUsingRealWorldMode(appModeRef.current, realWorldTrackRef.current) &&
         realTrackCompiledRef.current
       ) {
-        const sp = realTrackCompiledRef.current.spawnPose;
-        physicsRef.current.reset(sp.x, sp.z, sp.yawRad, sp.y);
+        const activePlan = racePlanRef.current;
+        const isFlying =
+          appModeRef.current === 'time_attack' &&
+          activePlan.isClosedCircuit &&
+          activePlan.totalLengthM >= 150;
+        if (isFlying) {
+          const flyPose = getFlyingLapStartPose(activePlan, 105);
+          snapChaseCamRef.current = true;
+          physicsRef.current.reset(flyPose.x, flyPose.z, flyPose.yawRad, flyPose.y);
+        } else {
+          const sp = realTrackCompiledRef.current.spawnPose;
+          physicsRef.current.reset(sp.x, sp.z, sp.yawRad, sp.y);
+        }
         if (
           appModeRef.current === 'time_attack' ||
           appModeRef.current === 'track_drive' ||
@@ -1745,7 +1814,8 @@ export function SimulationCanvas({
           resetRaceCycle(
             appModeRef.current,
             appModeRef.current === 'time_attack' ? 'countdown_and_race' : timeAttackLaunchStateRef.current,
-            false
+            false,
+            isFlying
           );
         }
       } else if (
@@ -1759,11 +1829,23 @@ export function SimulationCanvas({
           physicsRef.current.reset(pose.x, pose.z, pose.yawRad, pose.y + 0.05);
         }
       } else if (appModeRef.current === 'track_drive' || appModeRef.current === 'time_attack') {
-        physicsRef.current.resetToTrackStart();
+        const activePlan = racePlanRef.current;
+        const isFlying =
+          appModeRef.current === 'time_attack' &&
+          activePlan.isClosedCircuit &&
+          activePlan.totalLengthM >= 150;
+        if (isFlying) {
+          const flyPose = getFlyingLapStartPose(activePlan, 105);
+          snapChaseCamRef.current = true;
+          physicsRef.current.reset(flyPose.x, flyPose.z, flyPose.yawRad, flyPose.y);
+        } else {
+          physicsRef.current.resetToTrackStart();
+        }
         resetRaceCycle(
           appModeRef.current,
           appModeRef.current === 'time_attack' ? 'countdown_and_race' : timeAttackLaunchStateRef.current,
-          false
+          false,
+          isFlying
         );
       } else {
         physicsRef.current.reset(0, 42, 0, 0);
@@ -3090,58 +3172,75 @@ export function SimulationCanvas({
           rt.phase === 'running' && (isTimeAttack || rt.freeDriveStarted || isConnectedTrackTiming);
 
         if (isActivelyTiming) {
-          rt.lapElapsedSec += dt;
           const currPos = { x: telemetry.posX, y: telemetry.posY, z: telemetry.posZ };
 
-          // 1. Estimate smooth centerline track progress (m)
-          rt.trackProgressM = estimateTrackProgressM(
-            plan,
-            rt.nextCheckpointIdx,
-            currPos,
-            rt.trackProgressM
-          );
+          // Flying-lap approach (car spawned ~105m behind Start/Finish line):
+          // hold stopwatch at 00:00.00 until the car crosses the Start/Finish line at speed.
+          if (rt.awaitingFlyingStart) {
+            const finishGate = plan.gates[plan.gates.length - 1];
+            if (rt.prevPos && finishGate && evaluateGateCrossing(rt.prevPos, currPos, finishGate)) {
+              rt.awaitingFlyingStart = false;
+              rt.lapElapsedSec = 0;
+              rt.nextCheckpointIdx = 0;
+              rt.lapInvalidated = false;
+              rt.missedCheckpoints = 0;
+              rt.trackProgressM = 0;
+              rt.samples = [];
+              rt.lastSampleTimeSec = -1;
+              forceEmitRaceState = true;
+            }
+            rt.prevPos = currPos;
+          } else {
+            rt.lapElapsedSec += dt;
 
-          // 2. Record 20 Hz Ghost Sample
-          if (rt.lastSampleTimeSec < 0 || rt.lapElapsedSec - rt.lastSampleTimeSec >= GHOST_SAMPLE_INTERVAL_SEC) {
-            rt.lastSampleTimeSec = rt.lapElapsedSec;
-            rt.samples.push({
-              t: rt.lapElapsedSec,
-              d: rt.trackProgressM,
-              x: vehicleRig.chassisGroup.position.x,
-              y: vehicleRig.chassisGroup.position.y,
-              z: vehicleRig.chassisGroup.position.z,
-              qx: vehicleRig.chassisGroup.quaternion.x,
-              qy: vehicleRig.chassisGroup.quaternion.y,
-              qz: vehicleRig.chassisGroup.quaternion.z,
-              qw: vehicleRig.chassisGroup.quaternion.w,
-              steer: telemetry.frontSteerAngleRad,
-            });
-          }
+            // 1. Estimate smooth centerline track progress (m)
+            rt.trackProgressM = estimateTrackProgressM(
+              plan,
+              rt.nextCheckpointIdx,
+              currPos,
+              rt.trackProgressM
+            );
 
-          // 3. Evaluate sequential anti-cut Checkpoint Gate crossing
-          if (rt.prevPos && plan.gates.length > 0 && rt.nextCheckpointIdx < plan.gates.length) {
-            const targetGate = plan.gates[rt.nextCheckpointIdx];
-            if (evaluateGateCrossing(rt.prevPos, currPos, targetGate)) {
-              if (targetGate.isFinish) {
-                // Capture exact final sample at Finish Line
+            // 2. Record 20 Hz Ghost Sample
+            if (rt.lastSampleTimeSec < 0 || rt.lapElapsedSec - rt.lastSampleTimeSec >= GHOST_SAMPLE_INTERVAL_SEC) {
+              rt.lastSampleTimeSec = rt.lapElapsedSec;
+              rt.samples.push({
+                t: rt.lapElapsedSec,
+                d: rt.trackProgressM,
+                x: vehicleRig.chassisGroup.position.x,
+                y: vehicleRig.chassisGroup.position.y,
+                z: vehicleRig.chassisGroup.position.z,
+                qx: vehicleRig.chassisGroup.quaternion.x,
+                qy: vehicleRig.chassisGroup.quaternion.y,
+                qz: vehicleRig.chassisGroup.quaternion.z,
+                qw: vehicleRig.chassisGroup.quaternion.w,
+                steer: telemetry.frontSteerAngleRad,
+              });
+            }
+
+            // 3. Evaluate sequential anti-cut Checkpoint Gate crossing (with inside-cut & safe skip detection)
+            if (rt.prevPos && plan.gates.length > 0 && rt.nextCheckpointIdx < plan.gates.length) {
+              const completeLapPass = (isInvalidLap: boolean) => {
                 const finalTimeSec = rt.lapElapsedSec;
                 const completedLapNum = rt.lapNumber;
                 const finalDistM = plan.totalLengthM;
-                const finalSamples = [
-                  ...rt.samples,
-                  {
-                    t: finalTimeSec,
-                    d: finalDistM,
-                    x: vehicleRig.chassisGroup.position.x,
-                    y: vehicleRig.chassisGroup.position.y,
-                    z: vehicleRig.chassisGroup.position.z,
-                    qx: vehicleRig.chassisGroup.quaternion.x,
-                    qy: vehicleRig.chassisGroup.quaternion.y,
-                    qz: vehicleRig.chassisGroup.quaternion.z,
-                    qw: vehicleRig.chassisGroup.quaternion.w,
-                    steer: telemetry.frontSteerAngleRad,
-                  },
-                ];
+                const finalSamples = isInvalidLap
+                  ? []
+                  : [
+                      ...rt.samples,
+                      {
+                        t: finalTimeSec,
+                        d: finalDistM,
+                        x: vehicleRig.chassisGroup.position.x,
+                        y: vehicleRig.chassisGroup.position.y,
+                        z: vehicleRig.chassisGroup.position.z,
+                        qx: vehicleRig.chassisGroup.quaternion.x,
+                        qy: vehicleRig.chassisGroup.quaternion.y,
+                        qz: vehicleRig.chassisGroup.quaternion.z,
+                        qw: vehicleRig.chassisGroup.quaternion.w,
+                        steer: telemetry.frontSteerAngleRad,
+                      },
+                    ];
                 const setupSig = computeSetupSignature(vehicleSetupRef.current);
                 const activeRealId = rwCompiled
                   ? rwCompiled.source.id
@@ -3166,17 +3265,22 @@ export function SimulationCanvas({
                   vehicleDims: extractGhostVehicleDims(vehicleSetupRef.current),
                   samples: finalSamples,
                 };
-                rt.completedSamples = finalSamples;
-                rt.completedDurationSec = finalTimeSec;
-                rt.completedDistanceM = finalDistM;
-                rt.completedSetupLabel = completedGhost.setupLabel;
-                rt.completedDims = completedGhost.vehicleDims;
 
-                const prevBest = bestLapSecForTrackRef.current;
-                rt.lastLapSec = finalTimeSec;
-                rt.lastLapWasRecord = prevBest === null || finalTimeSec < prevBest;
-                if (rt.lastLapWasRecord) {
-                  bestLapSecForTrackRef.current = finalTimeSec;
+                if (!isInvalidLap) {
+                  rt.completedSamples = finalSamples;
+                  rt.completedDurationSec = finalTimeSec;
+                  rt.completedDistanceM = finalDistM;
+                  rt.completedSetupLabel = completedGhost.setupLabel;
+                  rt.completedDims = completedGhost.vehicleDims;
+
+                  const prevBest = bestLapSecForTrackRef.current;
+                  rt.lastLapSec = finalTimeSec;
+                  rt.lastLapWasRecord = prevBest === null || finalTimeSec < prevBest;
+                  if (rt.lastLapWasRecord) {
+                    bestLapSecForTrackRef.current = finalTimeSec;
+                  }
+                } else {
+                  rt.lastLapWasRecord = false;
                 }
 
                 onLapCompletedRef.current?.({
@@ -3187,13 +3291,18 @@ export function SimulationCanvas({
                   trackLayoutHash: plan.trackLayoutHash,
                   isClosedCircuit: plan.isClosedCircuit,
                   recordedGhost: completedGhost,
+                  invalidated: isInvalidLap,
+                  missedCheckpoints: isInvalidLap ? Math.max(1, rt.missedCheckpoints) : 0,
                 });
 
                 if (plan.isClosedCircuit) {
-                  // Seamless continuous flying laps: never stop car, reset lap timer & Ghost sync to 0
+                  // Always restart stopwatch cleanly on closed circuits — even after an invalidated lap!
                   rt.lapNumber += 1;
                   rt.lapElapsedSec = 0;
                   rt.nextCheckpointIdx = 0;
+                  rt.lapInvalidated = false;
+                  rt.missedCheckpoints = 0;
+                  rt.awaitingFlyingStart = false;
                   rt.trackProgressM = 0;
                   rt.samples = [];
                   rt.lastSampleTimeSec = -1;
@@ -3205,21 +3314,84 @@ export function SimulationCanvas({
                   rt.nextCheckpointIdx = plan.gates.length;
                 }
                 forceEmitRaceState = true;
-              } else {
+              };
+
+              const targetGate = plan.gates[rt.nextCheckpointIdx];
+              const intermediateCount = Math.max(0, plan.gates.length - 1);
+              const canTriggerFinishSkip =
+                rt.nextCheckpointIdx >= Math.max(1, Math.floor(intermediateCount * 0.5)) &&
+                rt.trackProgressM >= plan.totalLengthM * 0.45 &&
+                rt.lapElapsedSec >= 3.0;
+
+              if (evaluateGateCrossing(rt.prevPos, currPos, targetGate)) {
+                if (targetGate.isFinish) {
+                  completeLapPass(rt.lapInvalidated);
+                } else {
+                  rt.nextCheckpointIdx += 1;
+                  forceEmitRaceState = true;
+                }
+              } else if (
+                !targetGate.isFinish &&
+                rt.lapElapsedSec >= 1.0 &&
+                (rt.nextCheckpointIdx > 0 || rt.trackProgressM > 10) &&
+                evaluateGateInsideCut(rt.prevPos, currPos, targetGate)
+              ) {
+                // Car cut strictly past the inside apex of the current corner checkpoint:
+                // invalidate lap & advance so the NEXT checkpoint turns translucent RED.
+                rt.lapInvalidated = true;
+                rt.missedCheckpoints += 1;
                 rt.nextCheckpointIdx += 1;
                 forceEmitRaceState = true;
+              } else {
+                // Bounded skip-ahead check: only look up to 2 intermediate gates ahead so crossing
+                // the start/finish line at lap start (or overlapping legs on a figure-8) NEVER
+                // falsely invalidates the lap.
+                const maxIntermediateIdx = Math.min(plan.gates.length - 2, rt.nextCheckpointIdx + 2);
+                let handledSkip = false;
+                for (let j = rt.nextCheckpointIdx + 1; j <= maxIntermediateIdx; j++) {
+                  const laterGate = plan.gates[j];
+                  if (evaluateGateCrossing(rt.prevPos, currPos, laterGate)) {
+                    rt.lapInvalidated = true;
+                    rt.missedCheckpoints += j - rt.nextCheckpointIdx;
+                    rt.nextCheckpointIdx = j + 1;
+                    forceEmitRaceState = true;
+                    handledSkip = true;
+                    break;
+                  }
+                }
+                if (!handledSkip && canTriggerFinishSkip) {
+                  const finishGate = plan.gates[plan.gates.length - 1];
+                  if (
+                    finishGate &&
+                    finishGate.isFinish &&
+                    evaluateGateCrossing(rt.prevPos, currPos, finishGate)
+                  ) {
+                    rt.lapInvalidated = true;
+                    rt.missedCheckpoints += Math.max(
+                      1,
+                      plan.gates.length - 1 - rt.nextCheckpointIdx
+                    );
+                    completeLapPass(true);
+                  }
+                }
               }
             }
+            rt.prevPos = currPos;
           }
-          rt.prevPos = currPos;
         }
       }
 
       // Update 3D Checkpoint Gates & 60 Hz Ghost playback
+      // During the 105m flying-lap launch run, highlight the Start/Finish checkered arch ahead.
+      const displayedGateIdx =
+        rt.awaitingFlyingStart && plan.gates.length > 0
+          ? plan.gates.length - 1
+          : rt.nextCheckpointIdx;
       checkpointGatesRig.updateProgress(
-        rt.nextCheckpointIdx,
+        displayedGateIdx,
         simActiveRef.current && isTimeAttack && !isShowroomOrbit,
-        rt.lapElapsedSec + rt.countdownElapsedSec
+        rt.lapElapsedSec + rt.countdownElapsedSec,
+        rt.awaitingFlyingStart ? false : rt.lapInvalidated
       );
 
       if (showGhostMesh && activeGhostRef.current) {

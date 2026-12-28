@@ -320,12 +320,27 @@ export function buildRealTrackCheckpoints(
   }
 
   const makeGate = (idx: number, stationIdx: number, isFinish: boolean): TrackCheckpointGate => {
-    const st = stations[Math.max(0, Math.min(stations.length - 1, stationIdx))];
+    const clampedIdx = Math.max(0, Math.min(stations.length - 1, stationIdx));
+    const st = stations[clampedIdx];
     const fLen = Math.hypot(st.tanX, st.tanZ) || 1;
     const fx = st.tanX / fLen;
     const fz = st.tanZ / fLen;
     const rx = -fz;
     const rz = fx;
+    let insideSide: -1 | 1 | 0 = 0;
+    if (!isFinish && stations.length >= 6) {
+      const span = 4;
+      const n = stations.length;
+      const prevSt = compiled.closedLoop
+        ? stations[(clampedIdx - span + n) % n]
+        : stations[Math.max(0, clampedIdx - span)];
+      const nextSt = compiled.closedLoop
+        ? stations[(clampedIdx + span) % n]
+        : stations[Math.min(n - 1, clampedIdx + span)];
+      const crossTurn = prevSt.tanX * nextSt.tanZ - prevSt.tanZ * nextSt.tanX;
+      if (crossTurn > 0.08) insideSide = 1;
+      else if (crossTurn < -0.08) insideSide = -1;
+    }
     return {
       index: idx,
       blockId: `rw_st_${stationIdx}`,
@@ -339,6 +354,7 @@ export function buildRealTrackCheckpoints(
       halfWidthM: Math.max(5.5, st.halfW + 1.8),
       distanceM: st.arcM,
       isFinish,
+      insideSide: isFinish ? undefined : insideSide,
     };
   };
 

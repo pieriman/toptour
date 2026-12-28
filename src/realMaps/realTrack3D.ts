@@ -47,6 +47,10 @@ import {
   type StreetLampRigRefs,
   type TreeArchetype,
 } from './realWorldVisuals';
+import {
+  BRAKE_MARKER_DISTANCES_M,
+  type BrakeMarkerPlacement,
+} from '../tracks/trackRoadFeatures';
 
 export { selectAltitudeTreeArchetype, type AltitudeTreePlacement, type TreeArchetype };
 
@@ -439,15 +443,18 @@ function buildCurbsGeometry(compiled: CompiledRealWorldTrack): THREE.BufferGeome
   };
 
   // Precompute visibility mask so curb ends abutting a skipped segment taper smoothly flush to road level
+  const sideHasCurb = (st: CompiledTrackStation, sideVal: number): boolean =>
+    sideVal < 0 ? Boolean(st.hasLeftCurb ?? st.hasCurbs) : Boolean(st.hasRightCurb ?? st.hasCurbs);
+
   const emitMask = new Uint8Array(segCount * 2);
   for (let i = 0; i < segCount; i++) {
     const s0 = stations[i];
     const nextIdx = (i + 1) % n;
     const s1 = stations[nextIdx];
-    if (!s0.hasCurbs && !s1.hasCurbs) continue;
     const midY = (s0.y + s1.y) * 0.5;
     for (let si = 0; si < 2; si++) {
       const side = si === 0 ? -1 : 1;
+      if (!sideHasCurb(s0, side) && !sideHasCurb(s1, side)) continue;
       const p0i = side < 0 ? leftInner[i] : rightInner[i];
       const p0o = side < 0 ? leftOuter[i] : rightOuter[i];
       const p1i = side < 0 ? leftInner[nextIdx] : rightInner[nextIdx];
@@ -462,7 +469,7 @@ function buildCurbsGeometry(compiled: CompiledRealWorldTrack): THREE.BufferGeome
     const s0 = stations[i];
     const nextIdx = (i + 1) % n;
     const s1 = stations[nextIdx];
-    if (!s0.hasCurbs && !s1.hasCurbs) continue;
+    if (!emitMask[i * 2] && !emitMask[i * 2 + 1]) continue;
 
     const arc0 = s0.arcM;
     const arc1 = i + 1 < n ? s1.arcM : compiled.totalLengthM;
@@ -516,6 +523,330 @@ function buildCurbsGeometry(compiled: CompiledRealWorldTrack): THREE.BufferGeome
   geom.setIndex(indices);
   geom.computeVertexNormals();
   return geom;
+}
+
+/**
+ * Builds crisp white outer edge lines separating asphalt from off-road whenever a side has NO curb
+ * (all asphalt straights in 'circuit' & 'track', and full asphalt sides in 'rally').
+ */
+export function buildRoadEdgeLinesGeometry(
+  compiled: CompiledRealWorldTrack
+): THREE.BufferGeometry | null {
+  const stations = compiled.stations;
+  const n = stations.length;
+  const segCount = compiled.closedLoop ? n : n - 1;
+  if (segCount < 1) return null;
+
+  const sideHasCurb = (st: CompiledTrackStation, sideVal: number): boolean =>
+    sideVal < 0 ? Boolean(st.hasLeftCurb ?? st.hasCurbs) : Boolean(st.hasRightCurb ?? st.hasCurbs);
+
+  const LINE_W = 0.19;
+  const EDGE_INSET = 0.08;
+  const LINE_Y = ROAD_DECK_Y_OFFSET + 0.019;
+
+  const leftOuter = computeNonFoldingEdgePoints(compiled, -1, (s) => Math.max(0.5, s.halfW - EDGE_INSET));
+  const leftInner = computeNonFoldingEdgePoints(compiled, -1, (s) => Math.max(0.3, s.halfW - EDGE_INSET - LINE_W));
+  const rightOuter = computeNonFoldingEdgePoints(compiled, 1, (s) => Math.max(0.5, s.halfW - EDGE_INSET));
+  const rightInner = computeNonFoldingEdgePoints(compiled, 1, (s) => Math.max(0.3, s.halfW - EDGE_INSET - LINE_W));
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  let vertBase = 0;
+
+  const isEdgeInsideOtherRoad = (
+    segIdx: number,
+    midY: number,
+    px: number,
+    pz: number
+  ): boolean => {
+    const cx = Math.floor(px / 32);
+    const cz = Math.floor(pz / 32);
+    for (let dxC = -1; dxC <= 1; dxC++) {
+      for (let dzC = -1; dzC <= 1; dzC++) {
+        const key = (cx + dxC + 512) * 2048 + (cz + dzC + 512);
+        const list = compiled.roadGrid.get(key);
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const otherIdx = list[k];
+          const diff = compiled.closedLoop
+            ? Math.min(Math.abs(otherIdx - segIdx), segCount - Math.abs(otherIdx - segIdx))
+            : Math.abs(otherIdx - segIdx);
+          if (diff <= 14) continue;
+          const seg = compiled.segments[otherIdx];
+          if (Math.abs((seg.ay + seg.by) * 0.5 - midY) > 2.2) continue;
+          const t = Math.max(
+            0,
+            Math.min(1, ((px - seg.ax) * seg.abx + (pz - seg.az) * seg.abz) / Math.max(1e-4, seg.lenSq))
+          );
+          const dx = px - (seg.ax + seg.abx * t);
+          const dz = pz - (seg.az + seg.abz * t);
+          const halfW = seg.halfW0 + (seg.halfW1 - seg.halfW0) * t;
+          if (dx * dx + dz * dz < (halfW - 0.15) * (halfW - 0.15)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < segCount; i++) {
+    const s0 = stations[i];
+    const nextIdx = (i + 1) % n;
+    const s1 = stations[nextIdx];
+    if (s0.surface !== 'dry_asphalt' && s1.surface !== 'dry_asphalt') continue;
+    const midY = (s0.y + s1.y) * 0.5;
+
+    for (let si = 0; si < 2; si++) {
+      const side = si === 0 ? -1 : 1;
+      // Draw crisp white edge line ONLY where there is NO curb on this side
+      if (sideHasCurb(s0, side) || sideHasCurb(s1, side)) continue;
+
+      const p0o = side < 0 ? leftOuter[i] : rightOuter[i];
+      const p0i = side < 0 ? leftInner[i] : rightInner[i];
+      const p1o = side < 0 ? leftOuter[nextIdx] : rightOuter[nextIdx];
+      const p1i = side < 0 ? leftInner[nextIdx] : rightInner[nextIdx];
+
+      const midX = (p0o.x + p1o.x) * 0.5;
+      const midZ = (p0o.z + p1o.z) * 0.5;
+      if (isEdgeInsideOtherRoad(i, midY, midX, midZ)) continue;
+
+      const y0 = s0.y + LINE_Y;
+      const y1 = s1.y + LINE_Y;
+      // Consistent upward-facing winding for both left (-1) and right (+1) strips
+      if (side < 0) {
+        positions.push(p0o.x, y0, p0o.z, p0i.x, y0, p0i.z, p1o.x, y1, p1o.z, p1i.x, y1, p1i.z);
+      } else {
+        positions.push(p0i.x, y0, p0i.z, p0o.x, y0, p0o.z, p1i.x, y1, p1i.z, p1o.x, y1, p1o.z);
+      }
+      normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+      indices.push(
+        vertBase,
+        vertBase + 1,
+        vertBase + 2,
+        vertBase + 1,
+        vertBase + 3,
+        vertBase + 2
+      );
+      vertBase += 4;
+    }
+  }
+
+  if (positions.length === 0) return null;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geom.setIndex(indices);
+  return geom;
+}
+
+/**
+ * Computes FIA-style 200 / 150 / 100 / 50m braking marker placements before curves on real-world
+ * tracks ('track', 'circuit', 'rally'), strictly when preceded by >= 200m of straight roadway.
+ */
+export function computeRealTrackBrakeMarkers(
+  compiled: CompiledRealWorldTrack
+): BrakeMarkerPlacement[] {
+  const stations = compiled.stations;
+  const n = stations.length;
+  if (n < 12) return [];
+
+  const step = Math.max(1, Math.min(3, Math.floor(n / 4) || 1));
+  const turnSign = new Int8Array(n);
+  for (let i = 0; i < n; i++) {
+    const backIdx = compiled.closedLoop ? (i - step + n) % n : Math.max(0, i - step);
+    const fwdIdx = compiled.closedLoop ? (i + step) % n : Math.min(n - 1, i + step);
+    const stB = stations[backIdx];
+    const stF = stations[fwdIdx];
+    const crossTurn = stB.tanX * stF.tanZ - stB.tanZ * stF.tanX;
+    if (stations[i].curvatureRadPerM > 0.0085 && Math.abs(crossTurn) > 0.035) {
+      turnSign[i] = crossTurn > 0 ? 1 : -1;
+    }
+  }
+
+  // Pick a curved origin on closed loops so straights don't get split across index 0
+  let origin = 0;
+  if (compiled.closedLoop) {
+    for (let i = 0; i < n; i++) {
+      if (turnSign[i] !== 0) {
+        origin = i;
+        break;
+      }
+    }
+  }
+
+  const out: BrakeMarkerPlacement[] = [];
+  let offset = 0;
+  while (offset < n) {
+    const startIdx = (origin + offset) % n;
+    if (turnSign[startIdx] !== 0) {
+      offset++;
+      continue;
+    }
+
+    // Collect contiguous straight run stations & cumulative arc length
+    const straightIndices: number[] = [];
+    const cumArc: number[] = [];
+    let accLen = 0;
+    while (offset < n) {
+      const idx = (origin + offset) % n;
+      if (turnSign[idx] !== 0) break;
+      if (straightIndices.length > 0) {
+        const prev = stations[straightIndices[straightIndices.length - 1]];
+        const cur = stations[idx];
+        accLen += Math.hypot(cur.x - prev.x, cur.z - prev.z);
+      }
+      straightIndices.push(idx);
+      cumArc.push(accLen);
+      offset++;
+    }
+
+    if (accLen < 200 || straightIndices.length < 2) continue;
+
+    // Identify the upcoming curve direction immediately after this straight
+    const endRaw = (origin + offset) % n;
+    if (!compiled.closedLoop && offset >= n) continue;
+    const nextCurveSign = turnSign[endRaw];
+    if (nextCurveSign === 0) continue;
+
+    // Place braking boards on the OUTSIDE of the upcoming turn
+    // (Right turn +1 -> LEFT -1; Left turn -1 -> RIGHT +1)
+    const boardSide: -1 | 1 = nextCurveSign > 0 ? -1 : 1;
+
+    for (const distM of BRAKE_MARKER_DISTANCES_M) {
+      const targetArc = accLen - distM;
+      if (targetArc < -0.5) continue;
+
+      let chosenIdx = straightIndices[0];
+      let bestDiff = Infinity;
+      for (let k = 0; k < straightIndices.length; k++) {
+        const diff = Math.abs(cumArc[k] - Math.max(0, targetArc));
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          chosenIdx = straightIndices[k];
+        }
+      }
+
+      const st = stations[chosenIdx];
+      if (st.isBridge || st.isTunnel) continue;
+      const runoffW = boardSide < 0 ? st.runoffLeftM : st.runoffRightM;
+      const lateralOffset = st.halfW + (runoffW > 0 ? Math.min(runoffW, 2.0) : 0) + 1.9;
+      const bx = st.x + st.rightX * boardSide * lateralOffset;
+      const bz = st.z + st.rightZ * boardSide * lateralOffset;
+      if (!isPointClearOfSplineCorridor(compiled.splineClearance, bx, bz, 0.8)) continue;
+
+      const groundY = evaluateNaturalTerrainHeightOnly(compiled, bx, bz, st.y);
+      const baseY = st.y + 0.15;
+
+      out.push({
+        x: bx,
+        y: baseY,
+        z: bz,
+        // BoxGeometry front face (+Z local) looks directly back toward oncoming traffic
+        yawRad: Math.atan2(-st.tanX, -st.tanZ),
+        distanceM: distM,
+        side: boardSide,
+        groundY,
+      });
+    }
+  }
+
+  return out;
+}
+
+function createRealBrakeMarkerTexture(distanceM: number, maxAnisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 320;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 512, 320);
+
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 18;
+  ctx.strokeRect(9, 9, 494, 302);
+
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(18, 18, 476, 20);
+  ctx.fillRect(18, 282, 476, 20);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '800 186px "Chakra Petch", "Arial Narrow", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(distanceM), 256, 168);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+function buildRealTrackBrakeMarkersGroup(
+  compiled: CompiledRealWorldTrack,
+  maxAnisotropy: number,
+  registerTex: (t: THREE.Texture) => void
+): THREE.Group | null {
+  const placements = computeRealTrackBrakeMarkers(compiled);
+  if (placements.length === 0) return null;
+
+  const group = new THREE.Group();
+  group.name = 'real_track_brake_markers';
+
+  const boardGeo = new THREE.BoxGeometry(1.75, 1.1, 0.08);
+  const postMat = new THREE.MeshStandardMaterial({
+    color: 0x64748b,
+    roughness: 0.55,
+    metalness: 0.65,
+  });
+  const backMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.72,
+    metalness: 0.2,
+  });
+
+  const faceMats = new Map<number, THREE.MeshStandardMaterial>();
+  for (const distM of BRAKE_MARKER_DISTANCES_M) {
+    const tex = createRealBrakeMarkerTexture(distM, maxAnisotropy);
+    registerTex(tex);
+    faceMats.set(
+      distM,
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.45,
+        metalness: 0.05,
+      })
+    );
+  }
+
+  for (const m of placements) {
+    const holder = new THREE.Group();
+    holder.position.set(m.x, m.y, m.z);
+    holder.rotation.y = m.yawRad;
+
+    const frontMat = faceMats.get(m.distanceM)!;
+    const mats = [backMat, backMat, backMat, backMat, frontMat, backMat];
+    const board = new THREE.Mesh(boardGeo, mats);
+    board.position.set(0, 1.35, 0);
+    board.castShadow = true;
+    board.receiveShadow = true;
+    holder.add(board);
+
+    const postDropM = Math.max(0.25, m.y - m.groundY + 0.35);
+    const postHeight = Math.max(0.8, 0.8 + postDropM);
+    const postGeo = new THREE.CylinderGeometry(0.055, 0.065, postHeight, 6);
+    for (const px of [-0.55, 0.55]) {
+      const post = new THREE.Mesh(postGeo, postMat);
+      post.position.set(px, 0.8 - postHeight * 0.5, -0.02);
+      holder.add(post);
+    }
+
+    group.add(holder);
+  }
+
+  return group;
 }
 
 /**
@@ -2747,6 +3078,34 @@ export function buildRealTrackSceneRig(
       const curbMesh = new THREE.Mesh(curbsGeo, curbMat);
       curbMesh.receiveShadow = true;
       trackAndRegister(curbMesh);
+    }
+
+    // 2b. Crisp white edge lines separating asphalt from off-road whenever a side has NO curb
+    const edgeLinesGeo = buildRoadEdgeLinesGeometry(compiled);
+    if (edgeLinesGeo) {
+      const edgeLineMat = new THREE.MeshStandardMaterial({
+        color: 0xeef2f6,
+        roughness: 0.78,
+        metalness: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        depthWrite: false,
+      });
+      const edgeLinesMesh = new THREE.Mesh(edgeLinesGeo, edgeLineMat);
+      edgeLinesMesh.name = 'real_track_edge_lines';
+      edgeLinesMesh.receiveShadow = true;
+      trackAndRegister(edgeLinesMesh);
+    }
+
+    // 2c. Braking marker boards (200 / 150 / 100 / 50m) before curves preceded by >= 200m straight
+    const brakeMarkersGroup = buildRealTrackBrakeMarkersGroup(
+      compiled,
+      maxAnisotropy,
+      (tex) => disposableTextures.push(tex)
+    );
+    if (brakeMarkersGroup) {
+      trackAndRegister(brakeMarkersGroup);
     }
 
     // 3. Gravel runoff beds ('track' scenario)

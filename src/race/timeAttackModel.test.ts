@@ -6,12 +6,14 @@ import {
   countArchivedRecordsForTrack,
   estimateTrackProgressM,
   evaluateGateCrossing,
+  evaluateGateInsideCut,
   extractGhostVehicleDims,
   findGhostForTrackLayout,
   findRecordForTrackLayout,
   formatGhostDeltaSec,
   formatLapTimeSec,
   formatSetupGhostLabel,
+  getFlyingLapStartPose,
   interpolateGhostPose,
   shouldAutoUpdateGhostReference,
   type GhostRecording,
@@ -159,6 +161,85 @@ test('evaluateGateCrossing blocks corner cutting and reverse crossing', () => {
     evaluateGateCrossing({ x: 0, y: 8.5, z: -39.5 }, { x: 0, y: 8.5, z: -40.5 }, gate),
     false
   );
+});
+
+test('evaluateGateCrossing and evaluateGateInsideCut allow wide outside exits and flag inside cuts', () => {
+  // Right-turn intermediate gate: inside apex is RIGHT (+1, x > 0), outside is LEFT (x < 0)
+  const rightTurnGate = {
+    index: 0,
+    blockId: 'corner_r',
+    x: 0,
+    y: 0,
+    z: -40,
+    fx: 0,
+    fz: -1,
+    rx: 1,
+    rz: 0,
+    halfWidthM: 6.5,
+    distanceM: 40,
+    isFinish: false,
+    insideSide: 1 as const,
+  };
+
+  // Running wide on the OUTSIDE (-12m left) loses time -> stays VALID
+  assert.equal(
+    evaluateGateCrossing({ x: -12, y: 0.4, z: -39.5 }, { x: -12, y: 0.4, z: -40.5 }, rightTurnGate),
+    true
+  );
+  assert.equal(
+    evaluateGateInsideCut({ x: -12, y: 0.4, z: -39.5 }, { x: -12, y: 0.4, z: -40.5 }, rightTurnGate),
+    false
+  );
+
+  // Cutting strictly past the INSIDE right apex (+9.5m right) -> INVALID & flagged as inside cut
+  assert.equal(
+    evaluateGateCrossing({ x: 9.5, y: 0.4, z: -39.5 }, { x: 9.5, y: 0.4, z: -40.5 }, rightTurnGate),
+    false
+  );
+  assert.equal(
+    evaluateGateInsideCut({ x: 9.5, y: 0.4, z: -39.5 }, { x: 9.5, y: 0.4, z: -40.5 }, rightTurnGate),
+    true
+  );
+
+  // Mixed circuit should identify insideSide on curved intermediate checkpoints
+  const plan = buildTrackCheckpoints(PRESET_MIXED_CIRCUIT);
+  const curvedGates = plan.gates.filter((g) => !g.isFinish && g.insideSide !== 0 && g.insideSide !== undefined);
+  assert.ok(curvedGates.length > 0, 'expected curved gates with insideSide set on PRESET_MIXED_CIRCUIT');
+
+  // Distant unrelated leg (e.g. +40m past edge on a figure-8 track) must NOT trigger a false inside cut
+  assert.equal(
+    evaluateGateInsideCut({ x: 40, y: 0.4, z: -39.5 }, { x: 40, y: 0.4, z: -40.5 }, rightTurnGate),
+    false
+  );
+});
+
+test('getFlyingLapStartPose places car >= 100m behind finish line on closed circuits and faces forward', () => {
+  const closedPlan = buildTrackCheckpoints(PRESET_MIXED_CIRCUIT);
+  assert.equal(closedPlan.isClosedCircuit, true);
+  const flyPose = getFlyingLapStartPose(closedPlan, 105);
+  assert.ok(Number.isFinite(flyPose.x) && Number.isFinite(flyPose.z) && Number.isFinite(flyPose.yawRad));
+  const distFromStart = Math.hypot(
+    flyPose.x - closedPlan.startGridPos.x,
+    flyPose.z - closedPlan.startGridPos.z
+  );
+  assert.ok(distFromStart > 10, `expected flying start away from finish line, got ${distFromStart.toFixed(1)}m`);
+
+  // Verify the car faces forward along the centerline (heading toward the finish line along the track)
+  const targetDist = closedPlan.totalLengthM - 105;
+  const fwdNode = closedPlan.progressNodes.find((n) => n.distanceM >= targetDist + 6) ?? closedPlan.progressNodes[closedPlan.progressNodes.length - 1];
+  const carFwdX = -Math.sin(flyPose.yawRad);
+  const carFwdZ = -Math.cos(flyPose.yawRad);
+  const dirX = fwdNode.x - flyPose.x;
+  const dirZ = fwdNode.z - flyPose.z;
+  const dirLen = Math.hypot(dirX, dirZ) || 1;
+  const dot = carFwdX * (dirX / dirLen) + carFwdZ * (dirZ / dirLen);
+  assert.ok(dot > 0.7, `expected car to face forward along track (dot=${dot.toFixed(2)})`);
+
+  // Open point-to-point tracks fall back to startGridPos
+  const openPlan = buildTrackCheckpoints(makePointToPointTrack());
+  assert.equal(openPlan.isClosedCircuit, false);
+  const openPose = getFlyingLapStartPose(openPlan, 105);
+  assert.deepEqual(openPose, openPlan.startGridPos);
 });
 
 test('formatLapTimeSec and formatGhostDeltaSec format centiseconds and signs clearly', () => {

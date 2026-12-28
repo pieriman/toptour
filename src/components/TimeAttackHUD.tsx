@@ -29,6 +29,8 @@ export interface LapBannerDisplay {
   isNewSetupRecord?: boolean;
   isClosedCircuit: boolean;
   finalGhostDeltaSec: number | null;
+  invalidated?: boolean;
+  missedCheckpoints?: number;
 }
 
 interface TimeAttackHUDProps {
@@ -211,6 +213,26 @@ export function TimeAttackHUD({
 
   const renderLapToast = () => {
     if (!lapBanner || garageOpen || envOpen) return null;
+    if (lapBanner.invalidated) {
+      return (
+        <div
+          data-testid="lap-completion-toast"
+          className="pointer-events-none select-none flex flex-col items-center gap-0.5 rounded-xl bg-[#2a0c12]/92 border border-rose-400/70 px-4 py-1.5 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center justify-center gap-2 text-xs sm:text-sm font-bold text-rose-100 tabular-nums">
+            <Flag className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span>
+              Giro {lapBanner.lapNumber} Annullato — Checkpoint saltato
+            </span>
+          </div>
+          <span className="text-[11px] font-medium text-rose-200">
+            {lapBanner.isClosedCircuit
+              ? 'Cronometro ripartito automaticamente'
+              : 'Premi R per ripartire'}
+          </span>
+        </div>
+      );
+    }
     return (
       <div
         data-testid="lap-completion-toast"
@@ -271,13 +293,26 @@ export function TimeAttackHUD({
             >
               {formatLapTimeSec(raceLiveState.currentLapSec)}
             </span>
-            <span data-testid="race-checkpoint-counter" className="text-slate-300">
-              CP{' '}
-              <strong className="text-white">
-                {Math.min(raceLiveState.nextCheckpointIdx, raceLiveState.totalCheckpoints)}/
-                {raceLiveState.totalCheckpoints}
-              </strong>
-            </span>
+            {raceLiveState.awaitingFlyingStart ? (
+              <span
+                data-testid="race-flying-launch-badge"
+                className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/55 text-emerald-200 font-semibold text-[10px]"
+              >
+                Lancio
+              </span>
+            ) : (
+              <span
+                data-testid="race-checkpoint-counter"
+                className={raceLiveState.lapInvalidated ? 'text-rose-300 font-semibold' : 'text-slate-300'}
+              >
+                CP{' '}
+                <strong className={raceLiveState.lapInvalidated ? 'text-rose-200' : 'text-white'}>
+                  {Math.min(raceLiveState.nextCheckpointIdx, raceLiveState.totalCheckpoints)}/
+                  {raceLiveState.totalCheckpoints}
+                </strong>
+                {raceLiveState.lapInvalidated ? ' !' : ''}
+              </span>
+            )}
             {activeGhost && ghostMode !== 'off' && (
               <span
                 data-testid="ghost-delta-pill"
@@ -344,13 +379,26 @@ export function TimeAttackHUD({
             </div>
 
             <div className="flex items-center gap-1.5 border-l border-slate-700/80 pl-2 text-slate-300 tabular-nums shrink-0">
-              <span data-testid="race-checkpoint-counter">
-                CP{' '}
-                <strong className="text-white">
-                  {Math.min(raceLiveState.nextCheckpointIdx, raceLiveState.totalCheckpoints)}/
-                  {raceLiveState.totalCheckpoints}
-                </strong>
-              </span>
+              {raceLiveState.awaitingFlyingStart ? (
+                <span
+                  data-testid="race-flying-launch-badge"
+                  className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/55 text-emerald-200 font-semibold"
+                >
+                  Lancio: taglia il traguardo
+                </span>
+              ) : (
+                <span
+                  data-testid="race-checkpoint-counter"
+                  className={raceLiveState.lapInvalidated ? 'text-rose-300 font-semibold' : undefined}
+                >
+                  CP{' '}
+                  <strong className={raceLiveState.lapInvalidated ? 'text-rose-200' : 'text-white'}>
+                    {Math.min(raceLiveState.nextCheckpointIdx, raceLiveState.totalCheckpoints)}/
+                    {raceLiveState.totalCheckpoints}
+                  </strong>
+                  {raceLiveState.lapInvalidated ? ' (Taglio)' : ''}
+                </span>
+              )}
               {isTimeAttack && (
                 <span data-testid="race-lap-number">
                   G<strong className="text-white">{raceLiveState.lapNumber}</strong>
@@ -509,13 +557,26 @@ export function TimeAttackHUD({
             </div>
 
             <div className="flex items-center gap-2 border-l border-slate-700/80 pl-2 text-slate-300 tabular-nums">
-              <span data-testid="race-checkpoint-counter">
-                CP{' '}
-                <strong className="text-white">
-                  {Math.min(raceLiveState.nextCheckpointIdx, raceLiveState.totalCheckpoints)}/
-                  {raceLiveState.totalCheckpoints}
-                </strong>
-              </span>
+              {raceLiveState.awaitingFlyingStart ? (
+                <span
+                  data-testid="race-flying-launch-badge"
+                  className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/55 text-emerald-200 font-semibold"
+                >
+                  Lancio: taglia il traguardo
+                </span>
+              ) : (
+                <span
+                  data-testid="race-checkpoint-counter"
+                  className={raceLiveState.lapInvalidated ? 'text-rose-300 font-semibold' : undefined}
+                >
+                  CP{' '}
+                  <strong className={raceLiveState.lapInvalidated ? 'text-rose-200' : 'text-white'}>
+                    {Math.min(raceLiveState.nextCheckpointIdx, raceLiveState.totalCheckpoints)}/
+                    {raceLiveState.totalCheckpoints}
+                  </strong>
+                  {raceLiveState.lapInvalidated ? ' (Taglio)' : ''}
+                </span>
+              )}
               {isTimeAttack && (
                 <span data-testid="race-lap-number">
                   Giro <strong className="text-white">{raceLiveState.lapNumber}</strong>

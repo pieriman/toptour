@@ -3696,7 +3696,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       wet_asphalt: 0.58,
       dirt_mud: 0.68,
       snow_ice: 0.28,
-      grass: 0.72,
+      grass: 0.85,
     },
     slipPeakBySurface: {
       dry_asphalt: 0.85,

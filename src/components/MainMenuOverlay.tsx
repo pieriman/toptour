@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Award,
   CarFront,
+  Check,
   CheckCircle2,
   Clock,
   Compass,
@@ -14,12 +15,14 @@ import {
   Hammer,
   Keyboard,
   Map as MapIcon,
+  Pencil,
   Play,
   Sliders,
   Star,
   Trophy,
   Upload,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
   DRIVE_DESTINATION_CATALOG,
@@ -104,6 +107,8 @@ interface MainMenuOverlayProps {
   onLaunchRealWorldTimeAttack?: (track: RealWorldTrackData, openWorkshopFirst: boolean) => void;
   onLaunchRealWorldDrive?: (track: RealWorldTrackData) => void;
   onDeleteRealWorldTrack?: (id: string) => void;
+  onRenameSavedTrack?: (id: string, newName: string) => void;
+  onRenameRealWorldTrack?: (id: string, newName: string) => void;
   onImportJsonText?: (
     jsonText: string,
     options?: { fromMenu?: boolean }
@@ -146,6 +151,8 @@ export function MainMenuOverlay({
   onLaunchRealWorldTimeAttack,
   onLaunchRealWorldDrive,
   onDeleteRealWorldTrack,
+  onRenameSavedTrack,
+  onRenameRealWorldTrack,
   onImportJsonText,
   onOpenLeaderboard,
   onLaunchAcademyLesson,
@@ -157,6 +164,11 @@ export function MainMenuOverlay({
   const [diagnosticsOpen, setDiagnosticsOpen] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [importTrackModalOpen, setImportTrackModalOpen] = useState(false);
+  const [editingTrack, setEditingTrack] = useState<{
+    id: string;
+    kind: 'saved' | 'real';
+    name: string;
+  } | null>(null);
   const [selectedTrackId, setSelectedTrackId] = useState<string>(() => {
     const allIds = new Set([...BUILTIN_TRACKS, ...savedTracks].map((t) => t.id));
     if (customTrack.blocks.length > 0 && allIds.has(customTrack.id)) {
@@ -164,6 +176,19 @@ export function MainMenuOverlay({
     }
     return BUILTIN_TRACKS[0].id;
   });
+
+  const commitInlineTrackRename = () => {
+    if (!editingTrack) return;
+    const cleaned = editingTrack.name.trim().slice(0, 48);
+    if (cleaned.length > 0) {
+      if (editingTrack.kind === 'real') {
+        onRenameRealWorldTrack?.(editingTrack.id, cleaned);
+      } else {
+        onRenameSavedTrack?.(editingTrack.id, cleaned);
+      }
+    }
+    setEditingTrack(null);
+  };
 
   useEffect(() => {
     setView(initialView);
@@ -325,7 +350,7 @@ export function MainMenuOverlay({
                 data-testid="app-version-badge"
                 className="inline-flex items-center rounded-md bg-sky-500/20 border border-sky-400/45 px-2 py-0.5 font-mono-num text-[11px] font-bold text-sky-200 tracking-wide"
               >
-                v2.8.0
+                v2.9.2
               </span>
             </div>
           </div>
@@ -1140,6 +1165,21 @@ export function MainMenuOverlay({
                           {' · '}
                           +{Math.round(rt.stats.elevationGainM)}m
                         </span>
+                        {onRenameRealWorldTrack && (
+                          <button
+                            type="button"
+                            data-testid={`rename-real-track-${rt.id}`}
+                            title="Rinomina pista reale"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.blur();
+                              setEditingTrack({ id: rt.id, kind: 'real', name: rt.config.name });
+                            }}
+                            className="p-1 rounded text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
                         {onDeleteRealWorldTrack && (
                           <button
                             type="button"
@@ -1157,9 +1197,60 @@ export function MainMenuOverlay({
                         )}
                       </div>
                     </div>
-                    <div className="font-display font-bold text-sm text-white leading-snug">
-                      {rt.config.name}
-                    </div>
+                    {editingTrack?.kind === 'real' && editingTrack.id === rt.id ? (
+                      <div
+                        className="flex items-center gap-1 mt-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={48}
+                          data-testid={`input-rename-real-track-${rt.id}`}
+                          value={editingTrack.name}
+                          onChange={(e) =>
+                            setEditingTrack({ ...editingTrack, name: e.target.value })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitInlineTrackRename();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingTrack(null);
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded bg-slate-950 border border-sky-400/70 px-2 py-0.5 text-xs font-semibold text-white outline-none"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`confirm-rename-real-track-${rt.id}`}
+                          title="Salva nome"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            commitInlineTrackRename();
+                          }}
+                          className="p-1 rounded bg-emerald-500/25 text-emerald-300 hover:bg-emerald-500/40 cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Annulla"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingTrack(null);
+                          }}
+                          className="p-1 rounded bg-slate-700/80 text-slate-300 hover:bg-slate-600 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="font-display font-bold text-sm text-white leading-snug">
+                        {rt.config.name}
+                      </div>
+                    )}
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       {scenarioLabel} · {topoLabel} · {rt.stats.buildingCount} edifici
                       {rt.weather
@@ -1225,13 +1316,17 @@ export function MainMenuOverlay({
                 BIOME_CATALOG[track.biome ?? 'green_plains']?.label ?? 'Pianura Verde';
 
               return (
-                <button
+                <div
                   key={track.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   data-testid={`track-option-${track.id}`}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    setSelectedTrackId(track.id);
+                  onClick={() => setSelectedTrackId(track.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedTrackId(track.id);
+                    }
                   }}
                   className={`text-left rounded-xl p-3 border transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
                     isSelected
@@ -1250,17 +1345,85 @@ export function MainMenuOverlay({
                       >
                         {isBuiltin ? 'Preset' : 'Editor Salvata'}
                       </span>
-                      <span className="text-[11px] font-mono text-slate-300 tabular-nums">
-                        {stats.totalLengthKm >= 1
-                          ? `${stats.totalLengthKm.toFixed(2)} km`
-                          : `${Math.round(stats.totalLengthM)} m`}
-                        {' · '}
-                        +{Math.round(stats.elevationGainM)}m
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-mono text-slate-300 tabular-nums">
+                          {stats.totalLengthKm >= 1
+                            ? `${stats.totalLengthKm.toFixed(2)} km`
+                            : `${Math.round(stats.totalLengthM)} m`}
+                          {' · '}
+                          +{Math.round(stats.elevationGainM)}m
+                        </span>
+                        {!isBuiltin && onRenameSavedTrack && (
+                          <button
+                            type="button"
+                            data-testid={`rename-saved-track-${track.id}`}
+                            title="Rinomina pista salvata"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.blur();
+                              setEditingTrack({ id: track.id, kind: 'saved', name: track.name });
+                            }}
+                            className="p-1 rounded text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="font-display font-bold text-sm text-white leading-snug">
-                      {track.name}
-                    </div>
+                    {editingTrack?.kind === 'saved' && editingTrack.id === track.id ? (
+                      <div
+                        className="flex items-center gap-1 mt-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={48}
+                          data-testid={`input-rename-saved-track-${track.id}`}
+                          value={editingTrack.name}
+                          onChange={(e) =>
+                            setEditingTrack({ ...editingTrack, name: e.target.value })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitInlineTrackRename();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingTrack(null);
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded bg-slate-950 border border-emerald-400/70 px-2 py-0.5 text-xs font-semibold text-white outline-none"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`confirm-rename-saved-track-${track.id}`}
+                          title="Salva nome"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            commitInlineTrackRename();
+                          }}
+                          className="p-1 rounded bg-emerald-500/25 text-emerald-300 hover:bg-emerald-500/40 cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Annulla"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingTrack(null);
+                          }}
+                          className="p-1 rounded bg-slate-700/80 text-slate-300 hover:bg-slate-600 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="font-display font-bold text-sm text-white leading-snug">
+                        {track.name}
+                      </div>
+                    )}
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       {biomeLabel} · {stats.topologyLabel} · {stats.barrierLabel}
                     </div>
@@ -1292,7 +1455,7 @@ export function MainMenuOverlay({
                       </span>
                     </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

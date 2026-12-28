@@ -175,10 +175,10 @@ test('getBlockCurbCoverage draws white edge lines on straights/road mode and cur
     getBlockCurbCoverage(circuit.blocks, 0, false, 'circuit', circuit.blocks[0]),
     { left: null, right: null }
   );
-  // Corner block: curbs replace white edge lines
+  // Corner block (right turn): full inside apex curb on RIGHT, exit-only curb on LEFT
   assert.deepEqual(
     getBlockCurbCoverage(circuit.blocks, 1, false, 'circuit', circuit.blocks[1]),
-    { left: { uStart: 0, uEnd: 1 }, right: { uStart: 0, uEnd: 1 } }
+    { left: { uStart: 0.5, uEnd: 1 }, right: { uStart: 0, uEnd: 1 } }
   );
   // Straight immediately exiting right turn: outer LEFT curb runout, RIGHT stays white line
   const exitCov = getBlockCurbCoverage(circuit.blocks, 2, false, 'circuit', circuit.blocks[2]);

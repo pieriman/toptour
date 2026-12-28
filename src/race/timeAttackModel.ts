@@ -46,6 +46,8 @@ export interface TrackCheckpointGate {
   /** Cumulative centerline distance from start grid (m) */
   distanceM: number;
   isFinish: boolean;
+  /** Which edge is the inside of the curve: -1 left, +1 right, 0/undefined straight */
+  insideSide?: -1 | 1 | 0;
   /** Optional named corner/sector label (e.g. Top Gear 8 checkpoints) */
   label?: string;
 }
@@ -174,6 +176,9 @@ export interface RaceLiveState {
   setupGhostDeltaSec: number | null;
   activeGhostLabel: string | null;
   canSaveGhost: boolean;
+  lapInvalidated?: boolean;
+  missedCheckpoints?: number;
+  awaitingFlyingStart?: boolean;
   ghostWorldPos?: { x: number; z: number } | null;
 }
 
@@ -487,7 +492,43 @@ export function buildTrackCheckpoints(track: CustomTrack): TrackCheckpointsPlan 
   const finishDir = blockWorldForward(finishBlock, finishSample.tx, finishSample.tz);
 
   const gates: TrackCheckpointGate[] = [
-    ...filteredIntermediates.map((g, idx) => ({ ...g, index: idx })),
+    ...filteredIntermediates.map((g, idx) => {
+      let insideSide: -1 | 1 | 0 = 0;
+      if (progressNodes.length >= 3) {
+        let closestIdx = 0;
+        let bestDist = Infinity;
+        for (let ni = 0; ni < progressNodes.length; ni++) {
+          const d = Math.abs(progressNodes[ni].distanceM - g.distanceM);
+          if (d < bestDist) {
+            bestDist = d;
+            closestIdx = ni;
+          }
+        }
+        const nCount = progressNodes.length;
+        const spanNodes = 3;
+        const prevIdx = isClosedCircuit
+          ? (closestIdx - spanNodes + nCount) % nCount
+          : Math.max(0, closestIdx - spanNodes);
+        const nextIdx = isClosedCircuit
+          ? (closestIdx + spanNodes) % nCount
+          : Math.min(nCount - 1, closestIdx + spanNodes);
+        const pPrev = progressNodes[prevIdx];
+        const pCurr = progressNodes[closestIdx];
+        const pNext = progressNodes[nextIdx];
+        const inDx = pCurr.x - pPrev.x;
+        const inDz = pCurr.z - pPrev.z;
+        const outDx = pNext.x - pCurr.x;
+        const outDz = pNext.z - pCurr.z;
+        const inLen = Math.hypot(inDx, inDz);
+        const outLen = Math.hypot(outDx, outDz);
+        if (inLen > 1e-3 && outLen > 1e-3) {
+          const cross = (inDx / inLen) * (outDz / outLen) - (inDz / inLen) * (outDx / outLen);
+          if (cross > 0.06) insideSide = 1;
+          else if (cross < -0.06) insideSide = -1;
+        }
+      }
+      return { ...g, index: idx, insideSide };
+    }),
     {
       index: filteredIntermediates.length,
       blockId: finishBlock.id,
@@ -516,28 +557,121 @@ export function buildTrackCheckpoints(track: CustomTrack): TrackCheckpointsPlan 
   };
 }
 
-export function evaluateGateCrossing(
+function computeGatePlaneCrossing(
   prevPos: { x: number; y: number; z: number },
   currPos: { x: number; y: number; z: number },
   gate: TrackCheckpointGate
-): boolean {
+): { latOffset: number; crossY: number } | null {
   const prevFwd = (prevPos.x - gate.x) * gate.fx + (prevPos.z - gate.z) * gate.fz;
   const currFwd = (currPos.x - gate.x) * gate.fx + (currPos.z - gate.z) * gate.fz;
 
   // Must cross from behind/on plane to strictly in front along forward direction
-  if (prevFwd > 0.25 || currFwd <= 0) return false;
-  if (currFwd - prevFwd <= 1e-4) return false;
+  if (prevFwd > 0.25 || currFwd <= 0) return null;
+  if (currFwd - prevFwd <= 1e-4) return null;
 
   const tCross = Math.max(0, Math.min(1, -prevFwd / (currFwd - prevFwd)));
   const crossX = prevPos.x + (currPos.x - prevPos.x) * tCross;
   const crossY = prevPos.y + (currPos.y - prevPos.y) * tCross;
   const crossZ = prevPos.z + (currPos.z - prevPos.z) * tCross;
 
-  const latOffset = (crossX - gate.x) * gate.rx + (crossZ - gate.z) * gate.rz;
-  if (Math.abs(latOffset) > gate.halfWidthM + 2.4) return false;
-  if (Math.abs(crossY - gate.y) > 3.8) return false;
+  if (Math.abs(crossY - gate.y) > 3.8) return null;
 
-  return true;
+  const latOffset = (crossX - gate.x) * gate.rx + (crossZ - gate.z) * gate.rz;
+  return { latOffset, crossY };
+}
+
+export function evaluateGateCrossing(
+  prevPos: { x: number; y: number; z: number },
+  currPos: { x: number; y: number; z: number },
+  gate: TrackCheckpointGate
+): boolean {
+  const hit = computeGatePlaneCrossing(prevPos, currPos, gate);
+  if (!hit) return false;
+
+  const { latOffset } = hit;
+  // Asymmetric tolerance on corners: going wide on the OUTSIDE costs time and stays valid;
+  // allow generous curb riding on the inside (+1.8m) before flagging a cut.
+  if (!gate.isFinish && gate.insideSide === -1) {
+    return latOffset >= -(gate.halfWidthM + 1.8) && latOffset <= gate.halfWidthM + 14.0;
+  }
+  if (!gate.isFinish && gate.insideSide === 1) {
+    return latOffset <= gate.halfWidthM + 1.8 && latOffset >= -(gate.halfWidthM + 14.0);
+  }
+  return Math.abs(latOffset) <= gate.halfWidthM + 2.4;
+}
+
+/**
+ * Returns true when the car crosses an intermediate corner gate's forward plane
+ * strictly past the inside edge (corner cutting), bounded to 22m past the edge
+ * so unrelated legs on figure-8 / overlapping tracks never trigger a false cut.
+ */
+export function evaluateGateInsideCut(
+  prevPos: { x: number; y: number; z: number },
+  currPos: { x: number; y: number; z: number },
+  gate: TrackCheckpointGate
+): boolean {
+  if (gate.isFinish || !gate.insideSide) return false;
+  const hit = computeGatePlaneCrossing(prevPos, currPos, gate);
+  if (!hit) return false;
+
+  const { latOffset } = hit;
+  if (gate.insideSide === -1) {
+    return latOffset < -(gate.halfWidthM + 1.8) && latOffset >= -(gate.halfWidthM + 22.0);
+  }
+  return latOffset > gate.halfWidthM + 1.8 && latOffset <= gate.halfWidthM + 22.0;
+}
+
+/**
+ * Computes a flying-lap spawn pose placed `backDistanceM` (default 105m) behind the
+ * start/finish line along a closed circuit's centerline, aligned forward toward the line.
+ */
+export function getFlyingLapStartPose(
+  plan: TrackCheckpointsPlan,
+  backDistanceM = 105
+): { x: number; y: number; z: number; yawRad: number } {
+  const nodes = plan.progressNodes;
+  if (!plan.isClosedCircuit || nodes.length < 2 || plan.totalLengthM < 120) {
+    return { ...plan.startGridPos };
+  }
+
+  const effectiveBackM = Math.min(Math.max(100, backDistanceM), plan.totalLengthM * 0.35);
+  const targetDistM = Math.max(0, plan.totalLengthM - effectiveBackM);
+
+  // Locate bracketing progress nodes
+  let a = nodes[0];
+  let b = nodes[1];
+  for (let i = 0; i < nodes.length - 1; i++) {
+    if (nodes[i].distanceM <= targetDistM && nodes[i + 1].distanceM >= targetDistM) {
+      a = nodes[i];
+      b = nodes[i + 1];
+      break;
+    }
+    if (i === nodes.length - 2) {
+      a = nodes[i];
+      b = nodes[i + 1];
+    }
+  }
+
+  const span = Math.max(1e-4, b.distanceM - a.distanceM);
+  const t = Math.max(0, Math.min(1, (targetDistM - a.distanceM) / span));
+  const x = a.x + (b.x - a.x) * t;
+  const y = a.y + (b.y - a.y) * t;
+  const z = a.z + (b.z - a.z) * t;
+
+  let fwdX = b.x - a.x;
+  let fwdZ = b.z - a.z;
+  let len = Math.hypot(fwdX, fwdZ);
+  if (len < 1e-3) {
+    fwdX = plan.startGridPos.x - x;
+    fwdZ = plan.startGridPos.z - z;
+    len = Math.hypot(fwdX, fwdZ) || 1;
+  }
+  fwdX /= len;
+  fwdZ /= len;
+
+  // VehiclePhysicsEngine forward = (-sin(yaw), 0, -cos(yaw))
+  const yawRad = Math.atan2(-fwdX, -fwdZ);
+  return { x, y, z, yawRad };
 }
 
 /**

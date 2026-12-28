@@ -35,6 +35,7 @@ import type {
 import {
   POI_MAX_ROAD_EDGE_DIST_M,
   POI_SIGN_HEIGHT_M,
+  appendDashedCenterLineQuads,
   applyRealRoadWetnessMaterials,
   applyStreetLampLighting,
   buildAltitudeVegetationFromPlacements,
@@ -46,6 +47,7 @@ import {
   createRealDirtMaterial,
   createRealSeaMaterial,
   createRealTerrainMaterial,
+  createRoadCenterLineMaterial,
   mergeSimpleBufferGeometries,
   selectAltitudeTreeArchetype,
   type AltitudeTreePlacement,
@@ -3008,6 +3010,41 @@ export class FreeRoamWorldEngine {
       const mesh = new THREE.Mesh(asphaltRes.deck, asphaltMat);
       mesh.receiveShadow = true;
       group.add(mesh);
+
+      // 2a. Dashed white centerline strictly on wide asphalt roads (>= 6.4m), never dirt/alleys
+      const clPos: number[] = [];
+      const clNorm: number[] = [];
+      const clIdx: number[] = [];
+      for (let ri = 0; ri < data.roads.length; ri++) {
+        const road = data.roads[ri];
+        if (road.surface !== 'dry_asphalt' || road.widthM < 6.4 || road.pointsXZ.length < 2) {
+          continue;
+        }
+        appendDashedCenterLineQuads(
+          road.pointsXZ.map((pt, idx) => ({
+            x: pt.x,
+            y: road.elevationsY[idx] ?? 0,
+            z: pt.z,
+            widthM: road.widthM,
+            surface: road.surface,
+          })),
+          'free_roam',
+          clPos,
+          clNorm,
+          clIdx,
+          { yOffsetM: 0.024, endpointMarginM: 2.5 }
+        );
+      }
+      if (clIdx.length > 0) {
+        const clGeo = new THREE.BufferGeometry();
+        clGeo.setAttribute('position', new THREE.Float32BufferAttribute(clPos, 3));
+        clGeo.setAttribute('normal', new THREE.Float32BufferAttribute(clNorm, 3));
+        clGeo.setIndex(clIdx);
+        const clMesh = new THREE.Mesh(clGeo, createRoadCenterLineMaterial(-4));
+        clMesh.name = 'free_roam_center_line';
+        clMesh.receiveShadow = true;
+        group.add(clMesh);
+      }
     }
     const dirtRes = buildFreeRoamRoadRibbonGeometry(data.roads, 'dirt_mud');
     if (dirtRes.deck) {

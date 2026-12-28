@@ -1,4 +1,5 @@
 import type { SurfaceLevel, SurfaceType } from '../physics/surfaces';
+import { parseJsonObjectFromText } from '../utils/jsonTextExtractor';
 import {
   BIOME_CATALOG,
   BLOCK_CATALOG,
@@ -456,7 +457,11 @@ export function validateTrackPayload(raw: unknown): {
   }
   const obj = raw as Record<string, unknown>;
   if (!Array.isArray(obj.blocks)) {
-    return { ok: false, error: 'Il file non contiene blocchi pista validi.' };
+    return {
+      ok: false,
+      error:
+        'Campi pista mancanti: manca la lista "blocks" con i segmenti del tracciato (oppure un tracciato reale v1 valido).',
+    };
   }
 
   const roadWidthM = toRoadWidthOption(obj.roadWidthM, ROAD_WIDTH_M);
@@ -467,7 +472,11 @@ export function validateTrackPayload(raw: unknown): {
   });
 
   if (rawBlocks.length === 0) {
-    return { ok: false, error: 'Nessun blocco valido trovato nel file.' };
+    return {
+      ok: false,
+      error:
+        'Nessun blocco pista valido trovato nel JSON: controlla che "blocks" non sia vuoto e che ogni blocco abbia "type", "entryX", "entryZ" e "entryYawRad".',
+    };
   }
 
   const blocks = reconcileTrackPortConnections(rawBlocks);
@@ -517,10 +526,9 @@ export function parseTrackFromJson(jsonText: string): {
   weatherSuggestion?: RealCircuitWeatherSuggestion;
   error?: string;
 } {
-  try {
-    const parsed = JSON.parse(jsonText);
-    return validateTrackPayload(parsed);
-  } catch {
-    return { ok: false, error: 'File JSON non leggibile o danneggiato.' };
+  const extracted = parseJsonObjectFromText(jsonText);
+  if (!extracted.ok) {
+    return { ok: false, error: extracted.error };
   }
+  return validateTrackPayload(extracted.value);
 }

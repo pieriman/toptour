@@ -9,8 +9,10 @@ import {
   CYLINDER_SPECS,
   DIFFERENTIAL_SPECS,
   ENGINE_SPECS,
+  GARAGE_CATALOG,
   TIRE_COMPOUND_PROFILES,
   VEHICLE_BODY_TEMPLATES,
+  VEHICLE_PRESETS,
   computeVehicleEngineeringEstimate,
   recalculateVehicleSetupMass,
   type AeroLevel,
@@ -80,9 +82,10 @@ function roundNum(val: number, decimals: number): number {
  * and electronic-aid parameters. Independent of paint color or custom display name.
  */
 export function computeSetupSignature(setup: VehicleSetup): string {
+  const bs = setup.bodyShape;
   const canonical = {
     bodyType: setup.bodyType,
-    bodyVariant: setup.bodyShape.bodyVariant ?? 'standard',
+    bodyVariant: bs?.bodyVariant ?? 'standard',
     axleCount: setup.axleCount,
     dimensions: {
       trackWidthM: roundNum(setup.dimensions.trackWidthM, 3),
@@ -90,33 +93,49 @@ export function computeSetupSignature(setup: VehicleSetup): string {
       wheelbaseM: roundNum(setup.dimensions.wheelbaseM, 3),
       groundClearanceM: roundNum(setup.dimensions.groundClearanceM, 3),
       wheelDiameterM: roundNum(setup.dimensions.wheelDiameterM, 3),
-      tireProfilePct: Math.round(setup.dimensions.tireProfilePct),
+      tireProfilePct: roundNum(setup.dimensions.tireProfilePct, 1),
       tireSectionWidthMm: Math.round(setup.dimensions.tireSectionWidthMm),
     },
+    aeroShape: bs
+      ? {
+          hoodWidthRatio: roundNum(bs.hoodWidthRatio, 3),
+          hoodHeightM: roundNum(bs.hoodHeightM, 3),
+          hoodLengthM: roundNum(bs.hoodLengthM, 3),
+          cabinWidthRatio: roundNum(bs.cabinWidthRatio, 3),
+          cabinHeightM: roundNum(bs.cabinHeightM, 3),
+          cabinLengthM: roundNum(bs.cabinLengthM, 3),
+          rearWidthRatio: roundNum(bs.rearWidthRatio, 3),
+          rearHeightM: roundNum(bs.rearHeightM, 3),
+          rearLengthM: roundNum(bs.rearLengthM, 3),
+          windshieldRake: roundNum(bs.windshieldRake, 3),
+        }
+      : null,
     engineType: setup.engineType,
     cylinders: setup.engineType === 'electric' ? 0 : (setup.cylinders ?? 4),
-    powerHp: Math.round(setup.powerHp),
+    powerHp: roundNum(setup.powerHp, 1),
     enginePosition: setup.enginePosition,
     energyCap:
       setup.engineType === 'electric'
-        ? Math.round(setup.batteryCapacityKwh ?? 75)
-        : Math.round(setup.tankCapacityL ?? 60),
+        ? roundNum(setup.batteryCapacityKwh ?? 75, 1)
+        : roundNum(setup.tankCapacityL ?? 60, 1),
     drivetrain: setup.drivetrain,
     differentialType: setup.differentialType,
+    shiftMode: setup.shiftMode ?? 'standard',
     tireCompound: setup.tireCompound,
     tireWidth: setup.tireWidth,
+    suspensionSetup: setup.suspensionSetup ?? 'stradale',
     suspension: {
       rideHeightM: roundNum(setup.suspension.rideHeightM, 3),
-      springStiffnessMult: roundNum(setup.suspension.springStiffnessMult, 2),
-      damperMult: roundNum(setup.suspension.damperMult, 2),
-      antiRollBarMult: roundNum(setup.suspension.antiRollBarMult, 2),
+      springStiffnessMult: roundNum(setup.suspension.springStiffnessMult, 3),
+      damperMult: roundNum(setup.suspension.damperMult, 3),
+      antiRollBarMult: roundNum(setup.suspension.antiRollBarMult, 3),
     },
     brakes: {
       brakeType: setup.brakes.brakeType,
       discDiameterMm: Math.round(setup.brakes.discDiameterMm),
-      brakeBiasFront: roundNum(setup.brakes.brakeBiasFront, 2),
+      brakeBiasFront: roundNum(setup.brakes.brakeBiasFront, 3),
       autoBias: Boolean(setup.brakes.autoBias),
-      engineBrakingMult: roundNum(setup.brakes.engineBrakingMult, 2),
+      engineBrakingMult: roundNum(setup.brakes.engineBrakingMult, 3),
     },
     aeroLevel: setup.aeroLevel,
     aids: {
@@ -124,15 +143,37 @@ export function computeSetupSignature(setup: VehicleSetup): string {
       tcs: Boolean(setup.aids.tcs),
       esp: Boolean(setup.aids.esp),
     },
-    massKg: Math.round(setup.massKg),
-    payloadKg: Math.round(setup.payloadKg ?? 0),
-    finalDriveMult: roundNum(setup.finalDriveMult ?? 1, 2),
+    massKg: roundNum(setup.massKg, 1),
+    payloadKg: roundNum(setup.payloadKg ?? 0, 1),
+    chassisMassOffsetKg: roundNum(setup.chassisMassOffsetKg ?? 0, 1),
+    finalDriveMult: roundNum(setup.finalDriveMult ?? 1, 3),
+    turboLagMult: roundNum(setup.turboLagMult ?? 1, 3),
     redlineRpmOverride: setup.redlineRpmOverride ? Math.round(setup.redlineRpmOverride) : 0,
     topSpeedCapKmh: setup.topSpeedCapKmh ? Math.round(setup.topSpeedCapKmh) : 0,
   };
 
   const json = JSON.stringify(canonical);
   return `sig_${fnv1a32(json, 0x811c9dc5)}${fnv1a32(json, 0x9e3779b9)}`;
+}
+
+/**
+ * Returns true when a vehicle derived from a catalog preset differs technically
+ * from that preset's factory setup (ignoring paint color and display name).
+ */
+export function isSetupModifiedFromPreset(setup: VehicleSetup): boolean {
+  if (setup.presetId && setup.presetId !== 'custom') {
+    const quickPreset = VEHICLE_PRESETS.find((p) => p.id === setup.presetId);
+    if (quickPreset) {
+      return computeSetupSignature(setup) !== computeSetupSignature(quickPreset.setup);
+    }
+  }
+  if (setup.garagePresetId) {
+    const garageEntry = GARAGE_CATALOG.find((g) => g.id === setup.garagePresetId);
+    if (garageEntry) {
+      return computeSetupSignature(setup) !== computeSetupSignature(garageEntry.setup);
+    }
+  }
+  return false;
 }
 
 export function cloneVehicleSetupSafely(setup: VehicleSetup): VehicleSetup {

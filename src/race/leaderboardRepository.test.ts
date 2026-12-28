@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import { DEFAULT_ENVIRONMENT_CONFIG } from '../physics/environment';
 import {
   DEFAULT_VEHICLE_SETUP,
+  GARAGE_CATALOG,
   VEHICLE_BODY_TEMPLATES,
+  VEHICLE_PRESETS,
   type VehicleBodyType,
   type VehicleSetup,
 } from '../physics/vehicleConfig';
-import { cloneVehicleSetupSafely, computeSetupSignature } from './setupSignature';
+import {
+  cloneVehicleSetupSafely,
+  computeSetupSignature,
+  isSetupModifiedFromPreset,
+} from './setupSignature';
 import {
   clearMemoryGhostFallbackForTests,
   getAllGhostsFromIndexedDb,
@@ -338,4 +344,68 @@ test('OnlineLeaderboardRepository stays unconfigured with zero fake entries by d
   assert.equal(status.label, 'Pronto per connessione server');
   const rows = await repo.getTrackLeaderboard('trk_1', 'hash_v1');
   assert.deepEqual(rows, []);
+});
+
+test('Modifying any single technical parameter on a catalog preset marks it distinct and [Modificata]', () => {
+  // Every untouched factory preset (DEFAULT_VEHICLE_SETUP, VEHICLE_PRESETS, GARAGE_CATALOG) must NOT be flagged [Modificata]
+  assert.equal(isSetupModifiedFromPreset(DEFAULT_VEHICLE_SETUP), false);
+  assert.equal(formatSetupGhostLabel(DEFAULT_VEHICLE_SETUP).includes('[Modificata]'), false);
+  for (const vp of VEHICLE_PRESETS) {
+    assert.equal(isSetupModifiedFromPreset(vp.setup), false, `Quick preset ${vp.id} wrongly flagged [Modificata]`);
+  }
+  for (const gp of GARAGE_CATALOG) {
+    assert.equal(isSetupModifiedFromPreset(gp.setup), false, `Garage preset ${gp.id} wrongly flagged [Modificata]`);
+  }
+
+  const preset = GARAGE_CATALOG[0];
+  const base = cloneVehicleSetupSafely(preset.setup);
+  const baseSig = computeSetupSignature(base);
+  assert.equal(isSetupModifiedFromPreset(base), false);
+  assert.equal(formatSetupGhostLabel(base).includes('[Modificata]'), false);
+
+  // Cosmetic-only edits keep exact signature & unmodified preset status
+  const repainted = cloneVehicleSetupSafely(base);
+  repainted.bodyShape.paintColor = '#0ea5e9';
+  repainted.customName = 'Vernice Speciale';
+  assert.equal(computeSetupSignature(repainted), baseSig);
+  assert.equal(isSetupModifiedFromPreset(repainted), false);
+  assert.equal(formatSetupGhostLabel(repainted).includes('[Modificata]'), false);
+
+  const singleTweaks: Array<[string, (s: VehicleSetup) => void]> = [
+    ['powerHp', (s) => { s.powerHp += 1; }],
+    ['cylinders', (s) => { s.cylinders = s.cylinders === 4 ? 6 : 4; }],
+    ['payloadKg', (s) => { s.payloadKg = (s.payloadKg ?? 0) + 25; }],
+    ['chassisMassOffsetKg', (s) => { s.chassisMassOffsetKg = (s.chassisMassOffsetKg ?? 0) - 40; }],
+    ['shiftMode', (s) => { s.shiftMode = s.shiftMode === 'sport' ? 'eco' : 'sport'; }],
+    ['suspension.springStiffnessMult', (s) => { s.suspension.springStiffnessMult += 0.05; }],
+    ['suspension.rideHeightM', (s) => { s.suspension.rideHeightM += 0.01; }],
+    ['brakes.discDiameterMm', (s) => { s.brakes.discDiameterMm += 10; }],
+    ['brakes.brakeBiasFront', (s) => { s.brakes.brakeBiasFront = Math.min(0.85, s.brakes.brakeBiasFront + 0.02); }],
+    ['aeroShape.hoodHeightM', (s) => { s.bodyShape.hoodHeightM += 0.02; }],
+    ['dimensions.wheelbaseM', (s) => { s.dimensions.wheelbaseM += 0.03; }],
+    ['finalDriveMult', (s) => { s.finalDriveMult = (s.finalDriveMult ?? 1) + 0.04; }],
+    ['turboLagMult', (s) => { s.turboLagMult = (s.turboLagMult ?? 1) + 0.1; }],
+    ['redlineRpmOverride', (s) => { s.redlineRpmOverride = (s.redlineRpmOverride ?? 6500) + 250; }],
+    ['topSpeedCapKmh', (s) => { s.topSpeedCapKmh = (s.topSpeedCapKmh ?? 220) + 15; }],
+    ['aids.abs', (s) => { s.aids.abs = !s.aids.abs; }],
+  ];
+
+  for (const [label, apply] of singleTweaks) {
+    const tweaked = cloneVehicleSetupSafely(base);
+    apply(tweaked);
+    assert.notEqual(
+      computeSetupSignature(tweaked),
+      baseSig,
+      `Expected signature change for single tweak: ${label}`
+    );
+    assert.equal(
+      isSetupModifiedFromPreset(tweaked),
+      true,
+      `Expected isSetupModifiedFromPreset=true for ${label}`
+    );
+    assert.ok(
+      formatSetupGhostLabel(tweaked).includes('[Modificata]'),
+      `Expected [Modificata] in ghost label for ${label}: ${formatSetupGhostLabel(tweaked)}`
+    );
+  }
 });

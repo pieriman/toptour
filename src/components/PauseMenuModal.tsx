@@ -5,6 +5,7 @@ import {
   Gamepad2,
   GraduationCap,
   Hammer,
+  Keyboard,
   LayoutGrid,
   Play,
   RotateCcw,
@@ -63,6 +64,7 @@ interface PauseMenuModalProps {
   onBackToRealMap?: () => void;
   onRepositionNearestRoad?: () => void;
   onOpenFreeRoamPicker?: () => void;
+  onOpenShortcuts?: () => void;
   onReturnToMainMenu: () => void;
 }
 
@@ -95,6 +97,7 @@ export function PauseMenuModal({
   onBackToRealMap,
   onRepositionNearestRoad,
   onOpenFreeRoamPicker,
+  onOpenShortcuts,
   onReturnToMainMenu,
 }: PauseMenuModalProps) {
   const isTimeAttack = appMode === 'time_attack';
@@ -624,6 +627,22 @@ export function PauseMenuModal({
                 <span>Apri Editor Piste</span>
               </button>
             )
+          )}
+
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="pause-btn-shortcuts"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenShortcuts();
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/50 text-slate-200 hover:text-white font-semibold text-xs sm:text-sm cursor-pointer"
+            >
+              <Keyboard className="w-4 h-4 text-sky-400" />
+              <span>Comandi / Shortcut</span>
+            </button>
           )}
 
           <button

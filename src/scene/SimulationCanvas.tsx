@@ -1010,7 +1010,11 @@ export function SimulationCanvas({
     const cam = cameraObjRef.current;
 
     const isFreeRoam = appMode === 'free_roam';
+    realWorldTrackRef.current = realWorldTrack;
     const useReal = isUsingRealWorldMode(appMode, realWorldTrack);
+    if (!useReal) {
+      realTrackCompiledRef.current = null;
+    }
     const isTrackActive =
       appMode === 'track_editor' ||
       ((appMode === 'track_drive' || appMode === 'time_attack') && !useReal);

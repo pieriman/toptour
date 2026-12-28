@@ -28,6 +28,7 @@ import {
   type RoadImperfectionSettings,
 } from './types';
 import {
+  appendDashedCenterLineQuads,
   applyRealRoadWetnessMaterials,
   applyStreetLampLighting,
   buildAltitudeVegetationFromPlacements,
@@ -38,6 +39,7 @@ import {
   createRealDirtMaterial,
   createRealSeaMaterial,
   createRealTerrainMaterial,
+  createRoadCenterLineMaterial,
   mergeSimpleBufferGeometries,
   selectAltitudeTreeArchetype,
   type AlpineRockSpot,
@@ -2685,6 +2687,38 @@ export function buildRealTrackSceneRig(
       const mesh = new THREE.Mesh(asphaltGeo, asphaltMat);
       mesh.receiveShadow = true;
       trackAndRegister(mesh);
+    }
+
+    // 1b. Dashed white centerline strictly on road modes ('circuit' / 'rally') & wide asphalt (>= 6.4m)
+    if (compiled.scenario !== 'track' && compiled.stations.length >= 2) {
+      const clPos: number[] = [];
+      const clNorm: number[] = [];
+      const clIdx: number[] = [];
+      appendDashedCenterLineQuads(
+        compiled.stations.map((s) => ({
+          x: s.x,
+          y: s.y + ROAD_DECK_Y_OFFSET,
+          z: s.z,
+          widthM: s.widthM,
+          surface: s.surface,
+        })),
+        compiled.scenario,
+        clPos,
+        clNorm,
+        clIdx,
+        { closedLoop: compiled.closedLoop, yOffsetM: 0.022 }
+      );
+      if (clIdx.length > 0) {
+        const clGeo = new THREE.BufferGeometry();
+        clGeo.setAttribute('position', new THREE.Float32BufferAttribute(clPos, 3));
+        clGeo.setAttribute('normal', new THREE.Float32BufferAttribute(clNorm, 3));
+        clGeo.setIndex(clIdx);
+        const clMat = createRoadCenterLineMaterial(-3);
+        const clMesh = new THREE.Mesh(clGeo, clMat);
+        clMesh.name = 'real_track_center_line';
+        clMesh.receiveShadow = true;
+        trackAndRegister(clMesh);
+      }
     }
 
     const dirtGeo = buildRoadRibbonGeometry(compiled, 'dirt_mud');

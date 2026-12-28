@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Award,
@@ -12,6 +12,7 @@ import {
   Globe,
   GraduationCap,
   Hammer,
+  Keyboard,
   Map as MapIcon,
   Play,
   Sliders,
@@ -20,6 +21,13 @@ import {
   Upload,
   Wrench,
 } from 'lucide-react';
+import {
+  DRIVE_DESTINATION_CATALOG,
+  type DriveDestinationId,
+  type PendingDriveRequest,
+} from '../navigation/appFlowModel';
+import { isSetupModifiedFromPreset } from '../race/setupSignature';
+import { JsonImportModal, type JsonImportResult } from './JsonImportModal';
 import { PhysicsDiagnosticsModal } from './PhysicsDiagnosticsModal';
 import { TrackSpecSheet } from './TrackSpecSheet';
 import {
@@ -58,7 +66,12 @@ import {
 } from '../realMaps/realTrackNavModel';
 import type { RealWorldTrackData } from '../realMaps/types';
 
-export type MenuInitialView = 'overview' | 'time_attack_setup' | 'academy_curriculum';
+export type MenuInitialView =
+  | 'overview'
+  | 'time_attack_setup'
+  | 'academy_curriculum'
+  | 'drive_destination'
+  | 'confirm_vehicle';
 
 interface MainMenuOverlayProps {
   initialView?: MenuInitialView;
@@ -75,9 +88,15 @@ interface MainMenuOverlayProps {
   externalOverlayOpen?: boolean;
   realWorldDraftCount?: number;
   realWorldTracks?: RealWorldTrackData[];
+  pendingDriveRequest?: PendingDriveRequest | null;
   onEnterFreeLab: (targetMode?: 'proving_ground' | 'track_editor') => void;
   onOpenGarage: () => void;
   onOpenWorkshop: () => void;
+  onOpenGarageForConfirm?: () => void;
+  onOpenWorkshopForConfirm?: () => void;
+  onRequestDrive?: (req: PendingDriveRequest) => void;
+  onConfirmPendingDrive?: () => void;
+  onSelectDriveDestination?: (destId: DriveDestinationId) => void;
   onOpenRealMapCreator: () => void;
   onOpenFreeRoam?: () => void;
   onLaunchTimeAttack: (track: CustomTrack, openWorkshopFirst: boolean) => void;
@@ -92,6 +111,7 @@ interface MainMenuOverlayProps {
   onOpenLeaderboard: (track: CustomTrack) => void;
   onLaunchAcademyLesson: (lessonId: AcademyLessonId) => void;
   onOpenWheelWizard?: () => void;
+  onOpenShortcuts?: () => void;
   wheelActive?: boolean;
 }
 
@@ -110,9 +130,15 @@ export function MainMenuOverlay({
   externalOverlayOpen = false,
   realWorldDraftCount = 0,
   realWorldTracks = [],
+  pendingDriveRequest = null,
   onEnterFreeLab,
   onOpenGarage,
   onOpenWorkshop,
+  onOpenGarageForConfirm,
+  onOpenWorkshopForConfirm,
+  onRequestDrive,
+  onConfirmPendingDrive,
+  onSelectDriveDestination,
   onOpenRealMapCreator,
   onOpenFreeRoam,
   onLaunchTimeAttack,
@@ -124,12 +150,13 @@ export function MainMenuOverlay({
   onOpenLeaderboard,
   onLaunchAcademyLesson,
   onOpenWheelWizard,
+  onOpenShortcuts,
   wheelActive = false,
 }: MainMenuOverlayProps) {
   const [view, setView] = useState<MenuInitialView>(initialView);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const importFileRef = useRef<HTMLInputElement | null>(null);
+  const [importTrackModalOpen, setImportTrackModalOpen] = useState(false);
   const [selectedTrackId, setSelectedTrackId] = useState<string>(() => {
     const allIds = new Set([...BUILTIN_TRACKS, ...savedTracks].map((t) => t.id));
     if (customTrack.blocks.length > 0 && allIds.has(customTrack.id)) {
@@ -142,28 +169,23 @@ export function MainMenuOverlay({
     setView(initialView);
   }, [initialView]);
 
-  const handleImportFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !onImportJsonText) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return;
-      const res = onImportJsonText(reader.result, { fromMenu: true });
-      if (res.ok && res.track) {
-        setSelectedTrackId(res.track.id);
-        setImportFeedback({
-          ok: true,
-          text: `Importata "${res.track.name}" (${res.track.blocks.length} segmenti) e aggiunta alle piste salvate.`,
-        });
-      } else {
-        setImportFeedback({
-          ok: false,
-          text: res.error ?? "Errore durante l'importazione del file JSON.",
-        });
-      }
+  const handleImportTrackText = (rawText: string): JsonImportResult => {
+    if (!onImportJsonText) {
+      return { ok: false, error: 'Importazione pista non disponibile in questa vista.' };
+    }
+    const res = onImportJsonText(rawText, { fromMenu: true });
+    if (res.ok && res.track) {
+      setSelectedTrackId(res.track.id);
+      setImportFeedback({
+        ok: true,
+        text: `Importata "${res.track.name}" (${res.track.blocks.length} segmenti) e aggiunta alle piste salvate.`,
+      });
+      return { ok: true, label: res.track.name };
+    }
+    return {
+      ok: false,
+      error: res.error ?? "Errore durante l'importazione della pista JSON.",
     };
-    reader.readAsText(file);
-    e.target.value = '';
   };
 
   const availableTracks: CustomTrack[] = (() => {
@@ -230,20 +252,30 @@ export function MainMenuOverlay({
     0
   );
 
-  // Enter / Space starts Laboratorio Libero cleanly from the main overview (accessibility & quick launch)
+  // Enter / Space starts Piazzale quickly from overview (or confirms vehicle in confirm_vehicle)
   useEffect(() => {
-    if (view !== 'overview' || diagnosticsOpen || externalOverlayOpen) return;
+    if (diagnosticsOpen || externalOverlayOpen) return;
+    if (view !== 'overview' && view !== 'confirm_vehicle') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Enter' || e.code === 'Space') {
+      if (e.code === 'Enter') {
         e.preventDefault();
-        onEnterFreeLab('proving_ground');
+        if (view === 'confirm_vehicle' && onConfirmPendingDrive) {
+          onConfirmPendingDrive();
+        } else if (view === 'overview') {
+          if (onRequestDrive) {
+            onRequestDrive({ kind: 'proving_ground', label: 'Piazzale di Prova' });
+          } else {
+            onEnterFreeLab('proving_ground');
+          }
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [view, diagnosticsOpen, externalOverlayOpen, onEnterFreeLab]);
+  }, [view, diagnosticsOpen, externalOverlayOpen, onConfirmPendingDrive, onEnterFreeLab, onRequestDrive]);
 
   const currentVehicleLabel = formatSetupGhostLabel(vehicleSetup);
+  const currentVehicleModified = isSetupModifiedFromPreset(vehicleSetup);
 
   return (
     <div
@@ -293,13 +325,13 @@ export function MainMenuOverlay({
                 data-testid="app-version-badge"
                 className="inline-flex items-center rounded-md bg-sky-500/20 border border-sky-400/45 px-2 py-0.5 font-mono-num text-[11px] font-bold text-sky-200 tracking-wide"
               >
-                v2.4.3
+                v2.8.0
               </span>
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="menu-btn-physics-bench"
@@ -307,10 +339,10 @@ export function MainMenuOverlay({
               e.currentTarget.blur();
               setDiagnosticsOpen(true);
             }}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#0f172a]/95 hover:bg-slate-800 border border-sky-400/45 px-3.5 py-2 text-xs font-semibold text-sky-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f172a]/95 hover:bg-slate-800 border border-sky-400/45 px-3 py-2 text-xs font-semibold text-sky-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <FlaskConical className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            <span>Banco Prova Fisica (12 Test + Rulli)</span>
+            <span>Banco Prova Fisica</span>
           </button>
 
           {onOpenWheelWizard && (
@@ -321,70 +353,118 @@ export function MainMenuOverlay({
                 e.currentTarget.blur();
                 onOpenWheelWizard();
               }}
-              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
                 wheelActive
                   ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/55 text-emerald-200'
                   : 'bg-[#0f172a]/95 hover:bg-slate-800 border-slate-500/45 text-slate-200'
               }`}
             >
               <Sliders className={`w-3.5 h-3.5 shrink-0 ${wheelActive ? 'text-emerald-300' : 'text-sky-400'}`} />
-              <span>{wheelActive ? 'Volante 1:1 Attivo' : 'Volante & Pedali'}</span>
+              <span>{wheelActive ? 'Volante 1:1' : 'Volante'}</span>
             </button>
           )}
 
-          <div className="flex items-center gap-2 rounded-xl bg-[#0f172a]/95 border border-slate-500/30 px-3 py-2 text-xs text-slate-200">
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              data-testid="menu-btn-shortcuts"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenShortcuts();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f172a]/95 hover:bg-slate-800 border border-slate-500/45 px-3 py-2 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <Keyboard className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>Comandi</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-1.5 rounded-xl bg-[#0f172a]/95 border border-slate-500/30 px-3 py-2 text-xs text-slate-200">
             <Wrench className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            <span className="text-slate-400">Veicolo attivo:</span>
-            <span className="font-semibold text-white">{currentVehicleLabel}</span>
+            <span className="font-semibold text-white max-w-[200px] truncate">{currentVehicleLabel}</span>
           </div>
         </div>
       </div>
 
       {/* Main Content */}
       {view === 'overview' ? (
-        <div className="my-auto py-4 max-w-5xl w-full">
-          <div className="mb-4">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
-              Seleziona Modalità
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* 1. Laboratorio Libero */}
-            <div className="rounded-2xl bg-[#0f172a]/92 border border-sky-400/50 p-5 flex flex-col justify-between gap-4 shadow-xl">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-sky-300">
-                    <Compass className="w-4 h-4" />
-                    Modalità 1 · Libera &amp; Ghost A/B
-                  </span>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-400/30">
-                    Attiva
-                  </span>
-                </div>
-                <h3 className="font-display text-xl font-bold text-white mb-1.5">
-                  Laboratorio Libero
-                </h3>
+        <div className="my-auto mx-auto py-4 max-w-6xl w-full">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
+            {/* 1. AUTO */}
+            <section
+              data-testid="menu-card-auto"
+              className="rounded-2xl bg-[#0b1220]/94 border border-cyan-400/50 p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-2xl"
+            >
+              <div className="space-y-2">
+                <p className="font-mono-num text-[11px] font-bold uppercase tracking-widest text-cyan-300">
+                  1 · AUTO
+                </p>
+                <h2 className="font-display text-2xl font-bold text-white">
+                  Garage &amp; Officina
+                </h2>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Piazzale di Prova multi-superficie, Officina Tecnica unificata, Meteo e
-                  Editor Piste 3D. Confronta ogni assetto dal vivo con Ghost A/B.
+                  Scegli dal catalogo 3D oppure costruisci e tara ogni singolo parametro meccanico e telaistico.
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="flex flex-col gap-2.5">
                 <button
                   type="button"
-                  data-start="true"
-                  data-testid="menu-btn-free-lab"
+                  data-testid="menu-open-garage"
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    onEnterFreeLab('proving_ground');
+                    onOpenGarage();
                   }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold text-sm tracking-wide transition-colors cursor-pointer shadow-lg"
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm transition-colors cursor-pointer shadow-lg"
                 >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Entra nel Piazzale</span>
+                  <span className="inline-flex items-center gap-2.5">
+                    <CarFront className="w-4 h-4 shrink-0" />
+                    <span>Scegli l&apos;Auto (Garage)</span>
+                  </span>
+                  <span className="text-[11px] font-semibold opacity-80">Showroom</span>
                 </button>
+
+                <button
+                  type="button"
+                  data-testid="menu-open-workshop"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onOpenWorkshop();
+                  }}
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-400/40 text-slate-100 font-display font-bold text-sm transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Wrench className="w-4 h-4 text-cyan-300 shrink-0" />
+                    <span>Crea o Modifica (Officina)</span>
+                  </span>
+                  <span className="text-[11px] font-normal text-slate-400">Banco 3D</span>
+                </button>
+              </div>
+
+              <div className="pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                <span className="whitespace-nowrap shrink-0">Veicolo attuale</span>
+                <span className="font-semibold text-slate-200 truncate">{currentVehicleLabel}</span>
+              </div>
+            </section>
+
+            {/* 2. PISTA */}
+            <section
+              data-testid="menu-card-pista"
+              className="rounded-2xl bg-[#0b1220]/94 border border-sky-400/50 p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-2xl"
+            >
+              <div className="space-y-2">
+                <p className="font-mono-num text-[11px] font-bold uppercase tracking-widest text-sky-300">
+                  2 · PISTA
+                </p>
+                <h2 className="font-display text-2xl font-bold text-white">
+                  Costruisci Tracciati
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  Disegna un circuito da zero nell&apos;Editor 3D oppure importa strade reali con rilievi altimetrici OSM.
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
                 <button
                   type="button"
                   data-testid="menu-btn-editor"
@@ -392,107 +472,101 @@ export function MainMenuOverlay({
                     e.currentTarget.blur();
                     onEnterFreeLab('track_editor');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/45 text-emerald-200 font-semibold text-xs transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-bold text-sm transition-colors cursor-pointer shadow-lg"
                 >
-                  <Hammer className="w-3.5 h-3.5" />
-                  <span>Apri Editor Piste</span>
+                  <span className="inline-flex items-center gap-2.5">
+                    <Hammer className="w-4 h-4 shrink-0" />
+                    <span>Crea Pista da Zero</span>
+                  </span>
+                  <span className="text-[11px] font-semibold opacity-80">Editor 3D</span>
                 </button>
-                {realWorldTracks.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="menu-btn-free-lab-real-tracks"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      setSelectedTrackId(realWorldTracks[0].id);
-                      setView('time_attack_setup');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/45 text-sky-200 font-semibold text-xs transition-colors cursor-pointer"
-                  >
-                    <span>
-                      🗺️ {realWorldTracks.length}{' '}
-                      {realWorldTracks.length === 1 ? 'Pista Reale' : 'Piste Reali'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </div>
 
-            {/* 2. Corsa contro il Tempo (Time Attack) */}
-            <div className="rounded-2xl bg-[#0f172a]/92 border border-amber-400/50 p-5 flex flex-col justify-between gap-4 shadow-xl">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">
-                    <Flag className="w-4 h-4" />
-                    Modalità 2 · Cronometro &amp; Telemetria
-                  </span>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/35">
-                    Attiva
-                  </span>
-                </div>
-                <h3 className="font-display text-xl font-bold text-white mb-1.5">
-                  Corsa contro il Tempo
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Scegli una pista preset o salvata dall&apos;Editor, prepara il veicolo in Officina,
-                  parti al Semaforo 3-2-1-VIA! con giri continui e sfida il Ghost A/B.
-                </p>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 pt-1">
                 <button
                   type="button"
-                  data-testid="menu-btn-time-attack"
+                  data-testid="menu-btn-real-map-creator"
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    setView('time_attack_setup');
+                    onOpenRealMapCreator();
                   }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-display font-bold text-sm tracking-wide transition-colors cursor-pointer shadow-lg"
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-sky-400/40 text-slate-100 font-display font-bold text-sm transition-colors cursor-pointer"
                 >
-                  <Clock className="w-4 h-4" />
-                  <span>Scegli Pista &amp; Gareggia</span>
+                  <span className="inline-flex items-center gap-2.5">
+                    <MapIcon className="w-4 h-4 text-sky-300 shrink-0" />
+                    <span>Crea da Mappa Reale</span>
+                  </span>
+                  <span className="text-[11px] font-normal text-slate-400">
+                    {realWorldDraftCount > 0 ? `${realWorldDraftCount} salvate` : 'OSM 2D'}
+                  </span>
                 </button>
-                <span className="text-[11px] text-slate-400 tabular-nums">
-                  {availableTracks.length + realWorldTracks.length} piste disponibili
+              </div>
+
+              <div className="pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                <span>Tracciati in archivio</span>
+                <span className="font-mono-num font-semibold text-slate-200">
+                  {availableTracks.length + realWorldTracks.length} piste
                 </span>
               </div>
-            </div>
+            </section>
 
-            {/* 3. Accademia — Scuola Guida & Guida Sicura (Full 12-Lesson Featured Card) */}
-            <div
-              data-testid="menu-card-academy"
-              className="md:col-span-2 rounded-2xl bg-[#0f172a]/94 border border-emerald-400/55 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl"
+            {/* 3. GUIDA */}
+            <section
+              data-testid="menu-card-guida"
+              className="rounded-2xl bg-[#0b1220]/94 border border-emerald-400/55 p-5 sm:p-6 flex flex-col justify-between gap-4 shadow-2xl"
             >
-              <div className="space-y-1.5 max-w-2xl">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300">
-                    <GraduationCap className="w-4 h-4" />
-                    Modalità 3 · Scuola Guida &amp; Guida Sicura
-                  </span>
-                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
-                    3 Livelli · 12 Lezioni Pratiche
-                  </span>
-                </div>
-                <h3 className="font-display text-xl sm:text-2xl font-bold text-white">
-                  Accademia — Scuola Guida &amp; Guida Sicura
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Dai fondamentali (frenata ABS, Apex, Cerchio di Kamm, slalom, salita al 16,5%) alle
-                  emergenze reali (Test dell&apos;Alce, μ-Split, aquaplaning, gomme a -4°C) fino al
-                  controllo al limite (sottosterzo, piastra di sbandamento e skidpad circolare).
+              <div className="space-y-1.5">
+                <p className="font-mono-num text-[11px] font-bold uppercase tracking-widest text-emerald-300">
+                  3 · GUIDA
+                </p>
+                <h2 className="font-display text-2xl font-bold text-white">
+                  Scendi in Pista
+                </h2>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Scegli cosa fare: potrai confermare o modificare l&apos;auto con un click prima di partire.
                 </p>
               </div>
 
-              <div className="flex flex-col sm:items-end gap-2.5 shrink-0">
-                <div className="flex items-center gap-3 text-xs tabular-nums">
-                  <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {completedAcademyCount}/12 completate
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  data-start="true"
+                  data-testid="menu-btn-free-lab"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    if (onRequestDrive) {
+                      onRequestDrive({ kind: 'proving_ground', label: 'Piazzale di Prova' });
+                    } else {
+                      onEnterFreeLab('proving_ground');
+                    }
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display font-bold text-sm transition-colors cursor-pointer shadow-md"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Compass className="w-4 h-4 shrink-0" />
+                    <span>Piazzale di Prova</span>
                   </span>
-                  <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
-                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                    {totalAcademyStars}/36 stelle
+                  <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="menu-btn-test-track"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    if (onRequestDrive) {
+                      onRequestDrive({ kind: 'test_track', label: 'Pista Test' });
+                    } else {
+                      onEnterFreeLab('proving_ground');
+                    }
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-emerald-400/50 text-slate-100 font-semibold text-xs sm:text-sm transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Flag className="w-4 h-4 text-sky-400 shrink-0" />
+                    <span>Pista Test</span>
                   </span>
-                </div>
+                  <span className="text-[11px] text-slate-400">Rapida</span>
+                </button>
+
                 <button
                   type="button"
                   data-testid="menu-btn-academy"
@@ -500,149 +574,302 @@ export function MainMenuOverlay({
                     e.currentTarget.blur();
                     setView('academy_curriculum');
                   }}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display font-bold text-sm tracking-wide transition-colors cursor-pointer shadow-lg"
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-emerald-400/50 text-slate-100 font-semibold text-xs sm:text-sm transition-colors cursor-pointer"
                 >
-                  <GraduationCap className="w-4 h-4" />
-                  <span>Apri Curriculum Accademia</span>
+                  <span className="inline-flex items-center gap-2">
+                    <GraduationCap className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Scuola Guida (Accademia)</span>
+                  </span>
+                  <span className="font-mono-num text-[11px] text-emerald-300">
+                    {completedAcademyCount}/12
+                  </span>
                 </button>
+
+                <button
+                  type="button"
+                  data-testid="menu-btn-time-attack"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setView('time_attack_setup');
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400/50 text-slate-100 font-semibold text-xs sm:text-sm transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Scegli Pista</span>
+                  </span>
+                  <span className="text-[11px] text-amber-300">Top Gear &amp; Time Attack</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="menu-btn-free-roam"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    if (onRequestDrive) {
+                      onRequestDrive({ kind: 'free_roam', label: 'Mondo Reale (Guida Libera)' });
+                    } else {
+                      onOpenFreeRoam?.();
+                    }
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-emerald-400/50 text-slate-100 font-semibold text-xs sm:text-sm transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                    <Globe className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span>Mondo Reale</span>
+                  </span>
+                  <span className="text-[11px] text-slate-400 whitespace-nowrap">OpenFreeMap</span>
+                </button>
+              </div>
+            </section>
+          </div>
+        </div>
+      ) : view === 'drive_destination' ? (
+        /* AUTO -> GUIDA Destination Picker */
+        <div
+          data-testid="drive-destination-view"
+          className="my-auto mx-auto py-4 max-w-5xl w-full rounded-2xl bg-[#0b1220]/96 border border-emerald-400/45 p-5 sm:p-6 shadow-2xl space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-slate-800">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                data-testid="drive-dest-back-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setView('overview');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-xs font-semibold text-slate-100 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Home</span>
+              </button>
+              <div>
+                <h2 className="font-display text-xl font-bold text-white">
+                  Dove vuoi guidare?
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Auto pronta:{' '}
+                  <span className="font-semibold text-cyan-200">{currentVehicleLabel}</span>
+                </p>
               </div>
             </div>
 
-            {/* 4. Garage — Showroom 3D */}
-            <div
-              data-testid="menu-card-garage"
-              className="rounded-2xl bg-[#0f172a]/92 border border-cyan-400/45 p-4 flex items-center justify-between gap-4 shadow-xl"
-            >
-              <div className="space-y-1">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-cyan-300">
-                  <CarFront className="w-4 h-4" />
-                  Showroom 3D · 5 Categorie
-                </span>
-                <h3 className="font-display text-lg font-bold text-white">
-                  Garage Veicoli
-                </h3>
-                <p className="text-xs text-slate-300 leading-snug">
-                  Auto Reali, Elettriche, d&apos;Epoca, Prototipi &amp; F1, Esperimenti e Le Mie Auto.
-                </p>
-              </div>
-
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                data-testid="menu-open-garage"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onOpenGarage();
                 }}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer shadow-lg whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
               >
-                <CarFront className="w-4 h-4" />
-                <span>Apri Garage</span>
+                <CarFront className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Cambia Auto</span>
               </button>
-            </div>
-
-            {/* 5. Officina Tecnica Full-Screen */}
-            <div
-              data-testid="menu-card-workshop"
-              className="rounded-2xl bg-[#0f172a]/92 border border-violet-400/45 p-4 flex items-center justify-between gap-4 shadow-xl"
-            >
-              <div className="space-y-1">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-violet-300">
-                  <Wrench className="w-4 h-4" />
-                  Banco Ingegneria · Da 6 a 1.150 CV
-                </span>
-                <h3 className="font-display text-lg font-bold text-white">
-                  Officina Tecnica
-                </h3>
-                <p className="text-xs text-slate-300 leading-snug">
-                  Carrozzeria 3D, Pneumatici, Motore, Freni, Assetto &amp; Aero con guida [?].
-                </p>
-              </div>
-
               <button
                 type="button"
-                data-testid="menu-open-workshop"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onOpenWorkshop();
                 }}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-violet-400 hover:bg-violet-300 text-slate-950 font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer shadow-lg whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
               >
-                <Wrench className="w-4 h-4" />
-                <span>Apri Officina</span>
+                <Wrench className="w-3.5 h-3.5 text-amber-400" />
+                <span>Officina</span>
               </button>
             </div>
+          </div>
 
-            {/* 6. Crea Pista da Mappa Reale (Step 1) */}
-            <div
-              data-testid="menu-card-real-map-creator"
-              className="rounded-2xl bg-[#0f172a]/92 border border-sky-400/45 p-4 flex items-center justify-between gap-4 shadow-xl"
-            >
-              <div className="space-y-1">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-sky-300">
-                  <MapIcon className="w-4 h-4" />
-                  Mappe Reali 2D · OpenStreetMap
-                  {realWorldDraftCount > 0 ? ` · ${realWorldDraftCount} bozze` : ''}
-                </span>
-                <h3 className="font-display text-lg font-bold text-white">
-                  Crea Pista da Mappa Reale
-                </h3>
-                <p className="text-xs text-slate-300 leading-snug">
-                  Disegna circuiti su strade reali con quote altimetriche, larghezze ed edifici OSM.
-                </p>
-              </div>
-
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {DRIVE_DESTINATION_CATALOG.map((dest) => {
+              const icon =
+                dest.id === 'proving_ground' ? (
+                  <Compass className="w-5 h-5 text-emerald-400" />
+                ) : dest.id === 'test_track' ? (
+                  <Flag className="w-5 h-5 text-sky-400" />
+                ) : dest.id === 'academy' ? (
+                  <GraduationCap className="w-5 h-5 text-emerald-300" />
+                ) : dest.id === 'choose_track' ? (
+                  <Clock className="w-5 h-5 text-amber-400" />
+                ) : (
+                  <Globe className="w-5 h-5 text-cyan-400" />
+                );
+              return (
+                <button
+                  key={dest.id}
+                  type="button"
+                  data-testid={`drive-dest-card-${dest.id}`}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    if (onSelectDriveDestination) {
+                      onSelectDriveDestination(dest.id);
+                    } else if (dest.id === 'academy') {
+                      setView('academy_curriculum');
+                    } else if (dest.id === 'choose_track') {
+                      setView('time_attack_setup');
+                    } else if (dest.id === 'free_roam') {
+                      onOpenFreeRoam?.();
+                    } else {
+                      onEnterFreeLab('proving_ground');
+                    }
+                  }}
+                  className="text-left rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 hover:border-emerald-400/60 p-4 flex flex-col justify-between gap-3 transition-colors cursor-pointer"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      {icon}
+                      <span className="font-display text-xs font-bold text-emerald-300">
+                        {dest.ctaLabel} →
+                      </span>
+                    </div>
+                    <h3 className="font-display text-base font-bold text-white">
+                      {dest.title}
+                    </h3>
+                    <p className="text-xs text-slate-400 leading-relaxed">{dest.subtitle}</p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : view === 'confirm_vehicle' ? (
+        /* GUIDA -> Conferma Auto -> Scendi in Pista */
+        <div
+          data-testid="confirm-vehicle-view"
+          className="my-auto py-4 max-w-2xl w-full mx-auto rounded-2xl bg-[#0b1220]/96 border border-cyan-400/50 p-5 sm:p-6 shadow-2xl space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-slate-800">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
-                data-testid="menu-btn-real-map-creator"
+                data-testid="confirm-vehicle-back-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  onOpenRealMapCreator();
+                  setView('overview');
                 }}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer shadow-lg whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-xs font-semibold text-slate-100 cursor-pointer"
               >
-                <MapIcon className="w-4 h-4" />
-                <span>Mappa Reale</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Indietro</span>
               </button>
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  Destinazione selezionata
+                </p>
+                <h2 className="font-display text-xl font-bold text-white">
+                  {pendingDriveRequest?.label ?? 'Piazzale di Prova'}
+                </h2>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-slate-900/90 border border-slate-700/80 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className="w-4 h-4 rounded-full border border-white/40 shrink-0"
+                  style={{ backgroundColor: vehicleSetup.bodyShape.paintColor }}
+                />
+                <div className="min-w-0">
+                  <p className="text-[10.5px] uppercase tracking-wider text-slate-400">
+                    Auto pre-selezionata
+                  </p>
+                  <p className="font-display text-lg font-bold text-white truncate">
+                    {currentVehicleLabel}
+                    {currentVehicleModified && (
+                      <span className="ml-2 text-xs font-semibold text-amber-300">
+                        [Modificata]
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
             </div>
 
-            {/* 7. 3ª Modalità: Guida Libera Mondo Reale */}
-            <div
-              data-testid="menu-card-free-roam"
-              className="rounded-2xl bg-[#0f172a]/92 border border-emerald-400/50 p-4 flex items-center justify-between gap-4 shadow-xl"
-            >
-              <div className="space-y-1">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                  <Globe className="w-4 h-4 text-emerald-300" />
-                  3ª Modalità · Streaming OpenFreeMap
-                </span>
-                <h3 className="font-display text-lg font-bold text-white">
-                  Guida Libera Mondo Reale
-                </h3>
-                <p className="text-xs text-slate-300 leading-snug">
-                  Esplorazione continua su strade reali in 3D, GPS Heading-Up, meteo e sole dal vivo.
-                </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800 text-xs">
+              <div>
+                <span className="text-[10px] uppercase text-slate-400 block">Potenza</span>
+                <span className="font-mono-num font-bold text-white">{vehicleSetup.powerHp} CV</span>
               </div>
+              <div>
+                <span className="text-[10px] uppercase text-slate-400 block">Massa</span>
+                <span className="font-mono-num font-bold text-white">{vehicleSetup.massKg} kg</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase text-slate-400 block">Trazione</span>
+                <span className="font-mono-num font-bold text-white">
+                  {vehicleSetup.drivetrain} · {vehicleSetup.axleCount} assi
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase text-slate-400 block">Cambio</span>
+                <span className="font-mono-num font-bold text-white uppercase">
+                  {vehicleSetup.shiftMode ?? 'standard'}
+                </span>
+              </div>
+            </div>
+          </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                data-testid="menu-btn-free-roam"
+                data-testid="confirm-vehicle-garage-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  onOpenFreeRoam?.();
+                  if (onOpenGarageForConfirm) {
+                    onOpenGarageForConfirm();
+                  } else {
+                    onOpenGarage();
+                  }
                 }}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer shadow-lg whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-400/45 text-cyan-200 font-semibold text-xs sm:text-sm cursor-pointer"
               >
-                <Globe className="w-4 h-4" />
-                <span>Guida Libera</span>
+                <CarFront className="w-4 h-4 text-cyan-400" />
+                <span>Scegli altra Auto</span>
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-vehicle-workshop-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  if (onOpenWorkshopForConfirm) {
+                    onOpenWorkshopForConfirm();
+                  } else {
+                    onOpenWorkshop();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-amber-400/45 text-amber-200 font-semibold text-xs sm:text-sm cursor-pointer"
+              >
+                <Wrench className="w-4 h-4 text-amber-300" />
+                <span>Modifica in Officina</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              data-testid="confirm-vehicle-go-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                if (onConfirmPendingDrive) {
+                  onConfirmPendingDrive();
+                } else {
+                  onEnterFreeLab('proving_ground');
+                }
+              }}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display font-bold text-sm cursor-pointer shadow-lg"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Scendi in Pista</span>
+            </button>
           </div>
         </div>
       ) : view === 'academy_curriculum' ? (
         /* Academy 3-Level 12-Lesson Curriculum Sub-view */
         <div
           data-testid="academy-curriculum-view"
-          className="my-auto py-3 max-w-6xl w-full rounded-2xl bg-[#0b0f17]/95 border border-emerald-400/40 p-5 shadow-2xl"
+          className="my-auto mx-auto py-3 max-w-6xl w-full rounded-2xl bg-[#0b0f17]/95 border border-emerald-400/40 p-5 shadow-2xl"
         >
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-slate-700/60">
             <div className="flex items-center gap-3">
@@ -712,7 +939,15 @@ export function MainMenuOverlay({
                           data-testid={`academy-lesson-card-${lesson.id}`}
                           onClick={(e) => {
                             e.currentTarget.blur();
-                            onLaunchAcademyLesson(lesson.id);
+                            if (onRequestDrive) {
+                              onRequestDrive({
+                                kind: 'academy_lesson',
+                                lessonId: lesson.id,
+                                label: `Accademia · ${lesson.title}`,
+                              });
+                            } else {
+                              onLaunchAcademyLesson(lesson.id);
+                            }
                           }}
                           className="text-left rounded-xl p-3.5 bg-slate-900/90 hover:bg-slate-800/95 border border-slate-700/70 hover:border-emerald-400/60 transition-colors cursor-pointer flex flex-col justify-between gap-2.5"
                         >
@@ -777,7 +1012,7 @@ export function MainMenuOverlay({
         /* Time Attack Track & Setup Selection Sub-view */
         <div
           data-testid="time-attack-setup-view"
-          className="my-auto py-3 max-w-5xl w-full rounded-2xl bg-[#0b0f17]/94 border border-amber-400/35 p-5 shadow-2xl"
+          className="my-auto mx-auto py-3 max-w-5xl w-full rounded-2xl bg-[#0b0f17]/94 border border-amber-400/35 p-5 shadow-2xl"
         >
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-700/60">
             <div className="flex items-center gap-3">
@@ -806,20 +1041,12 @@ export function MainMenuOverlay({
 
             {onImportJsonText && (
               <div className="flex items-center gap-2">
-                <input
-                  ref={importFileRef}
-                  type="file"
-                  accept=".json,application/json"
-                  data-testid="menu-input-import-track-file"
-                  onChange={handleImportFileChange}
-                  className="hidden"
-                />
                 <button
                   type="button"
                   data-testid="menu-btn-import-track"
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    importFileRef.current?.click();
+                    setImportTrackModalOpen(true);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/55 text-sky-200 text-xs font-semibold cursor-pointer transition-colors"
                 >
@@ -1152,7 +1379,23 @@ export function MainMenuOverlay({
                   data-testid="time-attack-free-drive-btn"
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    if (selectedRealWorld && onLaunchRealWorldDrive) {
+                    if (onRequestDrive) {
+                      if (selectedRealWorld) {
+                        onRequestDrive({
+                          kind: 'real_track',
+                          track: selectedRealWorld,
+                          mode: 'drive',
+                          label: `${selectedRealWorld.config.name} (Guida Libera)`,
+                        });
+                      } else {
+                        onRequestDrive({
+                          kind: 'custom_track',
+                          track: selectedTrack,
+                          mode: 'drive',
+                          label: `${selectedTrack.name} (Guida Libera)`,
+                        });
+                      }
+                    } else if (selectedRealWorld && onLaunchRealWorldDrive) {
                       onLaunchRealWorldDrive(selectedRealWorld);
                     } else if (onLaunchTrackDrive) {
                       onLaunchTrackDrive(selectedTrack);
@@ -1187,7 +1430,23 @@ export function MainMenuOverlay({
                 data-testid="time-attack-start-race-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  if (selectedRealWorld && onLaunchRealWorldTimeAttack) {
+                  if (onRequestDrive) {
+                    if (selectedRealWorld) {
+                      onRequestDrive({
+                        kind: 'real_track',
+                        track: selectedRealWorld,
+                        mode: 'time_attack',
+                        label: `${selectedRealWorld.config.name} (Time Attack)`,
+                      });
+                    } else {
+                      onRequestDrive({
+                        kind: 'custom_track',
+                        track: selectedTrack,
+                        mode: 'time_attack',
+                        label: `${selectedTrack.name} (Time Attack)`,
+                      });
+                    }
+                  } else if (selectedRealWorld && onLaunchRealWorldTimeAttack) {
                     onLaunchRealWorldTimeAttack(selectedRealWorld, false);
                   } else {
                     onLaunchTimeAttack(selectedTrack, false);
@@ -1204,7 +1463,7 @@ export function MainMenuOverlay({
       )}
 
       {/* Bottom Controls Hint */}
-      <p className="text-xs text-slate-300 text-center max-w-4xl">
+      <p className="text-xs text-slate-300 text-center max-w-4xl mx-auto">
         W/S o Frecce: Gas/Freno (Shift: 50%) · A/D: Sterzo · Spazio: Freno a mano · E/Q: Cambio Man · Volante USB 1:1 · Pad Xbox/PS: RT/LT gas/freno, Stick sx sterzo, A/✕ freno a mano, Y/△ visuale · C/G/M/H/R/P. Su Xbox Edge attiva Menu ☰ → Usa controlli di gioco.
       </p>
 
@@ -1213,6 +1472,13 @@ export function MainMenuOverlay({
         onClose={() => setDiagnosticsOpen(false)}
         activeSetup={vehicleSetup}
         savedVehicles={savedVehicles}
+      />
+
+      <JsonImportModal
+        open={importTrackModalOpen}
+        mode="track"
+        onClose={() => setImportTrackModalOpen(false)}
+        onImportText={handleImportTrackText}
       />
     </div>
   );

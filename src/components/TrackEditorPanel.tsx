@@ -1,7 +1,9 @@
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
+  Bot,
   Check,
   ChevronDown,
   ChevronUp,
@@ -14,6 +16,7 @@ import {
   FlipHorizontal2,
   FolderOpen,
   Hammer,
+  Home,
   Link2,
   Map as MapIcon,
   Paintbrush,
@@ -30,6 +33,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { AiPromptModal } from './AiPromptModal';
+import { JsonImportModal, type JsonImportResult } from './JsonImportModal';
 import type { FreeDrawNode, FreeDrawSubTool } from '../tracks/freeDrawSpline';
 import { TrackSpecSheet } from './TrackSpecSheet';
 import {
@@ -135,7 +140,8 @@ interface TrackEditorPanelProps {
   onTogglePaintAppliesBarrier: () => void;
   onZoomDelta: (delta: number) => void;
   onDriveTrack: () => void;
-  onReturnToProvingGround: () => void;
+  onReturnToMainMenu: () => void;
+  onReturnToProvingGround?: () => void;
   onSaveTrack: () => void;
   onSaveTrackAs: (newName: string) => void;
   onRenameSavedTrack: (id: string, newName: string) => void;
@@ -143,7 +149,9 @@ interface TrackEditorPanelProps {
   onDeleteSavedTrack: (id: string) => void;
   onNewEmptyTrack: () => void;
   onExportTrack: () => void;
-  onImportJsonText: (json: string) => void;
+  onImportJsonText: (
+    json: string
+  ) => { ok: boolean; track?: CustomTrack; error?: string } | void;
   freeDrawSubTool: FreeDrawSubTool;
   freeDrawNodes: FreeDrawNode[];
   freeDrawClosed: boolean;
@@ -277,7 +285,7 @@ export function TrackEditorPanel({
   onTogglePaintAppliesBarrier,
   onZoomDelta,
   onDriveTrack,
-  onReturnToProvingGround,
+  onReturnToMainMenu,
   onSaveTrack,
   onSaveTrackAs,
   onRenameSavedTrack,
@@ -310,7 +318,8 @@ export function TrackEditorPanel({
   const [saveAsDraft, setSaveAsDraft] = useState('');
   const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [aiPromptOpen, setAiPromptOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const trackStats = useMemo(() => computeTrackStats(track), [track]);
   const hasStartBlock = track.blocks.some((b) => b.type === 'start' || Boolean(b.isStart));
@@ -347,17 +356,15 @@ export function TrackEditorPanel({
     setSaveAsModalOpen(false);
   };
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onImportJsonText(reader.result);
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
+  const handleImportTrackText = (rawText: string): JsonImportResult => {
+    const res = onImportJsonText(rawText);
+    if (res && !res.ok) {
+      return {
+        ok: false,
+        error: res.error || 'Impossibile importare la pista dal testo incollato.',
+      };
+    }
+    return { ok: true, label: res?.track?.name };
   };
 
   return (
@@ -367,186 +374,205 @@ export function TrackEditorPanel({
         data-testid="track-editor-topbar"
         className="fixed top-3 left-3 right-3 z-30 flex flex-wrap items-start justify-between gap-2 pointer-events-none"
       >
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-[#0b0f17]/92 border border-slate-400/25 rounded-xl px-2.5 py-1.5 shadow-xl">
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="btn-editor-drive-track"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onDriveTrack();
-            }}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer whitespace-nowrap shadow"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            <span>Guida questa Pista</span>
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="btn-editor-to-proving-ground"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onReturnToProvingGround();
-            }}
-            className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-500/30 text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <span>Torna al Piazzale</span>
-          </button>
-
-          <div className="h-4 w-px bg-slate-700 mx-0.5" />
-
-          <input
-            type="text"
-            data-testid="input-track-name"
-            value={track.name}
-            onChange={(e) => onChangeTrackName(e.target.value)}
-            maxLength={42}
-            placeholder="Nome pista..."
-            className="bg-slate-900 border border-slate-600/60 rounded-md px-2 py-1 text-xs font-semibold text-white w-44 sm:w-48 focus:outline-none focus:border-sky-400"
-          />
-
-          <span
-            data-testid="editor-dirty-indicator"
-            data-dirty={hasUnsavedChanges ? 'true' : 'false'}
-            title={
-              hasUnsavedChanges
-                ? 'Ci sono modifiche non ancora salvate rispetto all’ultimo salvataggio'
-                : 'Tutte le modifiche risultano salvate'
-            }
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-semibold whitespace-nowrap ${
-              hasUnsavedChanges
-                ? 'bg-amber-500/16 border-amber-400/50 text-amber-200'
-                : 'bg-emerald-500/14 border-emerald-400/40 text-emerald-300'
-            }`}
-          >
-            <span>{hasUnsavedChanges ? '● Modifiche non salvate' : '✓ Salvato'}</span>
-          </span>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="btn-save-track"
-            title={
-              nameChangedFromSaved
-                ? `Il nome è cambiato rispetto a "${savedBaselineName}": Salva Pista creerà un nuovo file lasciando intatto l'originale`
-                : 'Aggiorna la pista corrente (se il nome cambia crea un nuovo file)'
-            }
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onSaveTrack();
-            }}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-              hasUnsavedChanges
-                ? 'bg-sky-500 hover:bg-sky-400 border-sky-300 text-slate-950 shadow'
-                : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/50 text-sky-200'
-            }`}
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{nameChangedFromSaved ? 'Salva come Nuovo' : 'Salva Pista'}</span>
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="btn-save-track-as"
-            title="Salva sempre una nuova copia con un altro nome"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              openSaveAsModal();
-            }}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-500/35 text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <CopyPlus className="w-3.5 h-3.5 text-cyan-300" />
-            <span>Salva con Nome...</span>
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="btn-editor-new-clean-base"
-            title="Svuota tutti i blocchi, alberi, edifici, laghi e montagne e riparti su terreno Piatto da zero"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onNewEmptyTrack();
-            }}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/16 hover:bg-amber-500/26 border border-amber-400/45 text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <FilePlus2 className="w-3.5 h-3.5 text-amber-300" />
-            <span>Nuova Base Pulita</span>
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="btn-toggle-track-library"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              setLibraryOpen((o) => !o);
-            }}
-            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
-              libraryOpen
-                ? 'bg-sky-500 text-slate-950 border-sky-400'
-                : 'bg-slate-800 hover:bg-slate-700 border-slate-500/30 text-slate-100'
-            }`}
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>Piste & Preset</span>
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="btn-export-track"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onExportTrack();
-            }}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-500/30 text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5 text-sky-400" />
-            <span>Esporta</span>
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="btn-import-track"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              fileInputRef.current?.click();
-            }}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-500/30 text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Upload className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Importa</span>
-          </button>
-          <input
-            ref={fileInputRef}
-            data-testid="input-import-track-file"
-            type="file"
-            accept=".json,application/json"
-            onChange={handleFileChange}
-            className="hidden"
-          />
-
-          {onOpenRealMapCreator && (
+        <div className="pointer-events-auto flex flex-col gap-1.5 bg-[#0b0f17]/95 border border-slate-400/25 rounded-xl px-2.5 py-2 shadow-xl max-w-full">
+          {/* Row 1: Home, Track Name, Save Status & Primary Drive CTA */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               tabIndex={-1}
-              data-testid="btn-editor-open-real-map"
-              title="Apri mappa reale 2D per estrarre un circuito da OpenStreetMap"
+              data-testid="btn-editor-home"
+              title="Torna al Menu Principale"
               onClick={(e) => {
                 e.currentTarget.blur();
-                onOpenRealMapCreator();
+                onReturnToMainMenu();
               }}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/45 text-sky-200 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-500/40 text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <MapIcon className="w-3.5 h-3.5 text-sky-400" />
-              <span>Mappa Reale</span>
+              <Home className="w-3.5 h-3.5 text-sky-300" />
+              <span>Home</span>
             </button>
-          )}
+
+            <div className="h-4 w-px bg-slate-700/80 mx-0.5 hidden sm:block" />
+
+            <input
+              type="text"
+              data-testid="input-track-name"
+              value={track.name}
+              onChange={(e) => onChangeTrackName(e.target.value)}
+              maxLength={42}
+              placeholder="Nome pista..."
+              className="bg-slate-900 border border-slate-600/70 rounded-md px-2.5 py-1 text-xs font-semibold text-white w-44 sm:w-52 focus:outline-none focus:border-sky-400"
+            />
+
+            <span
+              data-testid="editor-dirty-indicator"
+              data-dirty={hasUnsavedChanges ? 'true' : 'false'}
+              title={
+                hasUnsavedChanges
+                  ? 'Ci sono modifiche non ancora salvate rispetto all’ultimo salvataggio'
+                  : 'Tutte le modifiche risultano salvate'
+              }
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-semibold whitespace-nowrap ${
+                hasUnsavedChanges
+                  ? 'bg-amber-500/16 border-amber-400/50 text-amber-200'
+                  : 'bg-emerald-500/14 border-emerald-400/40 text-emerald-300'
+              }`}
+            >
+              <span>{hasUnsavedChanges ? '● Non salvato' : '✓ Salvato'}</span>
+            </span>
+
+            {onOpenRealMapCreator && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-editor-open-real-map"
+                title="Apri mappa reale 2D per estrarre un circuito da OpenStreetMap"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenRealMapCreator();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/45 text-sky-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <MapIcon className="w-3.5 h-3.5 text-sky-400" />
+                <span>Mappa Reale</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-editor-drive-track"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onDriveTrack();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer whitespace-nowrap shadow ml-auto"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Guida su questa Pista</span>
+            </button>
+          </div>
+
+          {/* Row 2: Coherent File Actions + AI Prompt */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/90">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-editor-new-clean-base"
+              title="Svuota tutti i blocchi, alberi, edifici, laghi e montagne e riparti su terreno Piatto da zero"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onNewEmptyTrack();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/14 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FilePlus2 className="w-3.5 h-3.5 text-amber-300" />
+              <span>Nuova Base Pulita</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-track-library"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setLibraryOpen((o) => !o);
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                libraryOpen
+                  ? 'bg-sky-500 text-slate-950 border-sky-400'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-500/35 text-slate-100'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Apri</span>
+            </button>
+
+            <div className="h-4 w-px bg-slate-700/80 mx-0.5 hidden sm:block" />
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-save-track"
+              title={
+                nameChangedFromSaved
+                  ? `Il nome è cambiato rispetto a "${savedBaselineName}": Salva creerà un nuovo file lasciando intatto l'originale`
+                  : 'Aggiorna la pista corrente (se il nome cambia crea un nuovo file)'
+              }
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSaveTrack();
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                hasUnsavedChanges
+                  ? 'bg-sky-500 hover:bg-sky-400 border-sky-300 text-slate-950 shadow'
+                  : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/50 text-sky-200'
+              }`}
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{nameChangedFromSaved ? 'Salva Nuovo' : 'Salva'}</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-save-track-as"
+              title="Salva sempre una nuova copia con un altro nome"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                openSaveAsModal();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-500/35 text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <CopyPlus className="w-3.5 h-3.5 text-cyan-300" />
+              <span>Salva con Nome</span>
+            </button>
+
+            <div className="h-4 w-px bg-slate-700/80 mx-0.5 hidden sm:block" />
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-import-track"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setImportModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-500/35 text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Importa</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-export-track"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onExportTrack();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-500/35 text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-sky-400" />
+              <span>Esporta</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-editor-ai-prompt"
+              title="Genera un prompt pronto per creare una pista reale o inventata con un'AI esterna"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setAiPromptOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-violet-500/20 hover:bg-violet-500/32 border border-violet-400/55 text-violet-200 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Bot className="w-3.5 h-3.5 text-violet-300" />
+              <span>Prompt AI</span>
+            </button>
+          </div>
         </div>
 
         {/* Right Status, Zoom Controls & Live Track Spec Sheet */}
@@ -630,13 +656,15 @@ export function TrackEditorPanel({
       {/* Left Modular Construction Palette */}
       <aside
         data-testid="track-editor-palette"
-        className="fixed top-16 left-3 z-30 w-[306px] max-h-[calc(100vh-108px)] overflow-y-auto bg-[#0b0f17]/95 border border-slate-400/25 rounded-xl p-2 text-slate-100 shadow-2xl flex flex-col gap-2 pointer-events-auto"
+        className="fixed top-[98px] left-3 z-30 w-[306px] max-h-[calc(100vh-140px)] overflow-y-auto bg-[#0b0f17]/95 border border-slate-400/25 rounded-xl p-2 text-slate-100 shadow-2xl flex flex-col gap-2 pointer-events-auto"
       >
         {!hasStartBlock && (
           <div className="px-2 py-1 rounded bg-amber-950/90 border border-amber-400/60 text-[10px] font-semibold text-amber-200">
             {editorTab === 'freedraw'
               ? 'Disegna la curva e premi "Genera Tracciato" per creare pista e Partenza.'
-              : 'Aggiungi un blocco Partenza / Traguardo per definire lo spawn!'}
+              : editorTab === 'scenery'
+                ? 'Step 1: scegli Paesaggio e Terreno, poi passa a Blocchi o Disegno per il tracciato.'
+                : 'Aggiungi un blocco Partenza / Traguardo per definire lo spawn!'}
           </div>
         )}
 
@@ -649,8 +677,24 @@ export function TrackEditorPanel({
           </div>
         )}
 
-        {/* Primary Mode Tabs: Blocchi vs Disegno Libero vs Paesaggio */}
+        {/* Primary Mode Tabs: 1. Paesaggio (Step 1) → 2. Blocchi → 3. Disegno Libero */}
         <div className="grid grid-cols-3 gap-1 bg-slate-900 p-1 rounded-lg border border-slate-700/70">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="editor-tab-scenery"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onChangeEditorTab('scenery');
+            }}
+            className={`py-1.5 px-1 rounded text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              editorTab === 'scenery'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            1 · Paesaggio
+          </button>
           <button
             type="button"
             tabIndex={-1}
@@ -659,13 +703,13 @@ export function TrackEditorPanel({
               e.currentTarget.blur();
               onChangeEditorTab('blocks');
             }}
-            className={`py-1.5 px-1.5 rounded text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`py-1.5 px-1 rounded text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
               editorTab === 'blocks'
                 ? 'bg-sky-500 text-slate-950'
                 : 'text-slate-300 hover:bg-slate-800'
             }`}
           >
-            Blocchi
+            2 · Blocchi
           </button>
           <button
             type="button"
@@ -675,29 +719,13 @@ export function TrackEditorPanel({
               e.currentTarget.blur();
               onChangeEditorTab('freedraw');
             }}
-            className={`py-1.5 px-1.5 rounded text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`py-1.5 px-1 rounded text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
               editorTab === 'freedraw'
                 ? 'bg-cyan-400 text-slate-950'
                 : 'text-slate-300 hover:bg-slate-800'
             }`}
           >
-            Disegno Libero
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="editor-tab-scenery"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onChangeEditorTab('scenery');
-            }}
-            className={`py-1.5 px-1.5 rounded text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-              editorTab === 'scenery'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            Paesaggio
+            3 · Disegno
           </button>
         </div>
 
@@ -1428,6 +1456,36 @@ export function TrackEditorPanel({
                 {activeScenerySpec.description}
               </p>
             </section>
+
+            {/* Quick Step 1 -> Step 2 workflow button */}
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-landscape-next-blocks"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onChangeEditorTab('blocks');
+                }}
+                className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-[10.5px] font-bold cursor-pointer transition-colors"
+              >
+                <span>2 · Blocchi</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-landscape-next-freedraw"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onChangeEditorTab('freedraw');
+                }}
+                className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-400/55 text-cyan-100 text-[10.5px] font-bold cursor-pointer transition-colors"
+              >
+                <span>3 · Disegno</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </>
         ) : (
           <>
@@ -2173,7 +2231,7 @@ export function TrackEditorPanel({
       {libraryOpen && (
         <div
           data-testid="track-library-drawer"
-          className="fixed top-16 left-[320px] z-40 w-[330px] max-h-[calc(100vh-120px)] overflow-y-auto bg-[#0b0f17]/95 border border-slate-400/30 rounded-xl p-3 text-slate-100 shadow-2xl flex flex-col gap-2.5 pointer-events-auto"
+          className="fixed top-[98px] left-[320px] z-40 w-[330px] max-h-[calc(100vh-140px)] overflow-y-auto bg-[#0b0f17]/95 border border-slate-400/30 rounded-xl p-3 text-slate-100 shadow-2xl flex flex-col gap-2.5 pointer-events-auto"
         >
           <div className="flex items-center justify-between border-b border-slate-700/60 pb-1.5">
             <h3 className="font-display text-sm font-bold text-white">
@@ -2391,8 +2449,24 @@ export function TrackEditorPanel({
           ? freeDrawSubTool === 'pen'
             ? 'Click sx: Piazza nodo · Trascina nodo: Modella curva · Click dx su nodo: Elimina · Trascina dx: Orbita · Shift+Trascina / WASD: Sposta'
             : 'Tieni premuto sx e disegna il tracciato · Rilascia: Semplifica & Liscia · Trascina nodo: Rifinisci · Trascina dx: Orbita'
-          : 'Click sx: Piazza/Aggancia · Click dx: Cancella · F: Specchia · Z: Annulla · Invio: Aggancia · R: Ruota · Q/E: Quota · Trascina: Orbita · Shift+Trascina / WASD: Sposta'}
+          : editorTab === 'scenery'
+            ? 'Step 1 · Scegli bioma e profilo terreno · Click sx: Piazza oggetto · Click dx: Cancella · R: Ruota · Trascina: Orbita'
+            : 'Click sx: Piazza/Aggancia · Click dx: Cancella · F: Specchia · Z: Annulla · Invio: Aggancia · R: Ruota · Q/E: Quota · Trascina: Orbita · Shift+Trascina / WASD: Sposta'}
       </div>
+
+      <AiPromptModal
+        open={aiPromptOpen}
+        mode="track"
+        onClose={() => setAiPromptOpen(false)}
+      />
+
+      <JsonImportModal
+        open={importModalOpen}
+        mode="track"
+        onClose={() => setImportModalOpen(false)}
+        onImportText={handleImportTrackText}
+        onOpenAiPrompt={() => setAiPromptOpen(true)}
+      />
     </>
   );
 }

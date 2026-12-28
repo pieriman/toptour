@@ -617,3 +617,155 @@ export function buildAltitudeVegetationFromPlacements(
 
   return out;
 }
+
+export const ROAD_CENTER_LINE_MIN_WIDTH_M = 6.4;
+export const ROAD_CENTER_LINE_DASH_M = 3.2;
+export const ROAD_CENTER_LINE_GAP_M = 4.8;
+export const ROAD_CENTER_LINE_WIDTH_M = 0.16;
+export const ROAD_CENTER_LINE_Y_OFFSET_M = 0.022;
+
+export function shouldDrawRoadCenterLine(
+  widthM: number,
+  surface: 'dry_asphalt' | 'dirt_mud' | string,
+  scenario: 'circuit' | 'rally' | 'track' | 'free_roam'
+): boolean {
+  if (scenario === 'track') return false;
+  if (surface !== 'dry_asphalt') return false;
+  return Number.isFinite(widthM) && widthM >= ROAD_CENTER_LINE_MIN_WIDTH_M;
+}
+
+export function createRoadCenterLineMaterial(
+  polygonOffsetFactor = -3
+): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color: 0xf1f5f9,
+    emissive: 0x1e293b,
+    emissiveIntensity: 0.12,
+    roughness: 0.78,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor,
+    polygonOffsetUnits: polygonOffsetFactor,
+  });
+}
+
+export interface CenterLineSample {
+  x: number;
+  y: number;
+  z: number;
+  widthM: number;
+  surface: 'dry_asphalt' | 'dirt_mud' | string;
+}
+
+/**
+ * Emits crisp arc-length-interpolated dashed white centerline quads into `positions` & `indices`
+ * strictly where `shouldDrawRoadCenterLine(...)` passes. Skips short margins near polyline endpoints
+ * when `endpointMarginM > 0` so Free Roam intersections stay tidy.
+ */
+export function appendDashedCenterLineQuads(
+  samples: ReadonlyArray<CenterLineSample>,
+  scenario: 'circuit' | 'rally' | 'track' | 'free_roam',
+  outPositions: number[],
+  outNormals: number[],
+  outIndices: number[],
+  options?: {
+    yOffsetM?: number;
+    closedLoop?: boolean;
+    endpointMarginM?: number;
+  }
+): void {
+  if (scenario === 'track' || samples.length < 2) return;
+  const closed = Boolean(options?.closedLoop);
+  const yOffset = options?.yOffsetM ?? ROAD_CENTER_LINE_Y_OFFSET_M;
+  const halfLineW = ROAD_CENTER_LINE_WIDTH_M * 0.5;
+  const cycleM = ROAD_CENTER_LINE_DASH_M + ROAD_CENTER_LINE_GAP_M;
+  const n = samples.length;
+  const segCount = closed ? n : n - 1;
+
+  // Compute cumulative arc length
+  const arc: number[] = new Array(n);
+  arc[0] = 0;
+  for (let i = 1; i < n; i++) {
+    const dx = samples[i].x - samples[i - 1].x;
+    const dz = samples[i].z - samples[i - 1].z;
+    arc[i] = arc[i - 1] + Math.hypot(dx, dz);
+  }
+  const closingLen = closed
+    ? Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+    : 0;
+  const totalLen = arc[n - 1] + closingLen;
+  if (totalLen < ROAD_CENTER_LINE_DASH_M * 0.6) return;
+
+  const margin = !closed && totalLen > 14 ? (options?.endpointMarginM ?? 0) : 0;
+
+  for (let i = 0; i < segCount; i++) {
+    const j = (i + 1) % n;
+    const s0 = samples[i];
+    const s1 = samples[j];
+    const segLen = i === n - 1 && closed ? closingLen : arc[j] - arc[i];
+    if (segLen < 0.05) continue;
+
+    if (
+      !shouldDrawRoadCenterLine(Math.min(s0.widthM, s1.widthM), s0.surface, scenario) ||
+      !shouldDrawRoadCenterLine(s1.widthM, s1.surface, scenario)
+    ) {
+      continue;
+    }
+
+    const segStartArc = arc[i];
+    const segEndArc = segStartArc + segLen;
+    const allowedStart = Math.max(segStartArc, margin);
+    const allowedEnd = Math.min(segEndArc, totalLen - margin);
+    if (allowedEnd - allowedStart < 0.12) continue;
+
+    const dx = s1.x - s0.x;
+    const dz = s1.z - s0.z;
+    const dy = s1.y - s0.y;
+    const tx = dx / segLen;
+    const tz = dz / segLen;
+    const nx = -tz;
+    const nz = tx;
+
+    // Step across every dash cycle overlapping [allowedStart, allowedEnd]
+    const firstCycle = Math.floor(allowedStart / cycleM);
+    const lastCycle = Math.floor(allowedEnd / cycleM);
+    for (let c = firstCycle; c <= lastCycle; c++) {
+      const dashA = Math.max(allowedStart, c * cycleM);
+      const dashB = Math.min(allowedEnd, c * cycleM + ROAD_CENTER_LINE_DASH_M);
+      if (dashB - dashA < 0.12) continue;
+
+      const tA = (dashA - segStartArc) / segLen;
+      const tB = (dashB - segStartArc) / segLen;
+
+      const ax = s0.x + dx * tA;
+      const ay = s0.y + dy * tA + yOffset;
+      const az = s0.z + dz * tA;
+      const bx = s0.x + dx * tB;
+      const by = s0.y + dy * tB + yOffset;
+      const bz = s0.z + dz * tB;
+
+      const base = outPositions.length / 3;
+      // Right-handed upward CCW quad: A_left, A_right, B_left, B_right
+      const p0x = ax - nx * halfLineW;
+      const p0z = az - nz * halfLineW;
+      const p1x = ax + nx * halfLineW;
+      const p1z = az + nz * halfLineW;
+      const p2x = bx - nx * halfLineW;
+      const p2z = bz - nz * halfLineW;
+      const p3x = bx + nx * halfLineW;
+      const p3z = bz + nz * halfLineW;
+
+      outPositions.push(p0x, ay, p0z, p1x, ay, p1z, p2x, by, p2z, p3x, by, p3z);
+      outNormals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+
+      // Ensure upward normal winding (+Y)
+      const areaY = (p1z - p0z) * (p2x - p0x) - (p1x - p0x) * (p2z - p0z);
+      if (areaY >= 0) {
+        outIndices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      } else {
+        outIndices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      }
+    }
+  }
+}
+

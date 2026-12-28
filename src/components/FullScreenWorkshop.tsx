@@ -8,10 +8,13 @@ import {
   useState,
 } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
+  Bot,
   CarFront,
   Check,
   Disc,
+  Download,
   Fuel,
   HelpCircle,
   Play,
@@ -22,10 +25,13 @@ import {
   Sliders,
   Trash2,
   Undo2,
+  Upload,
   Wind,
   Wrench,
   X,
 } from 'lucide-react';
+import { AiPromptModal } from './AiPromptModal';
+import { JsonImportModal, type JsonImportResult } from './JsonImportModal';
 import { VehicleShowroom3D } from './VehicleShowroom3D';
 import {
   PARAMETER_HELP,
@@ -38,7 +44,11 @@ import {
   popWorkshopUndoSnapshot,
   pushWorkshopUndoSnapshot,
 } from '../vehicles/workshopUndo';
-import type { SavedCustomVehicle } from '../physics/customVehicleStorage';
+import {
+  parseCustomVehicleJson,
+  serializeCustomVehicleToJson,
+  type SavedCustomVehicle,
+} from '../physics/customVehicleStorage';
 import { TIRE_THERMAL_WINDOWS } from '../physics/environment';
 import {
   AERO_PROFILES,
@@ -93,13 +103,15 @@ interface FullScreenWorkshopProps {
   engineStalled?: boolean;
   initialTab?: FullScreenWorkshopTab;
   onChangeSetup: (next: VehicleSetup) => void;
-  onSaveVehicle: (name: string) => void;
+  onSaveVehicle: (name: string) => string | void;
+  onImportVehicle?: (name: string, setup: VehicleSetup) => string | void;
   onLoadVehicle: (saved: SavedCustomVehicle) => void;
   onDeleteVehicle: (id: string) => void;
   onCreateFromScratch: () => void;
   onRefuelVehicle: () => void;
   onOpenGarage: () => void;
   onApplyAndDrive: () => void;
+  applyButtonLabel?: string;
   onClose: () => void;
 }
 
@@ -419,12 +431,14 @@ export function FullScreenWorkshop({
   initialTab = 'body',
   onChangeSetup,
   onSaveVehicle,
+  onImportVehicle,
   onLoadVehicle,
   onDeleteVehicle,
   onCreateFromScratch,
   onRefuelVehicle,
   onOpenGarage,
   onApplyAndDrive,
+  applyButtonLabel = 'Applica e Guida',
   onClose,
 }: FullScreenWorkshopProps) {
   const [activeTab, setActiveTab] = useState<FullScreenWorkshopTab>(initialTab);
@@ -433,6 +447,9 @@ export function FullScreenWorkshop({
     setup.customName || `${VEHICLE_BODY_TEMPLATES[setup.bodyType].shortLabel} Custom`
   );
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [aiPromptOpen, setAiPromptOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [undoStack, setUndoStack] = useState<VehicleSetup[]>([]);
   const undoStackRef = useRef<VehicleSetup[]>(undoStack);
   undoStackRef.current = undoStack;
@@ -757,9 +774,67 @@ export function FullScreenWorkshop({
   const handleSave = () => {
     const clean =
       buildName.trim() || `${VEHICLE_BODY_TEMPLATES[setup.bodyType].shortLabel} Custom`;
-    onSaveVehicle(clean);
-    setSaveNotice(`Salvato "${clean}" in Le Mie Auto`);
+    const savedName = onSaveVehicle(clean) || clean;
+    setBuildName(savedName);
+    setImportError(null);
+    setSaveNotice(
+      savedName !== clean
+        ? `Nome già presente: salvato come "${savedName}" in Le Mie Auto`
+        : `Salvato "${savedName}" in Le Mie Auto`
+    );
+    window.setTimeout(() => setSaveNotice(null), 3200);
+  };
+
+  const handleExportVehicleJson = () => {
+    const clean =
+      buildName.trim() ||
+      setup.customName?.trim() ||
+      `${VEHICLE_BODY_TEMPLATES[setup.bodyType].shortLabel} Custom`;
+    const json = serializeCustomVehicleToJson(clean, setup);
+    const slug =
+      clean
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gi, '_')
+        .replace(/^_+|_+$/g, '') || 'auto_custom';
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slug}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setImportError(null);
+    setSaveNotice(`Esportato "${slug}.json"`);
     window.setTimeout(() => setSaveNotice(null), 2600);
+  };
+
+  const handleImportVehicleText = (rawText: string): JsonImportResult => {
+    const result = parseCustomVehicleJson(rawText);
+    if (!result.ok || !result.setup || !result.name) {
+      return {
+        ok: false,
+        error: result.error || 'Impossibile importare il veicolo dal testo incollato.',
+      };
+    }
+    setImportError(null);
+    if (onImportVehicle) {
+      const finalName = onImportVehicle(result.name, result.setup) || result.name;
+      setBuildName(finalName);
+      setSaveNotice(
+        finalName !== result.name
+          ? `Nome già presente: importata come "${finalName}"`
+          : `Importata "${finalName}" in Le Mie Auto`
+      );
+      window.setTimeout(() => setSaveNotice(null), 3600);
+      return { ok: true, label: finalName };
+    }
+    applySetupChange(result.setup, true);
+    setBuildName(result.name);
+    setSaveNotice(`Importata "${result.name}"`);
+    window.setTimeout(() => setSaveNotice(null), 3600);
+    return { ok: true, label: result.name };
   };
 
   const tabs: { id: FullScreenWorkshopTab; label: string }[] = [
@@ -876,7 +951,7 @@ export function FullScreenWorkshop({
             className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer shadow-lg whitespace-nowrap"
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>Applica e Guida</span>
+            <span>{applyButtonLabel}</span>
           </button>
         </div>
       </header>
@@ -1003,16 +1078,28 @@ export function FullScreenWorkshop({
             </div>
           </div>
 
-          {/* Save Custom Vehicle + Saved Builds */}
+          {/* Save Custom Vehicle + Export/Import JSON + AI Prompt */}
           <div className="rounded-xl bg-[#0c1321] border border-slate-800 p-3 flex flex-col gap-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                 Salva nel Garage (&quot;Le Mie Auto&quot;)
               </span>
               {saveNotice && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
+                <span
+                  data-testid="workshop-save-notice"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300"
+                >
                   <Check className="w-3 h-3" />
                   {saveNotice}
+                </span>
+              )}
+              {importError && (
+                <span
+                  data-testid="workshop-import-error"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-300"
+                >
+                  <AlertCircle className="w-3 h-3 shrink-0" />
+                  {importError}
                 </span>
               )}
             </div>
@@ -1043,6 +1130,47 @@ export function FullScreenWorkshop({
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Salva</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                data-testid="btn-export-vehicle-json"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleExportVehicleJson();
+                }}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-[11px] font-semibold text-sky-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>Esporta (.json)</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-import-vehicle-json"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setImportModalOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-[11px] font-semibold text-emerald-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Importa (.json)</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-vehicle-ai-prompt"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setAiPromptOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/55 text-[11px] font-bold text-violet-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Bot className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                <span>Prompt AI</span>
               </button>
             </div>
 
@@ -1437,7 +1565,15 @@ export function FullScreenWorkshop({
                       max={1.85}
                       step={0.04}
                       value={setup.bodyShape.hoodLengthM}
-                      onChange={(v) => patchBodyShape({ hoodLengthM: v })}
+                      onChange={(v) => {
+                        if (v < 0.04) {
+                          patchBodyShape({ hoodLengthM: 0, hoodHeightM: 0 });
+                        } else if (setup.bodyShape.hoodHeightM < 0.08) {
+                          patchBodyShape({ hoodLengthM: v, hoodHeightM: 0.24 });
+                        } else {
+                          patchBodyShape({ hoodLengthM: v });
+                        }
+                      }}
                       isModified={
                         Math.abs(setup.bodyShape.hoodLengthM - baseline.bodyShape.hoodLengthM) > 0.01
                       }
@@ -2659,6 +2795,20 @@ export function FullScreenWorkshop({
         </div>
       </div>
       </WorkshopSliderDragContext.Provider>
+
+      <AiPromptModal
+        open={aiPromptOpen}
+        mode="vehicle"
+        onClose={() => setAiPromptOpen(false)}
+      />
+
+      <JsonImportModal
+        open={importModalOpen}
+        mode="vehicle"
+        onClose={() => setImportModalOpen(false)}
+        onImportText={handleImportVehicleText}
+        onOpenAiPrompt={() => setAiPromptOpen(true)}
+      />
     </section>
   );
 }

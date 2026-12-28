@@ -213,17 +213,18 @@ function createHeadlightBeamTexture(): THREE.CanvasTexture {
   ctx.clearRect(0, 0, 128, 256);
 
   // Smooth soft feathered headlight cone guaranteed to reach alpha=0 inside all 4 borders
-  const vert = ctx.createLinearGradient(0, 252, 0, 10);
-  vert.addColorStop(0.0, 'rgba(255, 246, 210, 0.0)');
-  vert.addColorStop(0.08, 'rgba(255, 246, 210, 0.72)');
-  vert.addColorStop(0.35, 'rgba(255, 242, 195, 0.36)');
-  vert.addColorStop(0.75, 'rgba(255, 232, 165, 0.08)');
+  const vert = ctx.createLinearGradient(0, 252, 0, 8);
+  vert.addColorStop(0.0, 'rgba(255, 248, 224, 0.0)');
+  vert.addColorStop(0.06, 'rgba(255, 248, 224, 0.92)');
+  vert.addColorStop(0.28, 'rgba(255, 245, 210, 0.62)');
+  vert.addColorStop(0.62, 'rgba(255, 238, 190, 0.28)');
+  vert.addColorStop(0.88, 'rgba(255, 230, 170, 0.08)');
   vert.addColorStop(1.0, 'rgba(255, 224, 150, 0.0)');
 
   ctx.fillStyle = vert;
   ctx.fillRect(0, 0, 128, 256);
 
-  // Horizontal Gaussian-like soft cone mask (narrow near bumper, wider downrange)
+  // Horizontal Gaussian-like soft cone mask (broad coverage near bumper and downrange)
   ctx.globalCompositeOperation = 'destination-in';
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = 128;
@@ -454,28 +455,47 @@ export function buildVehicleVisualRig(
     })
   );
 
-  // Headlight spot + ground beam cones (repositioned dynamically when nose changes)
-  const headlightSpot = new THREE.SpotLight(0xfff6dc, 0, 88, 0.52, 0.58, 1.25);
-  headlightSpot.position.set(0, 0.32, -2.18);
+  // Dual-beam headlight rig: long-range central beam + wide lateral flood low-beam
+  const headlightSpot = new THREE.SpotLight(0xfff7e2, 0, 120, 0.68, 0.62, 1.05);
+  headlightSpot.position.set(0, 0.42, -2.18);
   headlightSpot.castShadow = false;
   const headlightTarget = new THREE.Object3D();
-  headlightTarget.position.set(0, -0.4, -26);
+  headlightTarget.position.set(0, -0.15, -48);
   chassisGroup.add(headlightTarget);
   headlightSpot.target = headlightTarget;
   chassisGroup.add(headlightSpot);
+
+  const headlightWideSpot = new THREE.SpotLight(0xffefc9, 0, 58, 1.08, 0.85, 1.12);
+  headlightWideSpot.position.set(0, 0.38, -2.12);
+  headlightWideSpot.castShadow = false;
+  const headlightWideTarget = new THREE.Object3D();
+  headlightWideTarget.position.set(0, -0.22, -18);
+  chassisGroup.add(headlightWideTarget);
+  headlightWideSpot.target = headlightWideTarget;
+  chassisGroup.add(headlightWideSpot);
 
   const beamTex = trackPersist(createHeadlightBeamTexture());
   const beamMat = trackPersist(
     new THREE.MeshBasicMaterial({
       map: beamTex,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.36,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
   );
-  const beamGeo = trackPersist(new THREE.PlaneGeometry(3.2, 22));
+  const beamWideMat = trackPersist(
+    new THREE.MeshBasicMaterial({
+      map: beamTex,
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  const beamGeo = trackPersist(new THREE.PlaneGeometry(7.2, 54));
   const beamL = new THREE.Mesh(beamGeo, beamMat);
   beamL.rotation.x = -Math.PI / 2;
   beamL.visible = false;
@@ -487,6 +507,13 @@ export function buildVehicleVisualRig(
   beamR.visible = false;
   beamR.renderOrder = 3;
   chassisGroup.add(beamR);
+
+  const beamWideGeo = trackPersist(new THREE.PlaneGeometry(18.5, 30));
+  const beamWide = new THREE.Mesh(beamWideGeo, beamWideMat);
+  beamWide.rotation.x = -Math.PI / 2;
+  beamWide.visible = false;
+  beamWide.renderOrder = 3;
+  chassisGroup.add(beamWide);
 
   // Cockpit Camera Anchor (driver eye) + Camera-locked Interior Dashboard & Steering Wheel
   const cockpitCameraAnchor = new THREE.Object3D();
@@ -1183,10 +1210,13 @@ export function buildVehicleVisualRig(
       rainLed.position.set(0, floorY + 0.14, f1RearEndZ + 0.02);
       dynamicBodyGroup.add(rainLed);
 
-      headlightSpot.position.set(0, floorY + 0.22, f1NoseZ);
-      headlightTarget.position.set(0, groundLocalY + 0.10, f1NoseZ - 24);
-      beamL.position.set(-0.22, groundLocalY + 0.06, f1NoseZ - 11);
-      beamR.position.set(0.22, groundLocalY + 0.06, f1NoseZ - 11);
+      headlightSpot.position.set(0, floorY + 0.36, f1NoseZ);
+      headlightTarget.position.set(0, groundLocalY + 0.05, f1NoseZ - 48);
+      headlightWideSpot.position.set(0, floorY + 0.32, f1NoseZ + 0.05);
+      headlightWideTarget.position.set(0, groundLocalY - 0.15, f1NoseZ - 18);
+      beamL.position.set(-0.55, groundLocalY + 0.06, f1NoseZ - 26.5);
+      beamR.position.set(0.55, groundLocalY + 0.06, f1NoseZ - 26.5);
+      beamWide.position.set(0, groundLocalY + 0.055, f1NoseZ - 14);
 
       wiperFrameGroup.position.set(0, -10, 0); // Hide windshield wipers on open-cockpit F1
 
@@ -1201,15 +1231,16 @@ export function buildVehicleVisualRig(
     const archOuterR = archInnerR + (isCommercial || setup.bodyType === 'suv' ? 0.092 : 0.072);
 
     const hasHood = shape.hoodLengthM >= 0.04 && shape.hoodHeightM >= 0.04;
+    const minFrontOverhang = wheelR + 0.20;
     const desiredFrontOverhang = hasHood
-      ? Math.max(wheelR + 0.22, Math.min(1.05, Math.max(0.42, shape.hoodLengthM * 0.62)))
-      : Math.max(wheelR + 0.22, 0.66);
+      ? Math.max(minFrontOverhang, Math.min(1.12, minFrontOverhang * 0.65 + shape.hoodLengthM * 0.58))
+      : Math.max(minFrontOverhang, 0.56);
     const frontMostZ = frontAxleZ - desiredFrontOverhang;
 
     const hoodLen = hasHood
-      ? Math.max(shape.hoodLengthM, frontAxleZ - frontMostZ + wheelR * 0.35)
+      ? Math.max(0.18, Math.min(shape.hoodLengthM, desiredFrontOverhang + wb * 0.42))
       : 0;
-    const cowlZ = frontMostZ + hoodLen;
+    const cowlZ = Math.min(frontMostZ + hoodLen, frontAxleZ + wb * 0.42);
     const cabinRearZ = cowlZ + shape.cabinLengthM;
     const minRearBumperZ = rearAxleZ + wheelR + (isCommercial ? 0.34 : 0.26);
     const rearEndZ = Math.max(minRearBumperZ, cabinRearZ + shape.rearLengthM);
@@ -1523,17 +1554,20 @@ export function buildVehicleVisualRig(
     rightSideGlass.renderOrder = 4;
     dynamicBodyGroup.add(rightSideGlass);
 
-    const rearGlass = new THREE.Mesh(
-      buildQuadGeo(
-        [-cabinW * 0.45, Math.max(beltY + 0.08, rearTopY - 0.04), cabinRearZ],
-        [cabinW * 0.45, Math.max(beltY + 0.08, rearTopY - 0.04), cabinRearZ],
-        [roofHalfW, sideTopY, roofRearZ],
-        [-roofHalfW, sideTopY, roofRearZ]
-      ),
-      sideGlassMat
-    );
-    rearGlass.renderOrder = 4;
-    dynamicBodyGroup.add(rearGlass);
+    const rearGlassBotY = Math.max(beltY + 0.08, rearTopY - 0.04);
+    if (rearGlassBotY < sideTopY - 0.06) {
+      const rearGlass = new THREE.Mesh(
+        buildQuadGeo(
+          [-cabinW * 0.45, rearGlassBotY, cabinRearZ],
+          [cabinW * 0.45, rearGlassBotY, cabinRearZ],
+          [roofHalfW, sideTopY, roofRearZ],
+          [-roofHalfW, sideTopY, roofRearZ]
+        ),
+        sideGlassMat
+      );
+      rearGlass.renderOrder = 4;
+      dynamicBodyGroup.add(rearGlass);
+    }
 
     // Side Mirrors (stalked + body-colored aero caps in Motorsport Pro)
     if (isProStyle) {
@@ -1623,10 +1657,13 @@ export function buildVehicleVisualRig(
     hlMeshR.position.set(hlOffsetX, hlY, hlZ);
     dynamicBodyGroup.add(hlMeshR);
 
-    headlightSpot.position.set(0, hlY + 0.08, hlZ);
-    headlightTarget.position.set(0, groundLocalY + 0.10, hlZ - 24);
-    beamL.position.set(-hlOffsetX, groundLocalY + 0.06, hlZ - 11);
-    beamR.position.set(hlOffsetX, groundLocalY + 0.06, hlZ - 11);
+    headlightSpot.position.set(0, hlY + 0.20, hlZ);
+    headlightTarget.position.set(0, groundLocalY + 0.05, hlZ - 48);
+    headlightWideSpot.position.set(0, hlY + 0.16, hlZ + 0.05);
+    headlightWideTarget.position.set(0, groundLocalY - 0.15, hlZ - 18);
+    beamL.position.set(-hlOffsetX * 1.15, groundLocalY + 0.06, hlZ - 26.5);
+    beamR.position.set(hlOffsetX * 1.15, groundLocalY + 0.06, hlZ - 26.5);
+    beamWide.position.set(0, groundLocalY + 0.055, hlZ - 14);
 
     const tlY = Math.min(rearTopY - 0.08, sillBottomY + 0.44);
     const tlZ = rearEndZ + 0.02;
@@ -1809,14 +1846,17 @@ export function buildVehicleVisualRig(
         dynamicBodyGroup.add(aux);
       }
     } else if (isCamperVan) {
-      // Over-cab mansarda alcove jutting forward cleanly over the cab windshield + roof skylight
-      const mansardaLen = Math.max(0.75, hoodLen + 0.65);
+      // Over-cab mansarda alcove spanning seamlessly from over the windshield into the main roof
       const mansardaH = 0.44;
+      const mansardaRearZ = Math.min(roofRearZ, Math.max(roofFrontZ + 0.36, cowlZ + 0.55));
+      const mansardaFrontZ = Math.min(cowlZ - 0.28, frontMostZ + 0.18);
+      const mansardaLen = Math.max(0.75, mansardaRearZ - mansardaFrontZ);
+      const mansardaMidZ = (mansardaFrontZ + mansardaRearZ) * 0.5;
       const mansarda = new THREE.Mesh(
         trackBodyGeo(new THREE.BoxGeometry(rearW * 0.98, mansardaH, mansardaLen)),
         paintMat
       );
-      mansarda.position.set(0, cabinTopY + mansardaH * 0.44, cowlZ + 0.22 - mansardaLen * 0.30);
+      mansarda.position.set(0, cabinTopY + mansardaH * 0.44, mansardaMidZ);
       mansarda.castShadow = !isSoftwareGl;
       dynamicBodyGroup.add(mansarda);
 
@@ -1824,7 +1864,7 @@ export function buildVehicleVisualRig(
         trackBodyGeo(new THREE.BoxGeometry(rearW * 0.88, 0.10, 0.08)),
         darkCarbonMat
       );
-      alcoveStripe.position.set(0, cabinTopY + mansardaH * 0.42, cowlZ + 0.22 - mansardaLen * 0.80);
+      alcoveStripe.position.set(0, cabinTopY + mansardaH * 0.42, mansardaFrontZ - 0.02);
       dynamicBodyGroup.add(alcoveStripe);
 
       const roofAc = new THREE.Mesh(
@@ -2646,12 +2686,16 @@ export function buildVehicleVisualRig(
     nightFactor = 0
   ): void {
     const nf = Math.max(0, Math.min(1, nightFactor));
-    headlightMat.emissiveIntensity = headlightsOn ? 2.8 + nf * 1.8 : 0.35;
-    headlightSpot.intensity = headlightsOn ? 14 + nf * 26 : 0;
-    headlightSpot.distance = 88 + nf * 36;
-    beamMat.opacity = 0.14 + nf * 0.44;
+    headlightMat.emissiveIntensity = headlightsOn ? 3.4 + nf * 2.2 : 0.35;
+    headlightSpot.intensity = headlightsOn ? 30 + nf * 82 : 0;
+    headlightSpot.distance = 105 + nf * 40;
+    headlightWideSpot.intensity = headlightsOn ? 20 + nf * 52 : 0;
+    headlightWideSpot.distance = 50 + nf * 18;
+    beamMat.opacity = 0.09 + nf * 0.36;
+    beamWideMat.opacity = 0.06 + nf * 0.26;
     beamL.visible = headlightsOn;
     beamR.visible = headlightsOn;
+    beamWide.visible = headlightsOn;
 
     if (wiperMode !== 'off') {
       wiperActive = true;

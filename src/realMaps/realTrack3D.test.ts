@@ -11,6 +11,11 @@ import {
   selectAltitudeTreeArchetype,
 } from './realTrack3D';
 import {
+  ROAD_CENTER_LINE_MIN_WIDTH_M,
+  appendDashedCenterLineQuads,
+  shouldDrawRoadCenterLine,
+} from './realWorldVisuals';
+import {
   MAX_SKID_CONNECT_DIST_M,
   MAX_SKID_Y_JUMP_M,
   SKID_GROUND_OFFSET_M,
@@ -1424,4 +1429,51 @@ test('Tight sloped hairpin (R=4m, 12% grade) has zero vertical cliffs across ove
   );
 });
 
+test('Dashed white center line renders only on circuit/rally/free_roam dry asphalt >= 6.4m (never track/dirt/narrow)', () => {
+  assert.equal(ROAD_CENTER_LINE_MIN_WIDTH_M, 6.4);
+  assert.equal(shouldDrawRoadCenterLine(7.0, 'dry_asphalt', 'circuit'), true);
+  assert.equal(shouldDrawRoadCenterLine(6.4, 'dry_asphalt', 'rally'), true);
+  assert.equal(shouldDrawRoadCenterLine(8.2, 'dry_asphalt', 'free_roam'), true);
+  assert.equal(shouldDrawRoadCenterLine(12.0, 'dry_asphalt', 'track'), false);
+  assert.equal(shouldDrawRoadCenterLine(9.0, 'dirt_mud', 'rally'), false);
+  assert.equal(shouldDrawRoadCenterLine(6.39, 'dry_asphalt', 'free_roam'), false);
 
+  const straightSamples = Array.from({ length: 12 }, (_, i) => ({
+    x: 0,
+    y: i * 0.1,
+    z: -i * 4,
+    widthM: 7.5,
+    surface: 'dry_asphalt' as const,
+  }));
+
+  // Allowed on circuit, rally, free_roam
+  for (const scenario of ['circuit', 'rally', 'free_roam'] as const) {
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const idx: number[] = [];
+    appendDashedCenterLineQuads(straightSamples, scenario, pos, norm, idx);
+    assert.ok(idx.length >= 12, `Expected dashed quads for ${scenario}, got ${idx.length} indices`);
+    assert.equal(pos.length / 3, norm.length / 3);
+    // Verify upward normal winding (+Y) on first triangle
+    const [a, b, c] = [idx[0] * 3, idx[1] * 3, idx[2] * 3];
+    const ux = pos[b] - pos[a], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vz = pos[c + 2] - pos[a + 2];
+    const crossY = uz * vx - ux * vz;
+    assert.ok(crossY > 0, `Expected upward triangle winding (+Y) for ${scenario}, got crossY=${crossY}`);
+  }
+
+  // Suppressed on track mode, dirt_mud, and narrow (< 6.4m) roads
+  const trackPos: number[] = [], trackNorm: number[] = [], trackIdx: number[] = [];
+  appendDashedCenterLineQuads(straightSamples, 'track', trackPos, trackNorm, trackIdx);
+  assert.equal(trackIdx.length, 0, 'Track mode must emit zero center line quads');
+
+  const narrowSamples = straightSamples.map((s) => ({ ...s, widthM: 5.5 }));
+  const nPos: number[] = [], nNorm: number[] = [], nIdx: number[] = [];
+  appendDashedCenterLineQuads(narrowSamples, 'free_roam', nPos, nNorm, nIdx);
+  assert.equal(nIdx.length, 0, 'Narrow roads (< 6.4m) must emit zero center line quads');
+
+  const dirtSamples = straightSamples.map((s) => ({ ...s, surface: 'dirt_mud' as const }));
+  const dPos: number[] = [], dNorm: number[] = [], dIdx: number[] = [];
+  appendDashedCenterLineQuads(dirtSamples, 'rally', dPos, dNorm, dIdx);
+  assert.equal(dIdx.length, 0, 'Unpaved dirt roads must emit zero center line quads');
+});

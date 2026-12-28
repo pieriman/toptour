@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
+  ChevronDown,
   CloudRain,
   CloudSun,
   Compass,
@@ -10,13 +12,17 @@ import {
   Gamepad2,
   GraduationCap,
   Hammer,
+  Home,
+  Keyboard,
   LayoutGrid,
   Lightbulb,
   Pause,
   Play,
+  RotateCcw,
+  RotateCw,
   Save,
+  Settings2,
   ShieldAlert,
-  SlidersHorizontal,
   Sparkles,
   Volume2,
   VolumeX,
@@ -42,7 +48,14 @@ import {
   type WheelCalibrationConfig,
 } from './input/wheelCalibrationModel';
 import { WheelCalibrationWizard } from './components/WheelCalibrationWizard';
-import { AudioMixerPopover } from './components/AudioMixerPopover';
+import { AudioMixerSliders } from './components/AudioMixerPopover';
+import { ControlsShortcutsModal } from './components/ControlsShortcutsModal';
+import {
+  shouldShowProvingGroundShortcut,
+  type DriveDestinationId,
+  type PendingDriveRequest,
+  buildProgressiveVehicleName,
+} from './navigation/appFlowModel';
 import {
   DEFAULT_ENVIRONMENT_CONFIG,
   type EnvironmentConfig,
@@ -212,6 +225,7 @@ import {
 import {
   deleteTrackFromStorage,
   exportTrackToJson,
+  generateCustomTrackId,
   loadSavedTracks,
   parseTrackFromJson,
   renameTrackInStorage,
@@ -307,7 +321,11 @@ export default function App() {
   });
   const prevMobileActiveRef = useRef<boolean>(mobileControlsActive);
   const [activeStudioView, setActiveStudioView] = useState<'none' | 'garage' | 'workshop'>('none');
-  const [studioReturnTarget, setStudioReturnTarget] = useState<'menu' | 'sim'>('menu');
+  const [studioReturnTarget, setStudioReturnTarget] = useState<'menu' | 'sim' | 'confirm_vehicle'>('menu');
+  const [pendingDriveRequest, setPendingDriveRequest] = useState<PendingDriveRequest | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState<boolean>(false);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const [realMapOpen, setRealMapOpen] = useState<boolean>(false);
   const [savedRealWorldTracks, setSavedRealWorldTracks] = useState<RealWorldTrackData[]>(() =>
     loadSavedRealWorldTracks()
@@ -372,7 +390,7 @@ export default function App() {
   );
   const [trackHistory, setTrackHistory] = useState<CustomTrack[]>([]);
   const [savedTracks, setSavedTracks] = useState<CustomTrack[]>(() => loadSavedTracks());
-  const [editorTab, setEditorTab] = useState<EditorTab>('blocks');
+  const [editorTab, setEditorTab] = useState<EditorTab>('scenery');
   const [editorTool, setEditorTool] = useState<EditorTool>('place');
   const [editorBlockType, setEditorBlockType] = useState<BlockType>('straight');
   const [editorSceneryType, setEditorSceneryType] = useState<SceneryItemType>('tree_single');
@@ -717,6 +735,7 @@ export default function App() {
     setActiveStudioView('none');
     setEnvOpen(false);
     setAudioMixerOpen(false);
+    setToolsMenuOpen(false);
     setPauseMenuOpen(true);
   }, []);
 
@@ -728,6 +747,7 @@ export default function App() {
     setSimPaused(false);
     setActiveStudioView('none');
     setEnvOpen(false);
+    setToolsMenuOpen(false);
     setLapBanner(null);
     setMenuInitialView(initialView);
     setSimActive(false);
@@ -741,6 +761,10 @@ export default function App() {
       if (appMode === 'academy') {
         setEnvironmentConfig(DEFAULT_ENVIRONMENT_CONFIG);
       }
+      setActiveRealWorldTrack(null);
+      setRealTrackNav(null);
+      setFreeRoamTarget(null);
+      setFreeRoamOrigin(null);
       setPauseMenuOpen(false);
       setSimPaused(false);
       setActiveStudioView('none');
@@ -756,6 +780,10 @@ export default function App() {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
+    setActiveRealWorldTrack(null);
+    setRealTrackNav(null);
+    setFreeRoamTarget(null);
+    setFreeRoamOrigin(null);
     const lesson = getLessonById(lessonId);
     setAcademyLessonId(lesson.id);
     setAcademyVariant(lesson.defaultVariant);
@@ -846,6 +874,8 @@ export default function App() {
       }
       setActiveRealWorldTrack(null);
       setRealTrackNav(null);
+      setFreeRoamTarget(null);
+      setFreeRoamOrigin(null);
       const cloned = cloneTrack(track);
       const isSaved = savedTracks.some((s) => s.id === cloned.id);
       setCustomTrack(cloned);
@@ -881,6 +911,8 @@ export default function App() {
       }
       setActiveRealWorldTrack(null);
       setRealTrackNav(null);
+      setFreeRoamTarget(null);
+      setFreeRoamOrigin(null);
       const cloned = cloneTrack(track);
       const isSaved = savedTracks.some((s) => s.id === cloned.id);
       setCustomTrack(cloned);
@@ -1343,16 +1375,92 @@ export default function App() {
     setActiveStudioView(view);
   }, []);
 
+  const handleOpenStudioForConfirm = useCallback((view: 'garage' | 'workshop') => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setStudioReturnTarget('confirm_vehicle');
+    setActiveStudioView(view);
+  }, []);
+
+  const handleRequestDrive = useCallback((req: PendingDriveRequest) => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setPendingDriveRequest(req);
+    setMenuInitialView('confirm_vehicle');
+    setSimActive(false);
+  }, []);
+
+  const handleConfirmPendingDrive = useCallback(() => {
+    const req = pendingDriveRequest;
+    setPendingDriveRequest(null);
+    if (!req) {
+      handleEnterFreeLab('proving_ground');
+      return;
+    }
+    if (req.kind === 'proving_ground') {
+      handleEnterFreeLab('proving_ground');
+    } else if (req.kind === 'test_track') {
+      handleLaunchTrackDriveFromMenu(PRESET_CONNECTED_TEST_TRACK);
+    } else if (req.kind === 'free_roam') {
+      setFreeRoamPickerOpen(true);
+    } else if (req.kind === 'academy_lesson') {
+      handleLaunchAcademyLesson(req.lessonId);
+    } else if (req.kind === 'custom_track') {
+      if (req.mode === 'time_attack') {
+        handleLaunchTimeAttack(req.track, false);
+      } else {
+        handleLaunchTrackDriveFromMenu(req.track);
+      }
+    } else if (req.kind === 'real_track') {
+      if (req.mode === 'time_attack') {
+        handleLaunchRealWorldTimeAttack(req.track, false);
+      } else {
+        handleDriveRealWorldTrack(req.track);
+      }
+    }
+  }, [
+    handleDriveRealWorldTrack,
+    handleEnterFreeLab,
+    handleLaunchAcademyLesson,
+    handleLaunchRealWorldTimeAttack,
+    handleLaunchTimeAttack,
+    handleLaunchTrackDriveFromMenu,
+    pendingDriveRequest,
+  ]);
+
+  const handleSelectDriveDestination = useCallback(
+    (destId: DriveDestinationId) => {
+      if (destId === 'proving_ground') {
+        handleEnterFreeLab('proving_ground');
+      } else if (destId === 'test_track') {
+        handleLaunchTrackDriveFromMenu(PRESET_CONNECTED_TEST_TRACK);
+      } else if (destId === 'academy') {
+        setMenuInitialView('academy_curriculum');
+      } else if (destId === 'choose_track') {
+        setMenuInitialView('time_attack_setup');
+      } else if (destId === 'free_roam') {
+        setFreeRoamPickerOpen(true);
+      }
+    },
+    [handleEnterFreeLab, handleLaunchTrackDriveFromMenu]
+  );
+
   const handleGarageSelectAndDrive = useCallback(
     (nextSetup: VehicleSetup) => {
       setVehicleSetup(nextSetup);
       setRepairSignal((n) => n + 1);
       setActiveStudioView('none');
-      if (!simActive || studioReturnTarget === 'menu') {
-        handleEnterFreeLab('proving_ground');
+      if (studioReturnTarget === 'confirm_vehicle') {
+        setMenuInitialView('confirm_vehicle');
+        setSimActive(false);
+      } else if (!simActive || studioReturnTarget === 'menu') {
+        setMenuInitialView('drive_destination');
+        setSimActive(false);
       }
     },
-    [handleEnterFreeLab, simActive, studioReturnTarget]
+    [simActive, studioReturnTarget]
   );
 
   const handleGarageEditInWorkshop = useCallback((nextSetup: VehicleSetup) => {
@@ -1379,12 +1487,36 @@ export default function App() {
     setActiveStudioView('none');
     setSimPaused(false);
     setRepairSignal((n) => n + 1);
-    if (!simActive || studioReturnTarget === 'menu') {
-      handleEnterFreeLab('proving_ground');
+    if (studioReturnTarget === 'confirm_vehicle') {
+      setMenuInitialView('confirm_vehicle');
+      setSimActive(false);
+    } else if (!simActive || studioReturnTarget === 'menu') {
+      setMenuInitialView('drive_destination');
+      setSimActive(false);
     } else if (appMode === 'time_attack' && timeAttackLaunchState === 'staging') {
       setTimeAttackLaunchState('countdown_and_race');
     }
-  }, [appMode, handleEnterFreeLab, simActive, studioReturnTarget, timeAttackLaunchState]);
+  }, [appMode, simActive, studioReturnTarget, timeAttackLaunchState]);
+
+  useEffect(() => {
+    if (!toolsMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setToolsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        setToolsMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [toolsMenuOpen]);
 
   const handleToggleEnvironment = useCallback(() => {
     setEnvOpen((prev) => !prev);
@@ -1507,6 +1639,10 @@ export default function App() {
 
   // Mode transitions
   const handleOpenEditor = useCallback(() => {
+    setActiveRealWorldTrack(null);
+    setRealTrackNav(null);
+    setFreeRoamTarget(null);
+    setFreeRoamOrigin(null);
     setActiveStudioView('none');
     setSimPaused(false);
     setEnvOpen(false);
@@ -1514,11 +1650,30 @@ export default function App() {
   }, []);
 
   const handleSaveCustomVehicle = useCallback(
-    (name: string) => {
-      const { list } = saveCustomVehicleToStorage(name, vehicleSetup);
+    (name: string): string => {
+      const { saved, list } = saveCustomVehicleToStorage(name, vehicleSetup);
       setSavedVehicles(list);
+      return saved.name;
     },
     [vehicleSetup]
+  );
+
+  const handleImportCustomVehicle = useCallback(
+    (name: string, importedSetup: VehicleSetup): string => {
+      const { saved, list } = saveCustomVehicleToStorage(name, importedSetup);
+      setSavedVehicles(list);
+      setVehicleSetup({
+        ...saved.setup,
+        dimensions: { ...saved.setup.dimensions },
+        bodyShape: { ...saved.setup.bodyShape },
+        suspension: { ...saved.setup.suspension },
+        brakes: { ...saved.setup.brakes },
+        aids: { ...saved.setup.aids },
+      });
+      setRepairSignal((n) => n + 1);
+      return saved.name;
+    },
+    []
   );
 
   const handleChangeVehicleSetup = useCallback((next: VehicleSetup) => {
@@ -1548,6 +1703,10 @@ export default function App() {
       setEditorStatusBanner('Aggiungi almeno un blocco (es. Partenza) prima di guidare.');
       return;
     }
+    setActiveRealWorldTrack(null);
+    setRealTrackNav(null);
+    setFreeRoamTarget(null);
+    setFreeRoamOrigin(null);
     setPauseMenuOpen(false);
     setSimPaused(false);
     setActiveStudioView('none');
@@ -1560,6 +1719,10 @@ export default function App() {
   }, [customTrack.blocks.length]);
 
   const executeReturnToProvingGround = useCallback(() => {
+    setActiveRealWorldTrack(null);
+    setRealTrackNav(null);
+    setFreeRoamTarget(null);
+    setFreeRoamOrigin(null);
     setPauseMenuOpen(false);
     setSimPaused(false);
     setActiveStudioView('none');
@@ -2500,13 +2663,14 @@ export default function App() {
     setEditorFreeYawDeg(0);
     setEditorMirror(false);
     setEditorBarrierOverride('auto');
+    setEditorTab('scenery');
     setEditorTool('place');
     setEditorBlockType('start');
     setEditorContinueFromLast(true);
     setGhostMode('absolute');
     setLapBanner(null);
     setEditorStatusBanner(
-      'Nuova Base Pulita pronta (terreno Piatto): posa la Partenza o passa a "Disegno Libero".'
+      'Nuova Base Pulita pronta: Step 1 · scegli Bioma e Terreno, poi passa a Blocchi o Disegno.'
     );
   }, []);
 
@@ -2546,7 +2710,15 @@ export default function App() {
         setEditorStatusBanner(errMsg);
         return { ok: false, error: errMsg };
       }
-      const imported = res.track;
+      const existingNames = savedTracks.map((t) => t.name);
+      const uniqueName = buildProgressiveVehicleName(res.track.name, existingNames);
+      const renamedForDuplicate = uniqueName !== res.track.name;
+      const imported: CustomTrack = {
+        ...res.track,
+        id: generateCustomTrackId(),
+        name: uniqueName,
+        updatedAt: Date.now(),
+      };
       const suggestedWeather = res.weatherSuggestion ?? imported.weatherSuggestion ?? null;
 
       const applyImport = () => {
@@ -2569,7 +2741,9 @@ export default function App() {
         setGhostMode('absolute');
         setLapBanner(null);
         setEditorStatusBanner(
-          `Importata e salvata "${savedCopy.name}" (${savedCopy.blocks.length} segmenti · ${stats.totalLengthKm.toFixed(2)} km).`
+          renamedForDuplicate
+            ? `Nome già presente: importata come "${savedCopy.name}" (${savedCopy.blocks.length} segmenti · ${stats.totalLengthKm.toFixed(2)} km).`
+            : `Importata e salvata "${savedCopy.name}" (${savedCopy.blocks.length} segmenti · ${stats.totalLengthKm.toFixed(2)} km).`
         );
         if (suggestedWeather) {
           setPendingWeatherSuggestion(suggestedWeather);
@@ -2583,7 +2757,7 @@ export default function App() {
       }
       return { ok: true, track: imported };
     },
-    [guardEditorAction]
+    [guardEditorAction, savedTracks]
   );
 
   const isEditorMode = appMode === 'track_editor';
@@ -2782,13 +2956,23 @@ export default function App() {
           ghostsById={ghostsById}
           academyProgress={academyProgress}
           externalOverlayOpen={
-            activeStudioView !== 'none' || realMapOpen || freeRoamPickerOpen || wheelWizardOpen
+            activeStudioView !== 'none' ||
+            realMapOpen ||
+            freeRoamPickerOpen ||
+            wheelWizardOpen ||
+            shortcutsOpen
           }
           realWorldDraftCount={realWorldDraftCount}
           realWorldTracks={savedRealWorldTracks}
+          pendingDriveRequest={pendingDriveRequest}
           onEnterFreeLab={handleEnterFreeLab}
           onOpenGarage={() => handleOpenStudioFromMenu('garage')}
           onOpenWorkshop={() => handleOpenStudioFromMenu('workshop')}
+          onOpenGarageForConfirm={() => handleOpenStudioForConfirm('garage')}
+          onOpenWorkshopForConfirm={() => handleOpenStudioForConfirm('workshop')}
+          onRequestDrive={handleRequestDrive}
+          onConfirmPendingDrive={handleConfirmPendingDrive}
+          onSelectDriveDestination={handleSelectDriveDestination}
           onOpenRealMapCreator={() => {
             setActiveRealWorldTrack(null);
             setRealMapOpen(true);
@@ -2809,6 +2993,7 @@ export default function App() {
           }
           onLaunchAcademyLesson={handleLaunchAcademyLesson}
           onOpenWheelWizard={() => setWheelWizardOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
           wheelActive={wheelStatus.active}
         />
       ) : isEditorMode ? (
@@ -2870,6 +3055,11 @@ export default function App() {
           onTogglePaintAppliesBarrier={() => setPaintAppliesBarrier((v) => !v)}
           onZoomDelta={handleEditorZoomDelta}
           onDriveTrack={handleDriveCustomTrack}
+          onReturnToMainMenu={() =>
+            guardEditorAction('Tornare al Menu Principale', () =>
+              handleOpenMainMenu('overview')
+            )
+          }
           onReturnToProvingGround={handleReturnToProvingGround}
           onSaveTrack={handleSaveTrack}
           onSaveTrackAs={handleSaveTrackAs}
@@ -2967,9 +3157,10 @@ export default function App() {
               onReturnToProvingGround={handleReturnToProvingGround}
             />
           ) : (
-            /* Compact Top-Left Corner Bar: Always accessible in Proving Ground, Custom Track Drive & Time Attack */
+            /* Streamlined Top-Left Driving Bar: Essentials visible + Strumenti/Auto dropdown + Comandi */
             <div
-              className={`fixed top-3 left-3 z-30 flex flex-wrap items-center gap-1 pointer-events-auto ${
+              data-testid="driving-top-bar"
+              className={`fixed top-3 left-3 ${toolsMenuOpen ? 'z-40' : 'z-30'} flex flex-wrap items-center gap-1.5 pointer-events-auto ${
                 hudMode === 'extended'
                   ? 'max-w-[calc(100vw-468px)]'
                   : hudMode === 'essential' && (isCustomDriveMode || isTimeAttackMode)
@@ -2977,601 +3168,560 @@ export default function App() {
                     : 'max-w-[calc(100vw-24px)]'
               }`}
             >
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-open-menu"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleOpenPauseMenu();
-              }}
-              title="Apri Menu Pausa e Opzioni (Esc)"
-              className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-bold bg-slate-800/95 hover:bg-slate-700 border border-sky-400/40 text-sky-200 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-            >
-              <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
-              <span>Menu [Esc]</span>
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-toggle-pause"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleToggleSimPause();
-              }}
-              title="Metti in pausa / riprendi la guida (P)"
-              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                simPaused
-                  ? 'bg-amber-400 text-slate-950 border-amber-300'
-                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
-              }`}
-            >
-              {simPaused ? (
-                <>
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>Riprendi [P]</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Pausa [P]</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-toggle-hud"
-              data-hud-mode={hudMode}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleToggleHud();
-              }}
-              title="Cicla layout HUD (H): Esteso -> Snello -> Essenziale"
-              className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-            >
-              {hudMode === 'essential' ? (
-                <EyeOff className="w-3.5 h-3.5 text-amber-400" />
-              ) : (
-                <Eye className="w-3.5 h-3.5 text-sky-400" />
-              )}
-              <span>{getHudButtonLabel(hudMode)}</span>
-            </button>
-
-            <div className="relative flex items-center gap-0.5 shrink-0">
               <button
                 type="button"
                 tabIndex={-1}
-                data-testid="btn-toggle-audio"
+                data-testid="btn-open-menu"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  handleToggleMute();
+                  handleOpenMainMenu('overview');
                 }}
-                className="flex items-center gap-1 px-1.5 py-1 rounded-l-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                title="Torna alla Home / Menu Principale"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-slate-900/92 hover:bg-slate-800 border border-sky-400/45 text-sky-200 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
               >
-                {audioMuted ? (
+                <Home className="w-3.5 h-3.5 text-sky-400" />
+                <span>Home</span>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-toggle-pause"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleOpenPauseMenu();
+                }}
+                title="Apri Menu Pausa e Opzioni (Esc / P)"
+                className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                  simPaused
+                    ? 'bg-amber-400 text-slate-950 border-amber-300'
+                    : 'bg-[#0b0f17]/88 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+                }`}
+              >
+                {simPaused ? (
                   <>
-                    <VolumeX className="w-3.5 h-3.5 text-rose-400" />
-                    <span>Muto [V]</span>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Riprendi</span>
                   </>
                 ) : (
                   <>
-                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Audio [V]</span>
+                    <Pause className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Pausa [P]</span>
                   </>
                 )}
               </button>
+
               <button
                 type="button"
                 tabIndex={-1}
-                data-testid="btn-toggle-audio-mixer"
-                title="Apri Mixer Audio (Master, Motore, Gomme, Vento & Pioggia)"
+                data-testid="btn-toggle-hud"
+                data-hud-mode={hudMode}
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  setAudioMixerOpen((v) => !v);
+                  handleToggleHud();
                 }}
-                className={`flex items-center justify-center px-1.5 py-1 rounded-r-lg border transition-colors cursor-pointer shadow-md shrink-0 ${
-                  audioMixerOpen
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                    : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-200'
-                }`}
+                title="Cicla layout HUD (H): Esteso -> Snello -> Essenziale"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-[#0b0f17]/88 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-              </button>
-              {audioMixerOpen && (
-                <AudioMixerPopover
-                  settings={audioMixer}
-                  onChange={(patch) => {
-                    setAudioMixer((prev) => {
-                      const next = normalizeAudioMixerSettings({ ...prev, ...patch });
-                      saveAudioMixerSettings(next);
-                      return next;
-                    });
-                  }}
-                  onReset={() => {
-                    const next = { ...DEFAULT_AUDIO_MIXER_SETTINGS };
-                    setAudioMixer(next);
-                    saveAudioMixerSettings(next);
-                  }}
-                />
-              )}
-            </div>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-toggle-workshop"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleToggleGarage();
-              }}
-              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                activeStudioView !== 'none'
-                  ? 'bg-sky-500 text-slate-950 border-sky-400'
-                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
-              }`}
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              <span>Officina [G]</span>
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-toggle-environment"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleToggleEnvironment();
-              }}
-              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                envOpen
-                  ? 'bg-sky-500 text-slate-950 border-sky-400'
-                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
-              }`}
-            >
-              <CloudSun className="w-3.5 h-3.5" />
-              <span>Ambiente [M]</span>
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-cycle-wipers"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleCycleWipers();
-              }}
-              title="Cicla velocità tergicristalli (T)"
-              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                wiperMode !== 'off'
-                  ? 'bg-sky-500/28 border-sky-400 text-white'
-                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
-              }`}
-            >
-              <CloudRain className="w-3.5 h-3.5 text-sky-300" />
-              <span>
-                Tergi [T]{wiperMode === 'low' ? ' · 1' : wiperMode === 'high' ? ' · 2' : ''}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-toggle-headlights"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleToggleHeadlights();
-              }}
-              title="Accendi / spegni fari (L)"
-              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                headlightsOn
-                  ? 'bg-amber-400/25 border-amber-300 text-amber-100'
-                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-100'
-              }`}
-            >
-              <Lightbulb className={`w-3.5 h-3.5 ${headlightsOn ? 'text-amber-300' : 'text-slate-400'}`} />
-              <span>Fari [L]</span>
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-toggle-graphic-style"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setGraphicStyle((prev) =>
-                  prev === 'motorsport_pro' ? 'minimal_classic' : 'motorsport_pro'
-                );
-              }}
-              title="Cambia stile grafico dal vivo (Motorsport Pro / Minimal Classico)"
-              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                graphicStyle === 'motorsport_pro'
-                  ? 'bg-amber-500/22 border-amber-400/60 text-amber-100'
-                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-200'
-              }`}
-            >
-              <Sparkles
-                className={`w-3.5 h-3.5 ${
-                  graphicStyle === 'motorsport_pro' ? 'text-amber-300' : 'text-slate-400'
-                }`}
-              />
-              <span>
-                {graphicStyle === 'motorsport_pro' ? 'Stile: Pro' : 'Stile: Minimal'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="btn-toggle-damage"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleToggleDamage();
-              }}
-              title="Attiva / disattiva Danni Meccanici reali da impatto"
-              className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                damageEnabled
-                  ? 'bg-rose-500/25 border-rose-400/70 text-rose-100'
-                  : 'bg-[#0b0f17]/82 hover:bg-slate-800 border-slate-400/25 text-slate-200'
-              }`}
-            >
-              <ShieldAlert
-                className={`w-3.5 h-3.5 ${
-                  damageEnabled ? 'text-rose-400' : 'text-slate-400'
-                }`}
-              />
-              <span>Danni: {damageEnabled ? 'ON' : 'OFF'}</span>
-            </button>
-
-            {isAcademyMode ? (
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="btn-open-academy-curriculum"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  handleOpenMainMenu('academy_curriculum');
-                }}
-                title="Torna alla scelta delle 12 Lezioni Accademia"
-                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-              >
-                <GraduationCap className="w-3.5 h-3.5" />
-                <span>Lezioni Accademia</span>
-              </button>
-            ) : isTimeAttackMode ? (
-              <>
-                {isUsingRealWorldTrack && activeRealWorldTrack?.weather && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="btn-real-weather-sync-toggle"
-                    aria-pressed={realWeatherSyncEnabled}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      handleToggleRealWeatherSync();
-                    }}
-                    title={`Meteo reale rilevato da Open-Meteo: ${activeRealWorldTrack.weather.temperatureC}°C · ${activeRealWorldTrack.weather.weatherLabel} · Vento ${activeRealWorldTrack.weather.windSpeedKmh} km/h`}
-                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                      realWeatherSyncEnabled
-                        ? 'bg-sky-500/90 hover:bg-sky-400 text-slate-950 border-sky-300/70'
-                        : 'bg-[#0b0f17]/88 hover:bg-slate-800 text-slate-200 border-slate-400/30'
-                    }`}
-                  >
-                    <CloudSun className="w-3.5 h-3.5" />
-                    <span>
-                      Meteo Reale: {realWeatherSyncEnabled ? 'ON' : 'OFF'}
-                      {realWeatherSyncEnabled ? ` (${activeRealWorldTrack.weather.temperatureC}°C)` : ''}
-                    </span>
-                  </button>
+                {hudMode === 'essential' ? (
+                  <EyeOff className="w-3.5 h-3.5 text-amber-400" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5 text-sky-400" />
                 )}
+                <span>{getHudButtonLabel(hudMode)}</span>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-toggle-camera"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleToggleCamera();
+                }}
+                title="Cambia visuale Abitacolo / Esterna (C)"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-[#0b0f17]/88 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+              >
+                <Camera className="w-3.5 h-3.5 text-sky-400" />
+                <span>{cameraMode === 'cockpit' ? 'Camera: Int [C]' : 'Camera: Est [C]'}</span>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-toggle-workshop"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleToggleGarage();
+                }}
+                className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                  activeStudioView !== 'none'
+                    ? 'bg-sky-500 text-slate-950 border-sky-400'
+                    : 'bg-[#0b0f17]/88 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+                }`}
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                <span>Officina [G]</span>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-toggle-environment"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleToggleEnvironment();
+                }}
+                className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                  envOpen
+                    ? 'bg-sky-500 text-slate-950 border-sky-400'
+                    : 'bg-[#0b0f17]/88 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+                }`}
+              >
+                <CloudSun className="w-3.5 h-3.5" />
+                <span>Ambiente [M]</span>
+              </button>
+
+              {/* Compact Strumenti / Auto Dropdown */}
+              <div ref={toolsMenuRef} className="relative shrink-0">
                 <button
                   type="button"
                   tabIndex={-1}
-                  data-testid="btn-change-time-attack-track"
+                  data-testid="btn-tools-dropdown"
+                  aria-expanded={toolsMenuOpen}
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    handleOpenMainMenu('time_attack_setup');
+                    setToolsMenuOpen((v) => !v);
                   }}
-                  title="Scegli un'altra pista per la Corsa contro il Tempo"
-                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                  className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
+                    toolsMenuOpen
+                      ? 'bg-sky-500 text-slate-950 border-sky-300'
+                      : 'bg-[#0b0f17]/88 hover:bg-slate-800 border-slate-400/25 text-slate-100'
+                  }`}
                 >
-                  <Flag className="w-3.5 h-3.5" />
-                  <span>Cambia Pista</span>
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>Strumenti / Auto</span>
+                  <ChevronDown className="w-3 h-3" />
                 </button>
-              </>
-            ) : isRealWorldDriveMode ? (
-              <>
-                <div
-                  data-testid="real-world-scenario-switcher"
-                  role="group"
-                  aria-label="Scenario pista reale"
-                  className="inline-flex items-center rounded-lg bg-[#0b0f17]/90 border border-slate-500/40 p-0.5 shadow-md shrink-0"
-                >
-                  {(
-                    [
-                      { id: 'circuit', label: 'Circuito' },
-                      { id: 'track', label: 'Pista' },
-                      { id: 'rally', label: 'Rally' },
-                    ] as Array<{ id: RealMapScenario; label: string }>
-                  ).map((opt) => {
-                    const active = activeRealWorldTrack?.config.scenario === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        tabIndex={-1}
-                        data-testid={`btn-real-world-scenario-${opt.id}`}
-                        aria-pressed={active}
-                        onClick={(e) => {
-                          e.currentTarget.blur();
-                          setActiveRealWorldTrack((prev) => {
-                            if (!prev) return prev;
-                            const next: RealWorldTrackData = {
-                              ...prev,
-                              config: { ...prev.config, scenario: opt.id },
-                            };
-                            return {
-                              ...next,
-                              layoutHash: computeRealTrackLayoutHash(next),
-                            };
+
+                {toolsMenuOpen && (
+                  <div
+                    data-testid="tools-dropdown-panel"
+                    className="absolute top-full left-0 mt-1.5 w-[310px] max-w-[90vw] max-h-[75vh] overflow-y-auto rounded-xl bg-[#0b1220] border border-slate-700 p-3 shadow-2xl space-y-3 z-40"
+                  >
+                    {/* Quick Vehicle Toggles */}
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Controlli Veicolo
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="btn-toggle-audio"
+                          onClick={() => handleToggleMute()}
+                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                            audioMuted
+                              ? 'bg-rose-500/20 border-rose-400/50 text-rose-100'
+                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          {audioMuted ? (
+                            <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                          )}
+                          <span>{audioMuted ? 'Muto [V]' : 'Audio [V]'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="btn-cycle-wipers"
+                          onClick={() => handleCycleWipers()}
+                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                            wiperMode !== 'off'
+                              ? 'bg-sky-500/25 border-sky-400/60 text-white'
+                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          <CloudRain className="w-3.5 h-3.5 text-sky-300" />
+                          <span>
+                            Tergi [T]{wiperMode === 'low' ? ' · 1' : wiperMode === 'high' ? ' · 2' : ''}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="btn-toggle-headlights"
+                          onClick={() => handleToggleHeadlights()}
+                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                            headlightsOn
+                              ? 'bg-amber-400/25 border-amber-300/70 text-amber-100'
+                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          <Lightbulb className={`w-3.5 h-3.5 ${headlightsOn ? 'text-amber-300' : 'text-slate-400'}`} />
+                          <span>Fari [L]</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="btn-toggle-damage"
+                          onClick={() => handleToggleDamage()}
+                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                            damageEnabled
+                              ? 'bg-rose-500/25 border-rose-400/70 text-rose-100'
+                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          <ShieldAlert className={`w-3.5 h-3.5 ${damageEnabled ? 'text-rose-400' : 'text-slate-400'}`} />
+                          <span>Danni: {damageEnabled ? 'ON' : 'OFF'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="btn-toggle-graphic-style"
+                          onClick={() =>
+                            setGraphicStyle((prev) =>
+                              prev === 'motorsport_pro' ? 'minimal_classic' : 'motorsport_pro'
+                            )
+                          }
+                          className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100 cursor-pointer"
+                        >
+                          <Sparkles
+                            className={`w-3.5 h-3.5 ${
+                              graphicStyle === 'motorsport_pro' ? 'text-amber-300' : 'text-slate-400'
+                            }`}
+                          />
+                          <span>
+                            Stile Grafico: {graphicStyle === 'motorsport_pro' ? 'Motorsport Pro' : 'Minimal'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleResetVehicle();
+                            setToolsMenuOpen(false);
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
+                          <span>Reset [R]</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleRightVehicle();
+                            setToolsMenuOpen(false);
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100 cursor-pointer"
+                        >
+                          <RotateCw className="w-3.5 h-3.5 text-sky-300" />
+                          <span>Raddrizza [K]</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Inline Audio Mixer */}
+                    <div className="pt-2.5 border-t border-slate-800">
+                      <AudioMixerSliders
+                        settings={audioMixer}
+                        onChange={(patch) => {
+                          setAudioMixer((prev) => {
+                            const next = normalizeAudioMixerSettings({ ...prev, ...patch });
+                            saveAudioMixerSettings(next);
+                            return next;
                           });
                         }}
-                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                          active
-                            ? 'bg-amber-400 text-slate-950 shadow-sm'
-                            : 'text-slate-200 hover:bg-slate-800 hover:text-white'
-                        }`}
+                        onReset={() => {
+                          const next = { ...DEFAULT_AUDIO_MIXER_SETTINGS };
+                          setAudioMixer(next);
+                          saveAudioMixerSettings(next);
+                        }}
+                        compact
+                        testIdPrefix="tools-audio-mixer"
+                      />
+                    </div>
+
+                    {/* Mode-Specific Actions */}
+                    <div className="pt-2.5 border-t border-slate-800 space-y-2">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Opzioni Modalità
+                      </p>
+
+                      {isAcademyMode && (
+                        <button
+                          type="button"
+                          data-testid="btn-open-academy-curriculum"
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            handleOpenMainMenu('academy_curriculum');
+                          }}
+                          className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
+                        >
+                          <GraduationCap className="w-3.5 h-3.5" />
+                          <span>Lezioni Accademia</span>
+                        </button>
+                      )}
+
+                      {isTimeAttackMode && (
+                        <button
+                          type="button"
+                          data-testid="btn-change-time-attack-track"
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            handleOpenMainMenu('time_attack_setup');
+                          }}
+                          className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer"
+                        >
+                          <Flag className="w-3.5 h-3.5" />
+                          <span>Cambia Pista</span>
+                        </button>
+                      )}
+
+                      {(isTimeAttackMode || isRealWorldDriveMode) &&
+                        isUsingRealWorldTrack &&
+                        activeRealWorldTrack?.weather && (
+                          <button
+                            type="button"
+                            data-testid="btn-real-weather-sync-toggle"
+                            aria-pressed={realWeatherSyncEnabled}
+                            onClick={() => handleToggleRealWeatherSync()}
+                            className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                              realWeatherSyncEnabled
+                                ? 'bg-sky-500/90 text-slate-950 border-sky-300/70'
+                                : 'bg-slate-900 text-slate-200 border-slate-700'
+                            }`}
+                          >
+                            <CloudSun className="w-3.5 h-3.5" />
+                            <span>
+                              Meteo Reale: {realWeatherSyncEnabled ? 'ON' : 'OFF'}
+                              {realWeatherSyncEnabled ? ` (${activeRealWorldTrack.weather.temperatureC}°C)` : ''}
+                            </span>
+                          </button>
+                        )}
+
+                      {isRealWorldDriveMode && (
+                        <div className="space-y-2">
+                          <div
+                            data-testid="real-world-scenario-switcher"
+                            className="grid grid-cols-3 gap-1 rounded-lg bg-slate-950 border border-slate-700 p-0.5"
+                          >
+                            {(
+                              [
+                                { id: 'circuit', label: 'Circuito' },
+                                { id: 'track', label: 'Pista' },
+                                { id: 'rally', label: 'Rally' },
+                              ] as Array<{ id: RealMapScenario; label: string }>
+                            ).map((opt) => {
+                              const active = activeRealWorldTrack?.config.scenario === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  data-testid={`btn-real-world-scenario-${opt.id}`}
+                                  onClick={() =>
+                                    setActiveRealWorldTrack((prev) => {
+                                      if (!prev) return prev;
+                                      const next: RealWorldTrackData = {
+                                        ...prev,
+                                        config: { ...prev.config, scenario: opt.id },
+                                      };
+                                      return {
+                                        ...next,
+                                        layoutHash: computeRealTrackLayoutHash(next),
+                                      };
+                                    })
+                                  }
+                                  className={`py-1 rounded text-[10.5px] font-bold cursor-pointer ${
+                                    active ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:bg-slate-800'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5">
+                            <button
+                              type="button"
+                              data-testid="btn-real-world-imperfections-toggle"
+                              disabled={activeRealWorldTrack?.config.scenario === 'track'}
+                              onClick={() =>
+                                setRoadImperfections((prev) => ({ ...prev, enabled: !prev.enabled }))
+                              }
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                activeRealWorldTrack?.config.scenario === 'track'
+                                  ? 'text-slate-500 cursor-not-allowed'
+                                  : roadImperfections.enabled
+                                    ? 'bg-amber-400 text-slate-950 cursor-pointer'
+                                    : 'bg-slate-800 text-slate-300 cursor-pointer'
+                              }`}
+                            >
+                              Dissesto:{' '}
+                              {roadImperfections.enabled && activeRealWorldTrack?.config.scenario !== 'track'
+                                ? 'ON'
+                                : 'OFF'}
+                            </button>
+                            <input
+                              data-testid="slider-real-world-roughness"
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              disabled={
+                                activeRealWorldTrack?.config.scenario === 'track' ||
+                                !roadImperfections.enabled
+                              }
+                              value={roadImperfections.roughnessPct}
+                              onChange={(e) =>
+                                setRoadImperfections((prev) => ({
+                                  ...prev,
+                                  roughnessPct: Number(e.target.value),
+                                }))
+                              }
+                              className="flex-1 h-1.5 accent-amber-400 cursor-pointer disabled:opacity-40"
+                            />
+                            <span className="font-mono-num text-[10px] font-bold text-white w-7 text-right">
+                              {activeRealWorldTrack?.config.scenario === 'track' || !roadImperfections.enabled
+                                ? '0%'
+                                : `${roadImperfections.roughnessPct}%`}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            data-testid="btn-real-world-poi-signs-toggle"
+                            disabled={activeRealWorldTrack?.config.scenario === 'track'}
+                            onClick={() => setShowPoiSigns((prev) => !prev)}
+                            className={`w-full py-1.5 rounded-lg text-[11px] font-bold border ${
+                              activeRealWorldTrack?.config.scenario === 'track'
+                                ? 'bg-slate-900 text-slate-500 border-slate-800 cursor-not-allowed'
+                                : showPoiSigns
+                                  ? 'bg-cyan-400 text-slate-950 border-cyan-300 cursor-pointer'
+                                  : 'bg-slate-900 text-slate-200 border-slate-700 cursor-pointer'
+                            }`}
+                          >
+                            Insegne POI:{' '}
+                            {showPoiSigns && activeRealWorldTrack?.config.scenario !== 'track' ? 'ON' : 'OFF'}
+                          </button>
+
+                          <button
+                            type="button"
+                            data-testid="btn-hud-save-real-track"
+                            onClick={() => handleSaveActiveRealWorldTrack()}
+                            className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-bold bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>{realTrackSaveFlash ?? 'Salva Pista Reale'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            data-testid="btn-real-world-back-to-map"
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              setRealMapOpen(true);
+                            }}
+                            className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
+                          >
+                            <Compass className="w-3.5 h-3.5" />
+                            <span>Torna alla Mappa 2D</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {isFreeRoamMode && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="btn-free-roam-reposition"
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              handleRepositionNearestRoad();
+                            }}
+                            className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-sky-500 text-slate-950 cursor-pointer"
+                          >
+                            <Compass className="w-3.5 h-3.5" />
+                            <span>Strada [R]</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="btn-free-roam-change-location"
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              setFreeRoamPickerOpen(true);
+                            }}
+                            className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-500 text-slate-950 cursor-pointer"
+                          >
+                            <Flag className="w-3.5 h-3.5" />
+                            <span>Località</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {(isCustomDriveMode || appMode === 'proving_ground') && (
+                        <button
+                          type="button"
+                          data-testid={isCustomDriveMode ? 'btn-back-to-editor' : 'btn-open-track-editor'}
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            handleOpenEditor();
+                          }}
+                          className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
+                        >
+                          <Hammer className="w-3.5 h-3.5" />
+                          <span>Editor Piste</span>
+                        </button>
+                      )}
+
+                      {shouldShowProvingGroundShortcut(appMode) && appMode !== 'proving_ground' && (
+                        <button
+                          type="button"
+                          data-testid="btn-back-to-proving-ground"
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            handleReturnToProvingGround();
+                          }}
+                          className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 cursor-pointer"
+                        >
+                          <Compass className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Piazzale di Prova</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          handleOpenPauseMenu();
+                        }}
+                        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer"
                       >
-                        {opt.label}
+                        <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Altre Opzioni / Volante</span>
                       </button>
-                    );
-                  })}
-                </div>
-                <div
-                  data-testid="real-world-imperfections-hud"
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 shadow-md shrink-0 ${
-                    activeRealWorldTrack?.config.scenario === 'track'
-                      ? 'bg-[#0b0f17]/88 border-slate-500/40 text-slate-300'
-                      : 'bg-[#0b0f17]/90 border-slate-500/40'
-                  }`}
-                  title={
-                    activeRealWorldTrack?.config.scenario === 'track'
-                      ? 'Imperfezioni stradali disattive in Pista pura'
-                      : 'Tombini, toppe e micro-dissesto asfalto (Circuito/Rally)'
-                  }
-                >
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="btn-real-world-imperfections-toggle"
-                    disabled={activeRealWorldTrack?.config.scenario === 'track'}
-                    aria-pressed={
-                      roadImperfections.enabled &&
-                      activeRealWorldTrack?.config.scenario !== 'track'
-                    }
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      setRoadImperfections((prev) => ({ ...prev, enabled: !prev.enabled }));
-                    }}
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors whitespace-nowrap ${
-                      activeRealWorldTrack?.config.scenario === 'track'
-                        ? 'text-slate-400 cursor-not-allowed'
-                        : roadImperfections.enabled
-                          ? 'bg-amber-400 text-slate-950 cursor-pointer'
-                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer'
-                    }`}
-                  >
-                    Dissesto:{' '}
-                    {roadImperfections.enabled &&
-                    activeRealWorldTrack?.config.scenario !== 'track'
-                      ? 'ON'
-                      : 'OFF'}
-                  </button>
-                  <input
-                    data-testid="slider-real-world-roughness"
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    aria-label="Dissesto stradale percentuale"
-                    disabled={
-                      activeRealWorldTrack?.config.scenario === 'track' ||
-                      !roadImperfections.enabled
-                    }
-                    value={roadImperfections.roughnessPct}
-                    onChange={(e) =>
-                      setRoadImperfections((prev) => ({
-                        ...prev,
-                        roughnessPct: Number(e.target.value),
-                      }))
-                    }
-                    className="w-16 h-1.5 accent-amber-400 cursor-pointer disabled:opacity-40"
-                  />
-                  <span className="font-mono-num text-[10px] font-bold text-white w-7 text-right">
-                    {activeRealWorldTrack?.config.scenario === 'track' ||
-                    !roadImperfections.enabled
-                      ? '0%'
-                      : `${roadImperfections.roughnessPct}%`}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-real-world-poi-signs-toggle"
-                  disabled={activeRealWorldTrack?.config.scenario === 'track'}
-                  aria-pressed={
-                    showPoiSigns && activeRealWorldTrack?.config.scenario !== 'track'
-                  }
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    setShowPoiSigns((prev) => !prev);
-                  }}
-                  title={
-                    activeRealWorldTrack?.config.scenario === 'track'
-                      ? 'Insegne POI disattive in Pista pura'
-                      : 'Mostra/nascondi insegne reali di negozi, locali e monumenti vicino alla strada'
-                  }
-                  className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors shadow-md whitespace-nowrap shrink-0 ${
-                    activeRealWorldTrack?.config.scenario === 'track'
-                      ? 'bg-[#0b0f17]/55 text-slate-400 border-slate-500/20 opacity-60 cursor-not-allowed'
-                      : showPoiSigns
-                        ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-200/80 cursor-pointer'
-                        : 'bg-[#0b0f17]/88 hover:bg-slate-800 text-slate-200 border-slate-400/30 cursor-pointer'
-                  }`}
-                >
-                  <span>
-                    Insegne:{' '}
-                    {showPoiSigns && activeRealWorldTrack?.config.scenario !== 'track'
-                      ? 'ON'
-                      : 'OFF'}
-                  </span>
-                </button>
-                {activeRealWorldTrack?.weather && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="btn-real-weather-sync-toggle"
-                    aria-pressed={realWeatherSyncEnabled}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      handleToggleRealWeatherSync();
-                    }}
-                    title={`Meteo reale rilevato da Open-Meteo: ${activeRealWorldTrack.weather.temperatureC}°C · ${activeRealWorldTrack.weather.weatherLabel} · Vento ${activeRealWorldTrack.weather.windSpeedKmh} km/h`}
-                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0 ${
-                      realWeatherSyncEnabled
-                        ? 'bg-sky-500/90 hover:bg-sky-400 text-slate-950 border-sky-300/70'
-                        : 'bg-[#0b0f17]/88 hover:bg-slate-800 text-slate-200 border-slate-400/30'
-                    }`}
-                  >
-                    <CloudSun className="w-3.5 h-3.5" />
-                    <span>
-                      Meteo Reale: {realWeatherSyncEnabled ? 'ON' : 'OFF'}
-                      {realWeatherSyncEnabled ? ` (${activeRealWorldTrack.weather.temperatureC}°C)` : ''}
-                    </span>
-                  </button>
+                    </div>
+                  </div>
                 )}
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-hud-save-real-track"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    handleSaveActiveRealWorldTrack();
-                  }}
-                  title="Salva questa pista reale in archivio locale (IndexedDB) per Time Attack e Ghost"
-                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-sky-600/90 hover:bg-sky-500 text-white transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{realTrackSaveFlash ?? 'Salva Pista Reale'}</span>
-                </button>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-real-world-back-to-map"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    setRealMapOpen(true);
-                  }}
-                  title="Torna alla Mappa 2D per modificare percorso o scenario"
-                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-                >
-                  <Compass className="w-3.5 h-3.5" />
-                  <span>Torna alla Mappa 2D</span>
-                </button>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-back-to-proving-ground"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    handleReturnToProvingGround();
-                  }}
-                  title="Torna al Piazzale di Prova"
-                  className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-                >
-                  <Compass className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Piazzale</span>
-                </button>
-              </>
-            ) : isCustomDriveMode ? (
-              <>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-back-to-editor"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    handleOpenEditor();
-                  }}
-                  title="Torna all'Editor Piste"
-                  className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-                >
-                  <Hammer className="w-3.5 h-3.5" />
-                  <span>Editor Piste</span>
-                </button>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-back-to-proving-ground"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    handleReturnToProvingGround();
-                  }}
-                  title="Torna al Piazzale di Prova"
-                  className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold bg-[#0b0f17]/82 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-                >
-                  <Compass className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Piazzale</span>
-                </button>
-              </>
-            ) : isFreeRoamMode ? (
-              <>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-free-roam-reposition"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    handleRepositionNearestRoad();
-                  }}
-                  title="Riposiziona sulla strada più vicina [R]"
-                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-sky-500/90 hover:bg-sky-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-                >
-                  <Compass className="w-3.5 h-3.5" />
-                  <span>Strada [R]</span>
-                </button>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-free-roam-change-location"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    setFreeRoamPickerOpen(true);
-                  }}
-                  title="Cambia località Mondo Reale"
-                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500/90 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
-                >
-                  <Flag className="w-3.5 h-3.5" />
-                  <span>Località</span>
-                </button>
-              </>
-            ) : (
+              </div>
+
               <button
                 type="button"
                 tabIndex={-1}
-                data-testid="btn-open-track-editor"
+                data-testid="btn-open-shortcuts"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  handleOpenEditor();
+                  setShortcutsOpen(true);
                 }}
-                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-500/90 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
+                title="Mostra comandi tastiera, controller Xbox/PS, volante e touch"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-[#0b0f17]/88 hover:bg-slate-800 border border-slate-400/25 text-slate-100 transition-colors cursor-pointer shadow-md whitespace-nowrap shrink-0"
               >
-                <Hammer className="w-3.5 h-3.5" />
-                <span>Editor Piste</span>
+                <Keyboard className="w-3.5 h-3.5 text-sky-400" />
+                <span>Comandi</span>
               </button>
-            )}
             </div>
           )}
 
@@ -3849,11 +3999,19 @@ export default function App() {
         <GarageShowroomView
           activeSetup={vehicleSetup}
           savedVehicles={savedVehicles}
+          driveButtonLabel={
+            studioReturnTarget === 'confirm_vehicle'
+              ? 'Conferma questa Auto'
+              : !simActive || studioReturnTarget === 'menu'
+                ? 'Vai a Guidare'
+                : 'Seleziona e Guida'
+          }
           onClose={() => setActiveStudioView('none')}
           onSelectAndDrive={handleGarageSelectAndDrive}
           onEditInWorkshop={handleGarageEditInWorkshop}
           onCreateFromScratch={handleCreateVehicleFromScratch}
           onDeleteSavedVehicle={handleDeleteCustomVehicle}
+          onImportVehicle={handleImportCustomVehicle}
         />
       )}
 
@@ -3866,8 +4024,16 @@ export default function App() {
           fuelRemainingUnits={telemetry.fuelRemainingUnits}
           fuelMassKg={telemetry.fuelMassKg}
           engineStalled={telemetry.engineStalled}
+          applyButtonLabel={
+            studioReturnTarget === 'confirm_vehicle'
+              ? 'Applica e Conferma'
+              : !simActive || studioReturnTarget === 'menu'
+                ? 'Applica e Vai a Guidare'
+                : 'Applica e Guida'
+          }
           onChangeSetup={handleChangeVehicleSetup}
           onSaveVehicle={handleSaveCustomVehicle}
+          onImportVehicle={handleImportCustomVehicle}
           onLoadVehicle={handleLoadCustomVehicle}
           onDeleteVehicle={handleDeleteCustomVehicle}
           onCreateFromScratch={handleCreateVehicleFromScratch}
@@ -4036,6 +4202,10 @@ export default function App() {
                 }
               : undefined
           }
+          onOpenShortcuts={() => {
+            setPauseMenuOpen(false);
+            setShortcutsOpen(true);
+          }}
           onReturnToMainMenu={() => {
             setPauseMenuOpen(false);
             guardEditorAction('Tornare al Menu Principale', () =>
@@ -4044,6 +4214,11 @@ export default function App() {
           }}
         />
       )}
+
+      <ControlsShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
 
       {leaderboardModalTrack && leaderboardModalDual && (
         <LeaderboardModal

@@ -9,6 +9,7 @@ import {
   type VehicleBodyType,
   type VehicleSetup,
 } from '../physics/vehicleConfig';
+import { isSetupModifiedFromPreset } from './setupSignature';
 import {
   computeTrackLayoutHash,
   evalLocalCenterline,
@@ -219,7 +220,9 @@ export function formatSetupGhostLabel(setup: VehicleSetup): string {
   const baseName = setup.customName?.trim()
     ? `${setup.customName.trim()} (${setup.drivetrain})`
     : `${bodyLabel} ${setup.drivetrain}`;
-  return `${baseName} · Gomme ${tireLabel} · ${engineLabel}`;
+  const modSuffix = isSetupModifiedFromPreset(setup) ? ' [Modificata]' : '';
+  const hpTag = Number.isFinite(setup.powerHp) ? ` · ${Math.round(setup.powerHp)} CV` : '';
+  return `${baseName}${hpTag} · Gomme ${tireLabel} · ${engineLabel}${modSuffix}`;
 }
 
 export function extractGhostVehicleDims(

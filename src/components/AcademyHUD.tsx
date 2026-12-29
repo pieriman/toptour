@@ -19,7 +19,13 @@ import {
   type AcademySessionPhase,
   type AcademySessionRuntime,
 } from '../academy/academyModel';
-import type { DrivetrainType, TireCompound, VehicleSetup } from '../physics/vehicleConfig';
+import {
+  formatAidLevelLabel,
+  normalizeAidLevel,
+  type DrivetrainType,
+  type TireCompound,
+  type VehicleSetup,
+} from '../physics/vehicleConfig';
 import type { HudLayoutMode } from './hudLayoutModel';
 
 interface AcademyHUDProps {
@@ -160,12 +166,14 @@ export function AcademyHUD({
                 onToggleAbs();
               }}
               className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
-                vehicleSetup.aids.abs
-                  ? 'bg-sky-500/25 border-sky-400 text-sky-200'
-                  : 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                normalizeAidLevel(vehicleSetup.aids.abs) === 'full'
+                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                  : normalizeAidLevel(vehicleSetup.aids.abs) === 'sport'
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-slate-800 border-slate-600/60 text-slate-400'
               }`}
             >
-              ABS {vehicleSetup.aids.abs ? 'ON' : 'OFF'}
+              ABS {formatAidLevelLabel(vehicleSetup.aids.abs)}
             </button>
             <button
               type="button"
@@ -176,12 +184,14 @@ export function AcademyHUD({
                 onToggleTcs();
               }}
               className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
-                vehicleSetup.aids.tcs
-                  ? 'bg-sky-500/25 border-sky-400 text-sky-200'
-                  : 'bg-slate-800 border-slate-600/50 text-slate-300'
+                normalizeAidLevel(vehicleSetup.aids.tcs) === 'full'
+                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                  : normalizeAidLevel(vehicleSetup.aids.tcs) === 'sport'
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-slate-800 border-slate-600/60 text-slate-400'
               }`}
             >
-              TCS {vehicleSetup.aids.tcs ? 'ON' : 'OFF'}
+              TCS {formatAidLevelLabel(vehicleSetup.aids.tcs)}
             </button>
             <button
               type="button"
@@ -192,12 +202,14 @@ export function AcademyHUD({
                 onToggleEsp();
               }}
               className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
-                vehicleSetup.aids.esp
-                  ? 'bg-sky-500/25 border-sky-400 text-sky-200'
-                  : 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                normalizeAidLevel(vehicleSetup.aids.esp) === 'full'
+                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                  : normalizeAidLevel(vehicleSetup.aids.esp) === 'sport'
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-slate-800 border-slate-600/60 text-slate-400'
               }`}
             >
-              ESP {vehicleSetup.aids.esp ? 'ON' : 'OFF'}
+              ESP {formatAidLevelLabel(vehicleSetup.aids.esp)}
             </button>
           </>
         )}

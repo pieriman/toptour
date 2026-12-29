@@ -38,6 +38,7 @@ function makeTelemetryStub(overrides: Partial<VehicleTelemetry> = {}): VehicleTe
     worldZ: 0,
     onRamp: false,
     tireTempC: 65,
+    tireSurfaceTempC: 65,
     thermalState: 'optimal' as const,
     isBlackIce: false,
     slipRatio: 0,
@@ -74,6 +75,7 @@ function makeTelemetryStub(overrides: Partial<VehicleTelemetry> = {}): VehicleTe
     infiniteFuel: true,
     electricPowerPct: 0,
     gear: 3,
+    gearCount: 6,
     gearLabel: '3',
     shiftMode: 'standard',
     steerWheelAngleRad: 0,
@@ -109,11 +111,15 @@ function makeTelemetryStub(overrides: Partial<VehicleTelemetry> = {}): VehicleTe
     handbrakeApplied: false,
     wheelRadiusM: 0.33,
     wheelWidthM: 0.225,
+    tireProfilePct: 45,
     wheelbaseM: 2.6,
     trackWidthM: 1.55,
     absEnabled: true,
     tcsEnabled: true,
     espEnabled: true,
+    absLevel: 'full',
+    tcsLevel: 'full',
+    espLevel: 'full',
     absActive: false,
     tcsActive: false,
     espActive: false,
@@ -284,4 +290,26 @@ test('computeRainAndWiperMix gates roof rain and wiper swoosh strictly to cockpi
   const cabinDry = computeRainAndWiperMix('sunny', true, 'off', 0.18);
   assert.equal(cabinDry.rainRoofGain, 0);
   assert.equal(cabinDry.wiperGain, 0);
+});
+
+test('v2.11.0: dry tire squeal starts progressively above 65% utilization and varies with sidewall profile (%)', () => {
+  const mkUtilTelemetry = (util: number, tireProfilePct: number) => {
+    const base = makeTelemetryStub({ tireProfilePct });
+    for (const id of ['FL', 'FR', 'RL', 'RR'] as const) {
+      base.wheels[id].utilization = util;
+    }
+    return base;
+  };
+
+  const belowOnset = computeTireAcousticMix(mkUtilTelemetry(0.58, 45));
+  assert.equal(belowOnset.front.gain, 0, 'Dry tires below 65% utilization must stay quiet');
+  assert.equal(belowOnset.rear.gain, 0, 'Dry tires below 65% utilization must stay quiet');
+
+  const lowProf = computeTireAcousticMix(mkUtilTelemetry(0.84, 30));
+  const tallProf = computeTireAcousticMix(mkUtilTelemetry(0.84, 75));
+  assert.ok(lowProf.front.gain > 0.02, 'Active slip at 84% must squeal audibly');
+  assert.ok(
+    lowProf.rear.freqA > tallProf.rear.freqA && lowProf.rear.qA > tallProf.rear.qA,
+    `Low-profile 30% squeal (${lowProf.rear.freqA.toFixed(0)}Hz, Q=${lowProf.rear.qA.toFixed(2)}) must sound tighter/brighter than tall 75% (${tallProf.rear.freqA.toFixed(0)}Hz, Q=${tallProf.rear.qA.toFixed(2)})`
+  );
 });

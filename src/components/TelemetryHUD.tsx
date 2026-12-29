@@ -10,6 +10,8 @@ import {
   SHIFT_MODE_SPECS,
   type ShiftMode,
   type TireCompound,
+  formatAidLevelShort,
+  type AidLevel,
 } from '../physics/vehicleConfig';
 import type { VehicleTelemetry, WheelId, WheelTelemetry } from '../physics/vehiclePhysics';
 import type { CameraViewMode } from '../scene/SimulationCanvas';
@@ -74,14 +76,17 @@ function getGripBadgeProps(wheel: WheelTelemetry): {
   };
 }
 
-function getAidChipClass(enabled: boolean, active: boolean): string {
-  if (!enabled) {
-    return 'bg-rose-950/60 border-rose-500/45 text-rose-300/80 line-through';
+function getAidChipClass(level: AidLevel, active: boolean): string {
+  if (level === 'off') {
+    return 'bg-slate-800/80 border-slate-600/60 text-slate-400';
   }
   if (active) {
-    return 'bg-amber-400 border-amber-200 text-slate-950 shadow-[0_0_12px_rgba(251,191,36,0.75)]';
+    return 'bg-amber-300 border-white text-slate-950 shadow-[0_0_12px_rgba(251,191,36,0.8)]';
   }
-  return 'bg-slate-900/90 border-slate-600/45 text-slate-200 hover:border-slate-400';
+  if (level === 'sport') {
+    return 'bg-amber-500/20 border-amber-400/75 text-amber-200 hover:border-amber-300';
+  }
+  return 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200 hover:border-cyan-300';
 }
 
 function formatInstantConsumptionText(telemetry: VehicleTelemetry, isElectric: boolean): string {
@@ -286,6 +291,11 @@ export function TelemetryHUD({
                 }`}
               >
                 {telemetry.gearLabel}
+                {!isElectric && telemetry.gear >= 1 && (
+                  <span className="ml-0.5 text-[10px] font-mono-num font-normal text-slate-400">
+                    /{telemetry.gearCount}
+                  </span>
+                )}
               </span>
             </div>
 
@@ -386,13 +396,13 @@ export function TelemetryHUD({
                   e.currentTarget.blur();
                   onToggleAbs();
                 }}
-                title="Attiva/Disattiva ABS [1]"
+                title={`ABS [1]: ${formatAidLevelShort(telemetry.absLevel)} (OFF / MEDIO / TOTALE)`}
                 className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono-num font-extrabold cursor-pointer ${getAidChipClass(
-                  telemetry.absEnabled,
+                  telemetry.absLevel,
                   telemetry.absActive
                 )}`}
               >
-                ABS
+                ABS {formatAidLevelShort(telemetry.absLevel)}
               </button>
               <button
                 type="button"
@@ -403,13 +413,13 @@ export function TelemetryHUD({
                   e.currentTarget.blur();
                   onToggleTcs();
                 }}
-                title="Attiva/Disattiva TCS [2]"
+                title={`TCS [2]: ${formatAidLevelShort(telemetry.tcsLevel)} (OFF / MEDIO / TOTALE)`}
                 className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono-num font-extrabold cursor-pointer ${getAidChipClass(
-                  telemetry.tcsEnabled,
+                  telemetry.tcsLevel,
                   telemetry.tcsActive
                 )}`}
               >
-                TCS
+                TCS {formatAidLevelShort(telemetry.tcsLevel)}
               </button>
               <button
                 type="button"
@@ -420,13 +430,13 @@ export function TelemetryHUD({
                   e.currentTarget.blur();
                   onToggleEsp();
                 }}
-                title="Attiva/Disattiva ESP [3]"
+                title={`ESP [3]: ${formatAidLevelShort(telemetry.espLevel)} (OFF / MEDIO / TOTALE)`}
                 className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono-num font-extrabold cursor-pointer ${getAidChipClass(
-                  telemetry.espEnabled,
+                  telemetry.espLevel,
                   telemetry.espActive
                 )}`}
               >
-                ESP
+                ESP {formatAidLevelShort(telemetry.espLevel)}
               </button>
             </div>
 
@@ -547,6 +557,11 @@ export function TelemetryHUD({
                   }`}
                 >
                   {telemetry.gearLabel}
+                  {!isElectric && telemetry.gear >= 1 && (
+                    <span className="ml-0.5 text-[9.5px] font-mono-num font-normal text-slate-400">
+                      /{telemetry.gearCount}
+                    </span>
+                  )}
                 </span>
                 <span data-testid="hud-rpm-or-power" className="ml-1 font-mono-num text-[9.5px] text-slate-300">
                   {telemetry.engineStalled
@@ -576,11 +591,11 @@ export function TelemetryHUD({
                     onToggleAbs();
                   }}
                   className={`px-1.5 py-0.5 rounded border text-[9px] font-mono-num font-extrabold cursor-pointer ${getAidChipClass(
-                    telemetry.absEnabled,
+                    telemetry.absLevel,
                     telemetry.absActive
                   )}`}
                 >
-                  ABS
+                  ABS:{formatAidLevelShort(telemetry.absLevel)}
                 </button>
                 <button
                   type="button"
@@ -592,11 +607,11 @@ export function TelemetryHUD({
                     onToggleTcs();
                   }}
                   className={`px-1.5 py-0.5 rounded border text-[9px] font-mono-num font-extrabold cursor-pointer ${getAidChipClass(
-                    telemetry.tcsEnabled,
+                    telemetry.tcsLevel,
                     telemetry.tcsActive
                   )}`}
                 >
-                  TCS
+                  TCS:{formatAidLevelShort(telemetry.tcsLevel)}
                 </button>
                 <button
                   type="button"
@@ -608,11 +623,11 @@ export function TelemetryHUD({
                     onToggleEsp();
                   }}
                   className={`px-1.5 py-0.5 rounded border text-[9px] font-mono-num font-extrabold cursor-pointer ${getAidChipClass(
-                    telemetry.espEnabled,
+                    telemetry.espLevel,
                     telemetry.espActive
                   )}`}
                 >
-                  ESP
+                  ESP:{formatAidLevelShort(telemetry.espLevel)}
                 </button>
               </div>
             </div>
@@ -902,6 +917,11 @@ export function TelemetryHUD({
               }`}
             >
               {telemetry.gearLabel}
+              {!isElectric && telemetry.gear >= 1 && (
+                <span className="ml-0.5 text-xs font-mono-num font-normal text-slate-400">
+                  /{telemetry.gearCount}
+                </span>
+              )}
             </span>
           </div>
         </div>
@@ -1060,13 +1080,13 @@ export function TelemetryHUD({
               e.currentTarget.blur();
               onToggleAbs();
             }}
-            title="Attiva/Disattiva ABS [1] - Si illumina durante l'intervento"
-            className={`py-1 px-1.5 rounded-md border text-[10px] font-mono-num font-extrabold tracking-wide transition-colors cursor-pointer ${getAidChipClass(
-              telemetry.absEnabled,
+            title="Cambia livello ABS [1]: OFF / MEDIO / TOTALE"
+            className={`py-1 px-1 rounded-md border text-[9.5px] font-mono-num font-extrabold tracking-wide transition-colors cursor-pointer ${getAidChipClass(
+              telemetry.absLevel,
               telemetry.absActive
             )}`}
           >
-            ABS [1]
+            ABS {formatAidLevelShort(telemetry.absLevel)}
           </button>
 
           <button
@@ -1078,13 +1098,13 @@ export function TelemetryHUD({
               e.currentTarget.blur();
               onToggleTcs();
             }}
-            title="Attiva/Disattiva Antispin TCS [2] - Si illumina durante l'intervento"
-            className={`py-1 px-1.5 rounded-md border text-[10px] font-mono-num font-extrabold tracking-wide transition-colors cursor-pointer ${getAidChipClass(
-              telemetry.tcsEnabled,
+            title="Cambia livello TCS [2]: OFF / MEDIO / TOTALE"
+            className={`py-1 px-1 rounded-md border text-[9.5px] font-mono-num font-extrabold tracking-wide transition-colors cursor-pointer ${getAidChipClass(
+              telemetry.tcsLevel,
               telemetry.tcsActive
             )}`}
           >
-            TCS [2]
+            TCS {formatAidLevelShort(telemetry.tcsLevel)}
           </button>
 
           <button
@@ -1096,13 +1116,13 @@ export function TelemetryHUD({
               e.currentTarget.blur();
               onToggleEsp();
             }}
-            title="Attiva/Disattiva Controllo Stabilità ESP [3] - Si illumina durante l'intervento"
-            className={`py-1 px-1.5 rounded-md border text-[10px] font-mono-num font-extrabold tracking-wide transition-colors cursor-pointer ${getAidChipClass(
-              telemetry.espEnabled,
+            title="Cambia livello ESP [3]: OFF / MEDIO / TOTALE"
+            className={`py-1 px-1 rounded-md border text-[9.5px] font-mono-num font-extrabold tracking-wide transition-colors cursor-pointer ${getAidChipClass(
+              telemetry.espLevel,
               telemetry.espActive
             )}`}
           >
-            ESP [3]
+            ESP {formatAidLevelShort(telemetry.espLevel)}
           </button>
         </div>
 

@@ -36,6 +36,7 @@ import {
   type GarageCategory,
   type GaragePresetSpec,
   type VehicleSetup,
+  formatAidLevelLabel,
 } from '../physics/vehicleConfig';
 
 type GarageTabId = GarageCategory | 'mine';
@@ -677,9 +678,9 @@ export function GarageShowroomView({
               <div className="flex items-center justify-between gap-2 py-1.5">
                 <span className="text-slate-400 shrink-0">Aiuti Elettronici</span>
                 <span className="font-mono-num font-semibold text-white">
-                  ABS {previewSetup.aids.abs ? 'ON' : 'OFF'} · TCS{' '}
-                  {previewSetup.aids.tcs ? 'ON' : 'OFF'} · ESP{' '}
-                  {previewSetup.aids.esp ? 'ON' : 'OFF'}
+                  ABS {formatAidLevelLabel(previewSetup.aids.abs)} · TCS{' '}
+                  {formatAidLevelLabel(previewSetup.aids.tcs)} · ESP{' '}
+                  {formatAidLevelLabel(previewSetup.aids.esp)}
                 </span>
               </div>
             </div>

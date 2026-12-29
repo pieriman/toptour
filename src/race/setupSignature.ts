@@ -14,7 +14,9 @@ import {
   VEHICLE_BODY_TEMPLATES,
   VEHICLE_PRESETS,
   computeVehicleEngineeringEstimate,
+  normalizeAidLevel,
   recalculateVehicleSetupMass,
+  resolveGearCount,
   type AeroLevel,
   type AxleCount,
   type BrakeType,
@@ -24,6 +26,7 @@ import {
   type ElectronicAids,
   type EnginePosition,
   type EngineType,
+  type GearCount,
   type TireCompound,
   type VehicleBodyType,
   type VehicleSetup,
@@ -39,6 +42,7 @@ export interface VehicleTechSpecSnapshot {
   engineLabel: string;
   cylinders: CylinderCount;
   cylindersLabel: string;
+  gearCount: GearCount;
   powerHp: number;
   enginePosition: EnginePosition;
   drivetrain: DrivetrainType;
@@ -120,6 +124,7 @@ export function computeSetupSignature(setup: VehicleSetup): string {
         : roundNum(setup.tankCapacityL ?? 60, 1),
     drivetrain: setup.drivetrain,
     differentialType: setup.differentialType,
+    gearCount: resolveGearCount(setup),
     shiftMode: setup.shiftMode ?? 'standard',
     tireCompound: setup.tireCompound,
     tireWidth: setup.tireWidth,
@@ -129,6 +134,14 @@ export function computeSetupSignature(setup: VehicleSetup): string {
       springStiffnessMult: roundNum(setup.suspension.springStiffnessMult, 3),
       damperMult: roundNum(setup.suspension.damperMult, 3),
       antiRollBarMult: roundNum(setup.suspension.antiRollBarMult, 3),
+      antiRollBarFrontMult: roundNum(
+        setup.suspension.antiRollBarFrontMult ?? setup.suspension.antiRollBarMult,
+        3
+      ),
+      antiRollBarRearMult: roundNum(
+        setup.suspension.antiRollBarRearMult ?? setup.suspension.antiRollBarMult,
+        3
+      ),
     },
     brakes: {
       brakeType: setup.brakes.brakeType,
@@ -139,9 +152,9 @@ export function computeSetupSignature(setup: VehicleSetup): string {
     },
     aeroLevel: setup.aeroLevel,
     aids: {
-      abs: Boolean(setup.aids.abs),
-      tcs: Boolean(setup.aids.tcs),
-      esp: Boolean(setup.aids.esp),
+      abs: normalizeAidLevel(setup.aids.abs),
+      tcs: normalizeAidLevel(setup.aids.tcs),
+      esp: normalizeAidLevel(setup.aids.esp),
     },
     massKg: roundNum(setup.massKg, 1),
     payloadKg: roundNum(setup.payloadKg ?? 0, 1),
@@ -229,6 +242,7 @@ export function extractVehicleTechSpecSnapshot(
     cylinders: setup.cylinders ?? 4,
     cylindersLabel:
       setup.engineType === 'electric' ? 'EV' : cylSpec?.shortLabel ?? `${setup.cylinders} Cil.`,
+    gearCount: resolveGearCount(setup),
     powerHp: Math.round(setup.powerHp),
     enginePosition: setup.enginePosition,
     drivetrain: setup.drivetrain,
@@ -247,9 +261,9 @@ export function extractVehicleTechSpecSnapshot(
     discDiameterMm: Math.round(setup.brakes.discDiameterMm),
     suspensionSummary,
     aids: {
-      abs: Boolean(setup.aids.abs),
-      tcs: Boolean(setup.aids.tcs),
-      esp: Boolean(setup.aids.esp),
+      abs: normalizeAidLevel(setup.aids.abs),
+      tcs: normalizeAidLevel(setup.aids.tcs),
+      esp: normalizeAidLevel(setup.aids.esp),
     },
     weather: envConfig.weather,
     weatherLabel: weatherSpec?.label ?? envConfig.weather,

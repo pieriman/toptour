@@ -2,6 +2,7 @@ import {
   DEFAULT_ELECTRONIC_AIDS,
   VEHICLE_BODY_TEMPLATES,
   createSetupFromBodyType,
+  normalizeAidLevel,
   recalculateVehicleSetupMass,
   sectionWidthToTireWidthTier,
   type AxleCount,
@@ -96,7 +97,20 @@ function sanitizeBrakeType(val: unknown, fallback: BrakeType): BrakeType {
 }
 
 function sanitizeCylinders(val: unknown, fallback: CylinderCount): CylinderCount {
-  return val === 3 || val === 4 || val === 6 || val === 8 || val === 12 ? val : fallback;
+  return val === 2 || val === 3 || val === 4 || val === 6 || val === 8 || val === 12 ? val : fallback;
+}
+
+function sanitizeGearCount(
+  val: unknown,
+  engineType: EngineType,
+  fallback: VehicleSetup['gearCount']
+): NonNullable<VehicleSetup['gearCount']> {
+  if (engineType === 'electric') return 1;
+  if (val === 4 || val === 5 || val === 6 || val === 7 || val === 8) return val;
+  if (fallback === 4 || fallback === 5 || fallback === 6 || fallback === 7 || fallback === 8) {
+    return fallback;
+  }
+  return 6;
 }
 
 function sanitizeAeroLevel(val: unknown, fallback: VehicleSetup['aeroLevel']): VehicleSetup['aeroLevel'] {
@@ -138,6 +152,7 @@ export function sanitizeSetup(raw: Partial<VehicleSetup> | null | undefined): Ve
 
   const tireSectionWidthMm = clampNum(rawDim.tireSectionWidthMm, 125, 425, base.dimensions.tireSectionWidthMm);
 
+  const resolvedEngineType = sanitizeEngineType(raw.engineType, base.engineType);
   const merged: VehicleSetup = {
     ...base,
     ...raw,
@@ -152,8 +167,9 @@ export function sanitizeSetup(raw: Partial<VehicleSetup> | null | undefined): Ve
         ? raw.customName.trim().slice(0, 60)
         : undefined,
     axleCount: sanitizeAxleCount(raw.axleCount, base.axleCount),
-    engineType: sanitizeEngineType(raw.engineType, base.engineType),
+    engineType: resolvedEngineType,
     cylinders: sanitizeCylinders(raw.cylinders, base.cylinders),
+    gearCount: sanitizeGearCount(raw.gearCount, resolvedEngineType, base.gearCount),
     enginePosition: sanitizeEnginePosition(raw.enginePosition, base.enginePosition),
     drivetrain: sanitizeDrivetrain(raw.drivetrain, base.drivetrain),
     tireCompound: sanitizeTireCompound(raw.tireCompound, base.tireCompound),
@@ -184,7 +200,7 @@ export function sanitizeSetup(raw: Partial<VehicleSetup> | null | undefined): Ve
         ? Math.max(0.5, Math.min(3.0, raw.turboLagMult))
         : undefined,
     dimensions: {
-      trackWidthM: clampNum(rawDim.trackWidthM, 1.15, 2.25, base.dimensions.trackWidthM),
+      trackWidthM: clampNum(rawDim.trackWidthM, 1.12, 2.25, base.dimensions.trackWidthM),
       bodyHeightScale: clampNum(rawDim.bodyHeightScale, 0.65, 1.95, base.dimensions.bodyHeightScale),
       wheelbaseM: clampNum(rawDim.wheelbaseM, 1.65, 5.2, base.dimensions.wheelbaseM),
       groundClearanceM: clampNum(rawDim.groundClearanceM, 0.015, 0.5, base.dimensions.groundClearanceM),
@@ -211,6 +227,12 @@ export function sanitizeSetup(raw: Partial<VehicleSetup> | null | undefined): Ve
       springStiffnessMult: clampNum(rawSusp.springStiffnessMult, 0.55, 2.6, base.suspension.springStiffnessMult),
       damperMult: clampNum(rawSusp.damperMult, 0.55, 2.4, base.suspension.damperMult),
       antiRollBarMult: clampNum(rawSusp.antiRollBarMult, 0.3, 2.6, base.suspension.antiRollBarMult),
+      ...(typeof rawSusp.antiRollBarFrontMult === 'number' && Number.isFinite(rawSusp.antiRollBarFrontMult)
+        ? { antiRollBarFrontMult: clampNum(rawSusp.antiRollBarFrontMult, 0.3, 2.6, base.suspension.antiRollBarMult) }
+        : {}),
+      ...(typeof rawSusp.antiRollBarRearMult === 'number' && Number.isFinite(rawSusp.antiRollBarRearMult)
+        ? { antiRollBarRearMult: clampNum(rawSusp.antiRollBarRearMult, 0.3, 2.6, base.suspension.antiRollBarMult) }
+        : {}),
     },
     brakes: {
       brakeType: sanitizeBrakeType(rawBrakes.brakeType, base.brakes.brakeType),
@@ -220,9 +242,9 @@ export function sanitizeSetup(raw: Partial<VehicleSetup> | null | undefined): Ve
       engineBrakingMult: clampNum(rawBrakes.engineBrakingMult, 0.5, 1.6, base.brakes.engineBrakingMult),
     },
     aids: {
-      abs: typeof rawAids.abs === 'boolean' ? rawAids.abs : DEFAULT_ELECTRONIC_AIDS.abs,
-      tcs: typeof rawAids.tcs === 'boolean' ? rawAids.tcs : DEFAULT_ELECTRONIC_AIDS.tcs,
-      esp: typeof rawAids.esp === 'boolean' ? rawAids.esp : DEFAULT_ELECTRONIC_AIDS.esp,
+      abs: normalizeAidLevel(rawAids.abs, normalizeAidLevel(DEFAULT_ELECTRONIC_AIDS.abs)),
+      tcs: normalizeAidLevel(rawAids.tcs, normalizeAidLevel(DEFAULT_ELECTRONIC_AIDS.tcs)),
+      esp: normalizeAidLevel(rawAids.esp, normalizeAidLevel(DEFAULT_ELECTRONIC_AIDS.esp)),
     },
   };
   return recalculateVehicleSetupMass(merged);

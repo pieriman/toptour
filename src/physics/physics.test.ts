@@ -6,6 +6,7 @@ import {
   computeCombustionAirPowerFactor,
   getTireThermalState,
   resolveEffectiveSurfaceSpec,
+  stepTireSurfaceTempC,
 } from './environment';
 import {
   SURFACE_CATALOG,
@@ -14,7 +15,7 @@ import {
   DEFAULT_SURFACE_LEVELS,
   type SurfaceLevel,
 } from './surfaces';
-import { computeAquaplaningLoss, solveTireForces } from './tireModel';
+import { computeAquaplaningLoss, computeTireReferenceLoadN, solveTireForces } from './tireModel';
 import {
   AERO_PROFILES,
   CREATE_FROM_SCRATCH_BASE,
@@ -27,9 +28,12 @@ import {
   computeAutomaticShiftDecision,
   computeVehicleEngineeringEstimate,
   createSetupFromBodyType,
+  getGearRatiosForSetup,
   getPresetBaselineForSetup,
   resolveEffectivePowertrain,
+  resolveGearCount,
 } from './vehicleConfig';
+import { sanitizeSetup } from './customVehicleStorage';
 import { computeSetupSignature } from '../race/setupSignature';
 import { PARAMETER_HELP } from '../components/workshopParameterDocs';
 import {
@@ -2832,8 +2836,8 @@ test('Phase 6A: Garage 5 categories (17 vehicles), Create-from-Scratch baseline,
   assert.notEqual(sigStandard, sigProto, 'setupSignature must include bodyVariant');
 });
 
-test('Phase 6B: Exact 34 Garage vehicles (13+7+6+4+4), real PARAMETER_HELP docs, and vehicle bench calibration', () => {
-  assert.equal(GARAGE_CATALOG.length, 34);
+test('Phase 6B: Exact 36 Garage vehicles (14+7+7+4+4), real PARAMETER_HELP docs, and vehicle bench calibration', () => {
+  assert.equal(GARAGE_CATALOG.length, 36);
   const countsByCategory = Object.fromEntries(
     GARAGE_CATEGORIES.map((c) => [
       c.id,
@@ -2841,9 +2845,9 @@ test('Phase 6B: Exact 34 Garage vehicles (13+7+6+4+4), real PARAMETER_HELP docs,
     ])
   );
   assert.deepEqual(countsByCategory, {
-    reali: 13,
+    reali: 14,
     elettriche: 7,
-    epoca: 6,
+    epoca: 7,
     prototipi: 4,
     esperimenti: 4,
   });
@@ -3073,7 +3077,7 @@ test('Mechanical realism audit: HP curve accuracy, factory gearing, zero shift h
     const pt = resolveEffectivePowertrain(car.setup);
     const est = computeVehicleEngineeringEstimate(car.setup);
     const g2Kmh =
-      (pt.redlineRpm / (ENGINE_SPECS[car.setup.engineType].gearRatios[2] * pt.effectiveFinalDrive)) *
+      (pt.redlineRpm / (getGearRatiosForSetup(car.setup)[2] * pt.effectiveFinalDrive)) *
       ((2 * Math.PI) / 60) *
       est.wheelRadiusM *
       3.6;
@@ -3166,6 +3170,251 @@ test('Mechanical realism audit: HP curve accuracy, factory gearing, zero shift h
   assert.equal(resolveEffectivePowertrain(GARAGE_CATALOG.find((g) => g.id === 'seg_d_berlina_sportiva')!.setup).topSpeedCapKmh, 250);
   assert.equal(resolveEffectivePowertrain(GARAGE_CATALOG.find((g) => g.id === 'city_car_ev_500e')!.setup).topSpeedCapKmh, 150);
   assert.equal(resolveEffectivePowertrain(GARAGE_CATALOG.find((g) => g.id === 'formula_e_gen2')!.setup).topSpeedCapKmh, 280);
+});
+
+test('v2.10.0: Variable 4-8 gearboxes, 2-cylinder support, 1.12m min track width, and Grande Punto 2009 / Fiat 500 70s', () => {
+  // 1. Variable gear counts 4/5/6/7/8 in automatic & manual shifting never exceed gearCount
+  for (const gc of [4, 5, 6, 7, 8] as const) {
+    const setup = createSetupFromBodyType('sportiva', {
+      engineType: 'petrol_turbo',
+      powerHp: 380,
+      gearCount: gc,
+      shiftMode: 'sport',
+    });
+    assert.equal(resolveGearCount(setup), gc);
+
+    const autoDecisionAtTop = computeAutomaticShiftDecision({
+      setup,
+      currentGear: gc,
+      wheelCheckRpm: 7500,
+      speedKmh: 280,
+      throttle: 1,
+      brake: 0,
+      cooldownRemainingSec: 0,
+    });
+    assert.equal(autoDecisionAtTop.nextGear, gc, `Automatic must never exceed ${gc} gears`);
+
+    const autoDecisionBelowTop = computeAutomaticShiftDecision({
+      setup,
+      currentGear: gc - 1,
+      wheelCheckRpm: 6800,
+      speedKmh: 220,
+      throttle: 1,
+      brake: 0,
+      cooldownRemainingSec: 0,
+    });
+    assert.equal(autoDecisionBelowTop.nextGear, gc, `Automatic must upshift into top gear ${gc}`);
+
+    // Manual upshift clamp check in live engine
+    const sim = new VehiclePhysicsEngine();
+    sim.setVehicleSetup({ ...setup, shiftMode: 'manual' });
+    sim.reset(0, 0, 0);
+    for (let g = 1; g < gc + 3; g++) {
+      sim.step(1 / 60, { throttle: 0.4, brake: 0, steer: 0, handbrake: false, shiftUp: true });
+      for (let w = 0; w < 14; w++) {
+        sim.step(1 / 60, { throttle: 0.4, brake: 0, steer: 0, handbrake: false });
+      }
+    }
+    const snap = sim.getTelemetrySnapshot();
+    assert.equal(snap.gear, gc, `Manual upshifts must stop cleanly at gear ${gc}`);
+    assert.equal(snap.gearCount, gc);
+  }
+
+  // 2. Electric stays single-speed (1) even if sanitized with another gearCount
+  const evSanitized = sanitizeSetup({
+    ...createSetupFromBodyType('utilitaria', { engineType: 'electric' }),
+    gearCount: 6,
+  })!;
+  assert.equal(resolveGearCount(evSanitized), 1);
+
+  // 3. setupSignature must change when gearCount changes
+  const base5 = createSetupFromBodyType('utilitaria', { engineType: 'diesel', gearCount: 5 });
+  const base6 = { ...base5, gearCount: 6 as const };
+  assert.notEqual(
+    computeSetupSignature(base5),
+    computeSetupSignature(base6),
+    'setupSignature must distinguish 5-speed vs 6-speed gearbox'
+  );
+
+  // 4. 2-cylinder & 1.13m track width preserved through sanitization and physics
+  const f500 = GARAGE_CATALOG.find((g) => g.id === 'fiat_500_epoca_70')!;
+  const f500Sanitized = sanitizeSetup(f500.setup)!;
+  assert.equal(f500Sanitized.cylinders, 2);
+  assert.equal(resolveGearCount(f500Sanitized), 4);
+  assert.ok(Math.abs(f500Sanitized.dimensions.trackWidthM - 1.13) < 0.005);
+
+  const f500Sim = new VehiclePhysicsEngine();
+  f500Sim.setVehicleSetup(f500.setup);
+  const f500Snap = f500Sim.getTelemetrySnapshot();
+  assert.equal(f500Snap.cylinders, 2);
+  assert.equal(f500Snap.gearCount, 4);
+  assert.ok(Math.abs(f500Snap.trackWidthM - 1.13) < 0.005);
+  assert.equal(f500.setup.drivetrain, 'RWD');
+  assert.equal(f500.setup.enginePosition, 'rear');
+  assert.equal(f500.setup.aids.abs, false);
+  const f500Est = computeVehicleEngineeringEstimate(f500.setup);
+  assert.ok(
+    f500Est.estimatedTopSpeedKmh >= 90 && f500Est.estimatedTopSpeedKmh <= 102,
+    `Fiat 500 Vmax (${f500Est.estimatedTopSpeedKmh} km/h) must be realistic (~95 km/h)`
+  );
+
+  // 5. Fiat Grande Punto 1.3 MJT 75 CV (2009) exact specs & bench test
+  const punto = GARAGE_CATALOG.find((g) => g.id === 'fiat_grande_punto_2009')!;
+  assert.equal(punto.category, 'reali');
+  assert.equal(punto.setup.engineType, 'diesel');
+  assert.equal(punto.setup.cylinders, 4);
+  assert.equal(punto.setup.powerHp, 75);
+  assert.equal(resolveGearCount(punto.setup), 5);
+  assert.equal(punto.setup.drivetrain, 'FWD');
+  assert.equal(punto.setup.aids.abs, true);
+  assert.equal(punto.setup.aids.tcs, false);
+  assert.equal(punto.setup.aids.esp, false);
+  const puntoEst = computeVehicleEngineeringEstimate(punto.setup);
+  assert.ok(
+    puntoEst.estimatedTopSpeedKmh >= 160 && puntoEst.estimatedTopSpeedKmh <= 172,
+    `Grande Punto Vmax (${puntoEst.estimatedTopSpeedKmh} km/h) must be realistic (~165 km/h)`
+  );
+  const puntoBench = runVehicleTrackBenchTest(punto.setup);
+  assert.ok(puntoBench.passed, `Grande Punto bench failed: ${puntoBench.anomalies.join(' | ')}`);
+  const f500Bench = runVehicleTrackBenchTest(f500.setup);
+  assert.ok(f500Bench.passed, `Fiat 500 bench failed: ${f500Bench.anomalies.join(' | ')}`);
+});
+
+test('v2.11.0: Sidewall compliance, dimensional Fz0 load rating, front/rear ARB TLLTD, carcass vs surface temp, and locked diff', () => {
+  // 1. Dimensional Fz0 reference load scales with tire footprint (width x diameter) & commercial ply rating
+  const fz500 = computeTireReferenceLoadN(125, 0.51, 1.0);
+  const fzStd = computeTireReferenceLoadN(225, 0.66, 1.0);
+  const fzTruck = computeTireReferenceLoadN(315, 1.05, 0.79);
+  assert.ok(fz500 >= 1700 && fz500 <= 2050, `Fiat 500 Fz0 (${fz500.toFixed(0)}N) must match light compact tire`);
+  assert.ok(Math.abs(fzStd - 3600) < 20, `Passenger 225x0.66 Fz0 must be ~3600N, got ${fzStd}`);
+  assert.ok(fzTruck >= 6400 && fzTruck <= 7200, `Commercial truck Fz0 (${fzTruck.toFixed(0)}N) must scale cleanly without artificial ply grip boost`);
+
+  // 2. Sidewall profile (%) affects cornering stiffness at moderate slip angle
+  const dry = SURFACE_CATALOG.dry_asphalt.levels[2];
+  const latVel35Deg = 20 * Math.tan((3.5 * Math.PI) / 180);
+  const lowProfileTire = solveTireForces({
+    normalLoadN: 3600,
+    longitudinalVelMs: 20,
+    lateralVelMs: latVel35Deg,
+    wheelLinearSpeedMs: 20,
+    surface: dry,
+    handbrakeFactor: 0,
+    tireCompound: 'street',
+    tireSectionWidthMm: 225,
+    tireProfilePct: 30,
+    wheelDiameterM: 0.66,
+    tireTempC: 55,
+  });
+  const tallProfileTire = solveTireForces({
+    normalLoadN: 3600,
+    longitudinalVelMs: 20,
+    lateralVelMs: latVel35Deg,
+    wheelLinearSpeedMs: 20,
+    surface: dry,
+    handbrakeFactor: 0,
+    tireCompound: 'street',
+    tireSectionWidthMm: 225,
+    tireProfilePct: 75,
+    wheelDiameterM: 0.66,
+    tireTempC: 55,
+  });
+  assert.ok(
+    Math.abs(lowProfileTire.forceLateralN) > Math.abs(tallProfileTire.forceLateralN) * 1.05,
+    `Low-profile 30% tire (${lowProfileTire.forceLateralN.toFixed(0)}N) must build sharper lateral force at 3.5 deg than tall 75% (${tallProfileTire.forceLateralN.toFixed(0)}N)`
+  );
+
+  // 3. Independent Front vs Rear ARB balance shifts understeer vs oversteer (TLLTD) and changes setupSignature
+  const baseSport = createSetupFromBodyType('sportiva', {
+    aids: { abs: false, tcs: false, esp: false },
+  });
+  const frontStiff = {
+    ...baseSport,
+    suspension: { ...baseSport.suspension, antiRollBarFrontMult: 2.5, antiRollBarRearMult: 0.4 },
+  };
+  const rearStiff = {
+    ...baseSport,
+    suspension: { ...baseSport.suspension, antiRollBarFrontMult: 0.4, antiRollBarRearMult: 2.5 },
+  };
+  assert.notEqual(computeSetupSignature(frontStiff), computeSetupSignature(rearStiff));
+
+  const runCornerYaw = (setup: typeof baseSport) => {
+    const sim = new VehiclePhysicsEngine();
+    sim.setSurfaceConfig({ levels: { ...DEFAULT_SURFACE_LEVELS, dry_asphalt: 2 }, globalOverride: 'dry_asphalt' });
+    sim.setVehicleSetup(setup);
+    sim.reset(0, 0, 0);
+    const r = computeVehicleEngineeringEstimate(setup).wheelRadiusM;
+    sim.vel.z = -24;
+    for (const id of ['FL', 'FR', 'RL', 'RR'] as const) {
+      (sim as unknown as { wheels: Record<string, { omega: number }> }).wheels[id].omega = 24 / r;
+    }
+    let peakYaw = 0;
+    for (let i = 0; i < 160; i++) {
+      sim.step(1 / 120, { throttle: 0.55, brake: 0, steer: 0.55, handbrake: false });
+      peakYaw = Math.max(peakYaw, Math.abs(sim.angVel.y));
+    }
+    return peakYaw;
+  };
+  const yawFrontStiff = runCornerYaw(frontStiff);
+  const yawRearStiff = runCornerYaw(rearStiff);
+  assert.ok(
+    yawRearStiff > yawFrontStiff,
+    `Stiff rear ARB (${yawRearStiff.toFixed(3)} rad/s) must rotate harder than stiff front ARB (${yawFrontStiff.toFixed(3)} rad/s)`
+  );
+
+  // 4. Tread surface flash temperature heats rapidly on dry asphalt scrub while core carcass stays cool
+  let surfDry = 50;
+  let surfWet = 50;
+  for (let i = 0; i < 60; i++) {
+    surfDry = stepTireSurfaceTempC(surfDry, 50, 22000, true, false, 18, 1 / 60);
+    surfWet = stepTireSurfaceTempC(surfWet, 50, 22000, false, true, 18, 1 / 60);
+  }
+  assert.ok(surfDry > 95, `Dry tread flash temp (${surfDry.toFixed(1)}C) must rapidly cross smoke threshold even with 50C carcass`);
+  assert.ok(surfWet < 55, `Wet tread surface (${surfWet.toFixed(1)}C) must stay quenched near carcass`);
+
+  // Live lockup test: surface temp spikes well above carcass temp
+  const lockSim = new VehiclePhysicsEngine();
+  lockSim.setSurfaceConfig({ levels: { ...DEFAULT_SURFACE_LEVELS, dry_asphalt: 2 }, globalOverride: 'dry_asphalt' });
+  lockSim.setVehicleSetup(createSetupFromBodyType('sportiva', { aids: { abs: false, tcs: false, esp: false } }));
+  lockSim.setWheelTemperaturesForTest(50);
+  lockSim.reset(0, 0, 0);
+  const rLock = computeVehicleEngineeringEstimate(lockSim.getVehicleSetup()).wheelRadiusM;
+  lockSim.vel.z = -24;
+  for (const id of ['FL', 'FR', 'RL', 'RR'] as const) {
+    (lockSim as unknown as { wheels: Record<string, { omega: number }> }).wheels[id].omega = 24 / rLock;
+  }
+  for (let i = 0; i < 80; i++) {
+    lockSim.step(1 / 120, { throttle: 0, brake: 1, steer: 0, handbrake: false });
+  }
+  const lockSnap = lockSim.getTelemetrySnapshot();
+  const maxSurf = Math.max(...lockSnap.allWheels.map((w) => w.tireSurfaceTempC));
+  const maxCore = Math.max(...lockSnap.allWheels.map((w) => w.tireTempC));
+  assert.ok(maxSurf > maxCore + 20, `Surface flash temp (${maxSurf}C) must surge well above core carcass (${maxCore}C) during lockup`);
+
+  // 5. Locked 100% differential resists tight dry-asphalt hairpin rotation vs Open differential
+  const runHairpin = (diff: 'open' | 'locked') => {
+    const sim = new VehiclePhysicsEngine();
+    sim.setSurfaceConfig({ levels: { ...DEFAULT_SURFACE_LEVELS, dry_asphalt: 2 }, globalOverride: 'dry_asphalt' });
+    const setup = createSetupFromBodyType('sportiva', {
+      differentialType: diff,
+      aids: { abs: false, tcs: false, esp: false },
+    });
+    sim.setVehicleSetup(setup);
+    sim.reset(0, 0, 0);
+    const r = computeVehicleEngineeringEstimate(setup).wheelRadiusM;
+    sim.vel.z = -12;
+    for (const id of ['FL', 'FR', 'RL', 'RR'] as const) {
+      (sim as unknown as { wheels: Record<string, { omega: number }> }).wheels[id].omega = 12 / r;
+    }
+    let avgYaw = 0;
+    for (let i = 0; i < 160; i++) {
+      sim.step(1 / 120, { throttle: 0.3, brake: 0, steer: 0.9, handbrake: false });
+      avgYaw += Math.abs(sim.angVel.y);
+    }
+    return avgYaw / 160;
+  };
+  const openYaw = runHairpin('open');
+  const lockedYaw = runHairpin('locked');
+  assert.ok(lockedYaw < openYaw, `Locked diff (${lockedYaw.toFixed(3)}) must resist tight dry hairpin yaw vs Open (${openYaw.toFixed(3)})`);
 });
 
 

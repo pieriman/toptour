@@ -17,6 +17,8 @@ import {
   type EngineType,
   type TireCompound,
   type VehicleSetup,
+  formatAidLevelShort,
+  type AidLevel,
 } from '../physics/vehicleConfig';
 import { ALL_WHEEL_IDS, type VehicleTelemetry } from '../physics/vehiclePhysics';
 import type { GraphicStyle } from './graphicStyle';
@@ -2189,18 +2191,19 @@ export function buildVehicleVisualRig(
     w: number,
     h: number,
     label: string,
-    enabled: boolean,
+    level: AidLevel,
     active: boolean,
     activeColor: string
   ): void {
-    if (!enabled) {
-      gaugeCtx.fillStyle = '#1c1014';
+    const shortLvl = formatAidLevelShort(level);
+    if (level === 'off') {
+      gaugeCtx.fillStyle = '#0f172a';
       gaugeCtx.fillRect(x, y, w, h);
-      gaugeCtx.strokeStyle = '#be123c';
-      gaugeCtx.lineWidth = 2;
+      gaugeCtx.strokeStyle = '#475569';
+      gaugeCtx.lineWidth = 1.5;
       gaugeCtx.strokeRect(x, y, w, h);
-      gaugeCtx.fillStyle = '#fb7185';
-      gaugeCtx.font = '700 13px "JetBrains Mono", monospace';
+      gaugeCtx.fillStyle = '#64748b';
+      gaugeCtx.font = '700 12px "JetBrains Mono", monospace';
       gaugeCtx.fillText(`${label} OFF`, x + w / 2, y + h / 2);
     } else if (active) {
       gaugeCtx.fillStyle = activeColor;
@@ -2209,17 +2212,26 @@ export function buildVehicleVisualRig(
       gaugeCtx.lineWidth = 2.5;
       gaugeCtx.strokeRect(x, y, w, h);
       gaugeCtx.fillStyle = '#090d16';
-      gaugeCtx.font = '800 15px "JetBrains Mono", monospace';
-      gaugeCtx.fillText(label, x + w / 2, y + h / 2);
-    } else {
-      gaugeCtx.fillStyle = '#0f172a';
+      gaugeCtx.font = '800 13px "JetBrains Mono", monospace';
+      gaugeCtx.fillText(`${label} ${shortLvl}`, x + w / 2, y + h / 2);
+    } else if (level === 'sport') {
+      gaugeCtx.fillStyle = '#261a05';
       gaugeCtx.fillRect(x, y, w, h);
-      gaugeCtx.strokeStyle = '#334155';
-      gaugeCtx.lineWidth = 1.5;
+      gaugeCtx.strokeStyle = '#f59e0b';
+      gaugeCtx.lineWidth = 1.8;
       gaugeCtx.strokeRect(x, y, w, h);
-      gaugeCtx.fillStyle = '#64748b';
-      gaugeCtx.font = '700 13px "JetBrains Mono", monospace';
-      gaugeCtx.fillText(label, x + w / 2, y + h / 2);
+      gaugeCtx.fillStyle = '#fcd34d';
+      gaugeCtx.font = '700 12px "JetBrains Mono", monospace';
+      gaugeCtx.fillText(`${label} MED`, x + w / 2, y + h / 2);
+    } else {
+      gaugeCtx.fillStyle = '#07222b';
+      gaugeCtx.fillRect(x, y, w, h);
+      gaugeCtx.strokeStyle = '#22d3ee';
+      gaugeCtx.lineWidth = 1.6;
+      gaugeCtx.strokeRect(x, y, w, h);
+      gaugeCtx.fillStyle = '#67e8f9';
+      gaugeCtx.font = '700 12px "JetBrains Mono", monospace';
+      gaugeCtx.fillText(`${label} TOT`, x + w / 2, y + h / 2);
     }
   }
 
@@ -2245,7 +2257,7 @@ export function buildVehicleVisualRig(
     const dmgBucket = `${dmg.enabled ? 1 : 0}:${dmg.overallHealthPct}:${dmg.enginePowerPct}:${dmg.suspensionHealthPct}:${dmg.puncturedWheels.length}:${Math.round(dmg.frontAlignmentPullDeg * 10)}`;
 
     const clusterKey = `${wFL.gripState}:${wFL.tireTempC}|${wFR.gripState}:${wFR.tireTempC}|${wRL.gripState}:${wRL.tireTempC}|${wRR.gripState}:${wRR.tireTempC}|${currentTireCompound}|${telemetry.engineStalled ? 1 : 0}|${fuelPctInt}|${instConsBucket}|${avgConsBucket}|${boostBucket}|${dmgBucket}|${telemetry.speedKmh < 3 ? 1 : 0}`;
-    const aidsKey = `${telemetry.absEnabled ? 1 : 0}${telemetry.absActive ? 1 : 0}|${telemetry.tcsEnabled ? 1 : 0}${telemetry.tcsActive ? 1 : 0}|${telemetry.espEnabled ? 1 : 0}${telemetry.espActive ? 1 : 0}`;
+    const aidsKey = `${telemetry.absLevel}${telemetry.absActive ? 1 : 0}|${telemetry.tcsLevel}${telemetry.tcsActive ? 1 : 0}|${telemetry.espLevel}${telemetry.espActive ? 1 : 0}`;
 
     if (
       speedInt === lastDrawnSpeed &&
@@ -2471,9 +2483,9 @@ export function buildVehicleVisualRig(
     }
 
     // Center Bottom: 3 Electronic Aid Warning Lamps (ABS / TCS / ESP) above steering wheel arc
-    drawAidLamp(370, 180, 96, 30, 'ABS', telemetry.absEnabled, telemetry.absActive, '#fb923c');
-    drawAidLamp(474, 180, 96, 30, 'TCS', telemetry.tcsEnabled, telemetry.tcsActive, '#facc15');
-    drawAidLamp(578, 180, 96, 30, 'ESP', telemetry.espEnabled, telemetry.espActive, '#fbbf24');
+    drawAidLamp(370, 180, 96, 30, 'ABS', telemetry.absLevel, telemetry.absActive, '#fb923c');
+    drawAidLamp(474, 180, 96, 30, 'TCS', telemetry.tcsLevel, telemetry.tcsActive, '#facc15');
+    drawAidLamp(578, 180, 96, 30, 'ESP', telemetry.espLevel, telemetry.espActive, '#fbbf24');
 
     if (telemetry.engineStalled) {
       gaugeCtx.fillStyle = '#dc2626';

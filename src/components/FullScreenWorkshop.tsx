@@ -59,11 +59,13 @@ import {
   ENGINE_SPECS,
   SHIFT_MODE_ORDER,
   SHIFT_MODE_SPECS,
+  THERMAL_GEAR_OPTIONS,
   TIRE_COMPOUND_PROFILES,
   VEHICLE_BODY_TEMPLATES,
   computeVehicleEngineeringEstimate,
   getPresetBaselineForSetup,
   recalculateVehicleSetupMass,
+  resolveGearCount,
   sectionWidthToTireWidthTier,
   type AeroLevel,
   type AxleCount,
@@ -78,11 +80,14 @@ import {
   type EngineType,
   type ShiftMode,
   type SuspensionTuning,
+  type ThermalGearCount,
   type TireCompound,
   type VehicleBodyShape,
   type VehicleBodyType,
   type VehicleDimensions,
   type VehicleSetup,
+  normalizeAidLevel,
+  type AidLevel,
 } from '../physics/vehicleConfig';
 
 export type FullScreenWorkshopTab =
@@ -641,13 +646,13 @@ export function FullScreenWorkshop({
     });
   };
 
-  const toggleAid = (key: keyof ElectronicAids) => {
+  const setAidLevel = (key: keyof ElectronicAids, level: AidLevel) => {
     applySetupChange(
       {
         ...setup,
         aids: {
           ...setup.aids,
-          [key]: !setup.aids[key],
+          [key]: level,
         },
       },
       false
@@ -1442,7 +1447,7 @@ export function FullScreenWorkshop({
                     valueLabel={`${setup.dimensions.trackWidthM.toFixed(2)} m`}
                     testId="slider-track-width"
                     resetTestId="reset-track-width"
-                    min={1.15}
+                    min={1.12}
                     max={2.25}
                     step={0.01}
                     value={setup.dimensions.trackWidthM}
@@ -1953,6 +1958,12 @@ export function FullScreenWorkshop({
                           onClick={() =>
                             patchSetup({
                               engineType: et,
+                              gearCount:
+                                et === 'electric'
+                                  ? 1
+                                  : setup.engineType === 'electric'
+                                    ? 6
+                                    : resolveGearCount({ ...setup, engineType: et }),
                               ...(et !== 'electric' ? { topSpeedCapKmh: undefined } : {}),
                             })
                           }
@@ -1991,7 +2002,7 @@ export function FullScreenWorkshop({
                         testId="reset-cylinders"
                       />
                     </div>
-                    <div className="grid grid-cols-5 gap-1.5">
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                       {CYLINDER_OPTIONS.map((cyl: CylinderCount) => {
                         const active = setup.cylinders === cyl;
                         return (
@@ -2174,6 +2185,59 @@ export function FullScreenWorkshop({
                   </div>
                   {openDoc === 'differential' && (
                     <InlineHelpCard docKey="differential" onClose={closeDoc} />
+                  )}
+                </div>
+
+                {/* Gear Count Selector (4 / 5 / 6 / 7 / 8 thermal, 1 single-speed EV) */}
+                <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-800/80">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <span>
+                      Numero Marce (
+                      {setup.engineType === 'electric'
+                        ? '1 — Monomarcia EV'
+                        : `${resolveGearCount(setup)} rapporti`}
+                      )
+                    </span>
+                    <SingleResetButton
+                      isModified={
+                        setup.engineType !== 'electric' &&
+                        resolveGearCount(setup) !== resolveGearCount(baseline)
+                      }
+                      onReset={() =>
+                        patchSetup({ gearCount: resolveGearCount(baseline) })
+                      }
+                      label="Numero Marce"
+                      testId="reset-gear-count"
+                    />
+                  </div>
+                  {setup.engineType === 'electric' ? (
+                    <div
+                      data-testid="gear-count-electric-note"
+                      className="rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-[11px] text-slate-400"
+                    >
+                      Monomarcia (1 rapporto fisso) — la trasmissione elettrica lavora in presa diretta senza cambio marce.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {THERMAL_GEAR_OPTIONS.map((gc: ThermalGearCount) => {
+                        const active = resolveGearCount(setup) === gc;
+                        return (
+                          <button
+                            key={gc}
+                            type="button"
+                            data-testid={`gear-count-${gc}`}
+                            onClick={() => patchSetup({ gearCount: gc })}
+                            className={`py-2 px-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-sky-500 text-slate-950 border-sky-400'
+                                : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
+                            }`}
+                          >
+                            {gc} Marce
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
 
@@ -2558,7 +2622,7 @@ export function FullScreenWorkshop({
                     onCloseDoc={closeDoc}
                   />
                   <SliderRow
-                    label="Barre Antirollio (ARB)"
+                    label="Barre Antirollio (ARB Master)"
                     valueLabel={`${setup.suspension.antiRollBarMult.toFixed(2)}×`}
                     testId="slider-antiroll"
                     resetTestId="reset-antiroll"
@@ -2566,16 +2630,80 @@ export function FullScreenWorkshop({
                     max={2.6}
                     step={0.05}
                     value={setup.suspension.antiRollBarMult}
-                    onChange={(v) => patchSuspension({ antiRollBarMult: v })}
+                    onChange={(v) =>
+                      patchSuspension({
+                        antiRollBarMult: v,
+                        antiRollBarFrontMult: undefined,
+                        antiRollBarRearMult: undefined,
+                      })
+                    }
                     isModified={
                       Math.abs(
                         setup.suspension.antiRollBarMult - baseline.suspension.antiRollBarMult
                       ) > 0.02
                     }
                     onReset={() =>
-                      patchSuspension({ antiRollBarMult: baseline.suspension.antiRollBarMult })
+                      patchSuspension({
+                        antiRollBarMult: baseline.suspension.antiRollBarMult,
+                        antiRollBarFrontMult: baseline.suspension.antiRollBarFrontMult,
+                        antiRollBarRearMult: baseline.suspension.antiRollBarRearMult,
+                      })
                     }
                     accentClass="accent-emerald-400"
+                    docKey="antiroll_bar"
+                    openDoc={openDoc}
+                    onToggleDoc={toggleDoc}
+                    onCloseDoc={closeDoc}
+                  />
+                  <SliderRow
+                    label="ARB Anteriore (+ Sottosterzo)"
+                    valueLabel={`${(setup.suspension.antiRollBarFrontMult ?? setup.suspension.antiRollBarMult).toFixed(2)}×`}
+                    testId="slider-antiroll-front"
+                    resetTestId="reset-antiroll-front"
+                    min={0.3}
+                    max={2.6}
+                    step={0.05}
+                    value={setup.suspension.antiRollBarFrontMult ?? setup.suspension.antiRollBarMult}
+                    onChange={(v) => patchSuspension({ antiRollBarFrontMult: v })}
+                    isModified={
+                      Math.abs(
+                        (setup.suspension.antiRollBarFrontMult ?? setup.suspension.antiRollBarMult) -
+                          (baseline.suspension.antiRollBarFrontMult ?? baseline.suspension.antiRollBarMult)
+                      ) > 0.02
+                    }
+                    onReset={() =>
+                      patchSuspension({
+                        antiRollBarFrontMult: baseline.suspension.antiRollBarFrontMult,
+                      })
+                    }
+                    accentClass="accent-sky-400"
+                    docKey="antiroll_bar"
+                    openDoc={openDoc}
+                    onToggleDoc={toggleDoc}
+                    onCloseDoc={closeDoc}
+                  />
+                  <SliderRow
+                    label="ARB Posteriore (+ Inserimento)"
+                    valueLabel={`${(setup.suspension.antiRollBarRearMult ?? setup.suspension.antiRollBarMult).toFixed(2)}×`}
+                    testId="slider-antiroll-rear"
+                    resetTestId="reset-antiroll-rear"
+                    min={0.3}
+                    max={2.6}
+                    step={0.05}
+                    value={setup.suspension.antiRollBarRearMult ?? setup.suspension.antiRollBarMult}
+                    onChange={(v) => patchSuspension({ antiRollBarRearMult: v })}
+                    isModified={
+                      Math.abs(
+                        (setup.suspension.antiRollBarRearMult ?? setup.suspension.antiRollBarMult) -
+                          (baseline.suspension.antiRollBarRearMult ?? baseline.suspension.antiRollBarMult)
+                      ) > 0.02
+                    }
+                    onReset={() =>
+                      patchSuspension({
+                        antiRollBarRearMult: baseline.suspension.antiRollBarRearMult,
+                      })
+                    }
+                    accentClass="accent-amber-400"
                     docKey="antiroll_bar"
                     openDoc={openDoc}
                     onToggleDoc={toggleDoc}
@@ -2697,40 +2825,44 @@ export function FullScreenWorkshop({
                         key: 'abs' as const,
                         docKey: 'aid_abs' as WorkshopParamDocKey,
                         title: 'ABS — Antibloccaggio Freni [1]',
-                        desc: 'Modula la pressione frenante per evitare il bloccaggio e mantenere sterzata.',
+                        desc: 'OFF: libero · MEDIO: sportivo/ghiaia (~15–18%) · TOTALE: sicurezza (~10–12%).',
                       },
                       {
                         key: 'tcs' as const,
                         docKey: 'aid_tcs' as WorkshopParamDocKey,
                         title: 'TCS — Controllo Trazione [2]',
-                        desc: 'Taglia coppia sulle ruote motrici che pattinano su ghiaccio, fango o pioggia.',
+                        desc: 'OFF: libero · MEDIO: sportivo (~15–22%) · TOTALE: taglio deciso (~8–10% + bagnato).',
                       },
                       {
                         key: 'esp' as const,
                         docKey: 'aid_esp' as WorkshopParamDocKey,
                         title: 'ESP — Controllo Stabilità [3]',
-                        desc: 'Corregge sbandate in sovrasterzo e sottosterzo pinzando le singole ruote.',
+                        desc: 'OFF: libero · MEDIO: deriva fino a ~8–12° · TOTALE: sicurezza già a ~4–5°.',
                       },
                     ] as const
                   ).map((aid) => {
-                    const enabled = setup.aids[aid.key];
-                    const baseEnabled = baseline.aids[aid.key];
+                    const level = normalizeAidLevel(setup.aids[aid.key]);
+                    const baseLevel = normalizeAidLevel(baseline.aids[aid.key]);
+                    const cardTone =
+                      level === 'full'
+                        ? 'bg-cyan-500/10 border-cyan-400/55'
+                        : level === 'sport'
+                          ? 'bg-amber-400/12 border-amber-400/60'
+                          : 'bg-[#080d17] border-slate-800';
+                    const iconTone =
+                      level === 'full'
+                        ? 'text-cyan-300'
+                        : level === 'sport'
+                          ? 'text-amber-300'
+                          : 'text-slate-500';
                     return (
                       <div key={aid.key} className="flex flex-col gap-1">
                         <div
-                          className={`rounded-xl border p-3 flex items-center justify-between gap-3 transition-colors ${
-                            enabled
-                              ? 'bg-amber-400/12 border-amber-400/60'
-                              : 'bg-[#080d17] border-slate-800'
-                          }`}
+                          className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${cardTone}`}
                         >
                           <div className="flex flex-col gap-0.5 min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <ShieldCheck
-                                className={`w-4 h-4 shrink-0 ${
-                                  enabled ? 'text-amber-300' : 'text-slate-500'
-                                }`}
-                              />
+                              <ShieldCheck className={`w-4 h-4 shrink-0 ${iconTone}`} />
                               <span className="text-xs font-bold text-white">{aid.title}</span>
                               <HelpBadgeButton
                                 docKey={aid.docKey}
@@ -2744,29 +2876,36 @@ export function FullScreenWorkshop({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
+                            <div
+                              className="inline-flex rounded-lg bg-slate-950/80 border border-slate-800 p-0.5"
                               data-testid={`workshop-aid-${aid.key}`}
-                              onClick={() => toggleAid(aid.key)}
-                              className={`px-3 py-1.5 rounded-lg font-mono-num text-xs font-extrabold cursor-pointer ${
-                                enabled
-                                  ? 'bg-amber-400 text-slate-950'
-                                  : 'bg-slate-800 text-slate-400 hover:text-white'
-                              }`}
+                              data-level={level}
                             >
-                              {enabled ? 'ON' : 'OFF'}
-                            </button>
+                              {(
+                                [
+                                  { id: 'off' as const, label: 'OFF', activeCls: 'bg-slate-600 text-white' },
+                                  { id: 'sport' as const, label: 'MEDIO', activeCls: 'bg-amber-400 text-slate-950' },
+                                  { id: 'full' as const, label: 'TOTALE', activeCls: 'bg-cyan-400 text-slate-950' },
+                                ] as const
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  data-testid={`workshop-aid-${aid.key}-${opt.id}`}
+                                  onClick={() => setAidLevel(aid.key, opt.id)}
+                                  className={`px-2.5 py-1 rounded-md font-mono-num text-[11px] font-extrabold transition-colors cursor-pointer ${
+                                    level === opt.id
+                                      ? opt.activeCls
+                                      : 'text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
                             <SingleResetButton
-                              isModified={enabled !== baseEnabled}
-                              onReset={() =>
-                                applySetupChange(
-                                  {
-                                    ...setup,
-                                    aids: { ...setup.aids, [aid.key]: baseEnabled },
-                                  },
-                                  false
-                                )
-                              }
+                              isModified={level !== baseLevel}
+                              onReset={() => setAidLevel(aid.key, baseLevel)}
                               label={aid.title}
                               testId={`reset-aid-${aid.key}`}
                             />

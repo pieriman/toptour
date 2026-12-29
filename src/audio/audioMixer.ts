@@ -109,8 +109,8 @@ export interface TireAcousticMix {
 }
 
 function predictiveCurve(util: number): number {
-  const norm = Math.max(0, Math.min(1, (util - 0.60) / 0.55));
-  return Math.pow(norm, 1.32);
+  const norm = Math.max(0, Math.min(1, (util - 0.65) / 0.48));
+  return Math.pow(norm, 1.28);
 }
 
 function clampPan(pan: number): number {
@@ -201,16 +201,22 @@ export function computeTireAcousticMix(telemetry: VehicleTelemetry): TireAcousti
 
   // Surface-specific dry rubber vs loose/wet damping
   const isDry = dominantSurface === 'dry_asphalt';
-  const dryScale = isDry ? 1.0 : dominantSurface === 'wet_asphalt' ? 0.30 : 0.14;
+  const dryScale = isDry ? 1.0 : dominantSurface === 'wet_asphalt' ? 0.28 : 0.12;
   const speedAmp = 0.42 + 0.58 * speedFactor;
+
+  // Sidewall acoustic tint: low-profile (30-40%) = tighter/brighter sing; tall sidewall (65-80%) = duller/broader scrub
+  const profilePct = typeof telemetry.tireProfilePct === 'number' ? telemetry.tireProfilePct : 45;
+  const profileNorm = Math.max(-0.8, Math.min(1.15, (profilePct - 45) / 30));
+  const sidewallFreqMult = 1.0 - profileNorm * 0.14; // 30% -> 1.07x, 75% -> 0.86x
+  const sidewallQMult = 1.0 - profileNorm * 0.18;    // 30% -> 1.09x, 75% -> 0.82x
 
   // Front axle (understeer): darker, warmer, broader rubber scrub (lower Q = zero digital whistle)
   const front: AxleTireAcousticBand = {
     gain: frontIntensity * 0.29 * dryScale * speedAmp,
-    freqA: 640 + frontIntensity * 290 + speedFactor * 110,
-    freqB: 1220 + frontIntensity * 430 + speedFactor * 180,
-    qA: isDry ? 2.6 : 1.5,
-    qB: isDry ? 3.8 : 1.9,
+    freqA: (640 + frontIntensity * 290 + speedFactor * 110) * sidewallFreqMult,
+    freqB: (1220 + frontIntensity * 430 + speedFactor * 180) * sidewallFreqMult,
+    qA: (isDry ? 2.6 : 1.5) * sidewallQMult,
+    qB: (isDry ? 3.8 : 1.9) * sidewallQMult,
     pan: clampPan(frontPanRaw),
     wobbleHz: 6.2 + speedFactor * 4.5,
     wobbleDepthHz: isDry ? 58 * frontIntensity : 24 * frontIntensity,
@@ -219,10 +225,10 @@ export function computeTireAcousticMix(telemetry: VehicleTelemetry): TireAcousti
   // Rear axle (oversteer): slightly brighter, tighter, more urgent rubber sing
   const rear: AxleTireAcousticBand = {
     gain: rearIntensity * 0.32 * dryScale * speedAmp,
-    freqA: 890 + rearIntensity * 410 + speedFactor * 150,
-    freqB: 1680 + rearIntensity * 620 + speedFactor * 240,
-    qA: isDry ? 3.1 : 1.7,
-    qB: isDry ? 4.4 : 2.1,
+    freqA: (890 + rearIntensity * 410 + speedFactor * 150) * sidewallFreqMult,
+    freqB: (1680 + rearIntensity * 620 + speedFactor * 240) * sidewallFreqMult,
+    qA: (isDry ? 3.1 : 1.7) * sidewallQMult,
+    qB: (isDry ? 4.4 : 2.1) * sidewallQMult,
     pan: clampPan(rearPanRaw),
     wobbleHz: 7.4 + speedFactor * 5.2,
     wobbleDepthHz: isDry ? 72 * rearIntensity : 28 * rearIntensity,

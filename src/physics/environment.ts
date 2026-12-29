@@ -280,28 +280,55 @@ export function stepTireTemperature(
   dt: number,
   carcassFlexWatts: number = 0
 ): number {
-  const heatRateCPerWatt = 0.000182;
+  const heatRateCPerWatt = 0.000148;
   const totalFrictionWatts =
-    slipPowerWatts * 0.56 +
-    brakePowerWatts * 0.29 +
-    rollingDragWatts * 0.27 +
+    slipPowerWatts * 0.50 +
+    brakePowerWatts * 0.26 +
+    rollingDragWatts * 0.25 +
     carcassFlexWatts;
   const highTempHeatScale =
     currentTempC > 82 ? Math.max(0.52, 1.0 - (currentTempC - 82) / 55) : 1.0;
   const heating = totalFrictionWatts * heatRateCPerWatt * highTempHeatScale;
 
   const isPrecip = weather === 'light_rain' || weather === 'storm' || weather === 'snow';
-  const baseCoolingCoeff = 0.018;
-  const airCoolingCoeff = 0.0018 * Math.min(45, groundSpeedMs);
+  const baseCoolingCoeff = 0.013;
+  const airCoolingCoeff = 0.0014 * Math.min(45, groundSpeedMs);
   const wetCoolingCoeff = isWetOrSnowGround || isPrecip ? 0.022 : 0;
   const highTempDamping =
-    currentTempC > 82 ? 0.018 * Math.min(1, (currentTempC - 82) / 22) : 0;
+    currentTempC > 82 ? 0.016 * Math.min(1, (currentTempC - 82) / 22) : 0;
   const totalCooling =
     (baseCoolingCoeff + airCoolingCoeff + wetCoolingCoeff + highTempDamping) *
     (currentTempC - ambientTempC);
 
   const next = currentTempC + (heating - totalCooling) * dt;
   return Math.max(-25, Math.min(138, next));
+}
+
+/**
+ * Advances a tire's thin tread-surface flash temperature (C).
+ * Responds within tenths of a second to hard wheelspin, lockup, or sustained drifting
+ * on dry asphalt (enabling realistic white tire smoke even while core carcass is 50-60C),
+ * and cools quickly back toward the carcass core temperature when rolling straight or on wet/snow.
+ */
+export function stepTireSurfaceTempC(
+  currentSurfaceTempC: number,
+  carcassTempC: number,
+  slipPowerWatts: number,
+  isDryAsphalt: boolean,
+  isWetOrSnowGround: boolean,
+  groundSpeedMs: number,
+  dt: number
+): number {
+  const dryScrubWatts = isDryAsphalt && !isWetOrSnowGround ? slipPowerWatts : 0;
+  // Flash heating kicks in clearly above ~3.5 kW of slip friction power
+  const scrubExcessW = Math.max(0, dryScrubWatts - 3500);
+  const flashHeatRate = scrubExcessW * 0.0052;
+  const coolCoeff = isWetOrSnowGround
+    ? 4.5
+    : 0.72 + Math.min(1.1, groundSpeedMs * 0.025);
+  const cooling = (currentSurfaceTempC - carcassTempC) * coolCoeff;
+  const next = currentSurfaceTempC + (flashHeatRate - cooling) * dt;
+  return Math.max(carcassTempC - 6, Math.min(185, next));
 }
 
 function lerp(a: number, b: number, t: number): number {

@@ -82,6 +82,7 @@ import {
   type ShiftMode,
   type TireCompound,
   type VehicleSetup,
+  cycleAidLevel,
 } from './physics/vehicleConfig';
 import { VehiclePhysicsEngine, type VehicleTelemetry } from './physics/vehiclePhysics';
 import type { GraphicStyle } from './scene/graphicStyle';
@@ -1636,21 +1637,21 @@ export default function App() {
   const handleToggleAbs = useCallback(() => {
     setVehicleSetup((prev) => ({
       ...prev,
-      aids: { ...prev.aids, abs: !prev.aids.abs },
+      aids: { ...prev.aids, abs: cycleAidLevel(prev.aids.abs) },
     }));
   }, []);
 
   const handleToggleTcs = useCallback(() => {
     setVehicleSetup((prev) => ({
       ...prev,
-      aids: { ...prev.aids, tcs: !prev.aids.tcs },
+      aids: { ...prev.aids, tcs: cycleAidLevel(prev.aids.tcs) },
     }));
   }, []);
 
   const handleToggleEsp = useCallback(() => {
     setVehicleSetup((prev) => ({
       ...prev,
-      aids: { ...prev.aids, esp: !prev.aids.esp },
+      aids: { ...prev.aids, esp: cycleAidLevel(prev.aids.esp) },
     }));
   }, []);
 

@@ -26,10 +26,16 @@ export interface TireInput {
   tireCompound?: TireCompound;
   /** Selected tire width profile */
   tireWidth?: TireWidth;
-  /** Continuous tire section width in mm (165..345) */
+  /** Continuous tire section width in mm (125..425) */
   tireSectionWidthMm?: number;
-  /** Current tire surface/carcass temperature in Celsius */
+  /** Tire sidewall aspect ratio percentage (22..75%) — low profile = stiffer/sharper, tall = compliant/progressive */
+  tireProfilePct?: number;
+  /** Total outer wheel+tire diameter in meters (0.38..1.15 m) for footprint load-rating Fz0 */
+  wheelDiameterM?: number;
+  /** Current tire carcass/core temperature in Celsius (slow thermal inertia) */
   tireTempC?: number;
+  /** Fast tread surface flash temperature in Celsius (governs transient scrub softening & smoke) */
+  tireSurfaceTempC?: number;
   /** Wheel is clamped by service brake or handbrake near standstill (enables full Coulomb static hold) */
   isBrakedStatic?: boolean;
   /** Heavy commercial tire compound factor (1.0 passenger, ~0.80 heavy truck) */
@@ -106,14 +112,38 @@ export function computeAquaplaningLoss(
 }
 
 /**
- * Simplified Pacejka-style Magic Formula curve for normalized force vs normalized slip.
+ * Computes physically scaled tire nominal reference load Fz0 (Newtons) from tire footprint
+ * dimensions (section width x outer diameter), using sub-linear ETRTO-like scaling.
+ * - Fiat 500 '70 (125mm x 0.51m): ~1,860 N (~190 kg)
+ * - Reference passenger car (225mm x 0.66m): 3,600 N (~367 kg)
+ * - Heavy Truck (315mm x 1.05m): ~6,750 N (~688 kg)
  */
-function magicSlipCurve(normalizedSlip: number, peakShape: number): number {
+export function computeTireReferenceLoadN(
+  tireSectionWidthMm: number = 225,
+  wheelDiameterM: number = 0.66,
+  _commercialGripScale: number = 1.0
+): number {
+  const safeWidthM = Math.max(0.12, Math.min(0.45, tireSectionWidthMm / 1000));
+  const safeDiaM = Math.max(0.38, Math.min(1.20, wheelDiameterM));
+  const footprintProxy = safeWidthM * safeDiaM;
+  const refFootprint = 0.225 * 0.66; // 0.1485 m^2 -> 3600 N
+  // Sub-linear scaling keeps light compact tires grounded and prevents heavy high-pressure
+  // commercial carcasses from gaining unreal passenger-car peak adhesion when lightly loaded.
+  const rawFz0 = 3600 * Math.pow(footprintProxy / refFootprint, 0.78);
+  return Math.max(1200, Math.min(11500, rawFz0));
+}
+
+/**
+ * Simplified Pacejka-style Magic Formula curve for normalized force vs normalized slip.
+ * `shapeC` reflects sidewall stiffness: low-profile (30-40%) = sharper peak & crisper drop-off;
+ * tall-sidewall (65-80%) = rounder, more progressive plateau.
+ */
+function magicSlipCurve(normalizedSlip: number, peakShape: number, shapeC: number = 1.38): number {
   const s = Math.abs(normalizedSlip);
   if (s < 1e-5) return 0;
   const B = 4.2 / Math.max(0.6, peakShape);
-  const C = 1.38;
-  const E = 0.18;
+  const C = Math.max(1.18, Math.min(1.56, shapeC));
+  const E = shapeC > 1.4 ? 0.14 : 0.22;
   const bx = B * s;
   const raw = Math.sin(C * Math.atan(bx - E * (bx - Math.atan(bx))));
   return Math.sign(normalizedSlip) * Math.max(0, raw);
@@ -130,7 +160,10 @@ export function solveTireForces(input: TireInput): TireOutput {
     tireCompound = 'street',
     tireWidth = 'medium',
     tireSectionWidthMm,
+    tireProfilePct = 45,
+    wheelDiameterM = 0.66,
     tireTempC = 35,
+    tireSurfaceTempC,
     isBrakedStatic = false,
     commercialGripScale = 1.0,
   } = input;
@@ -145,7 +178,19 @@ export function solveTireForces(input: TireInput): TireOutput {
     widthDelta !== null
       ? Math.max(0.91, Math.min(1.12, 1.0 + widthDelta * 0.07))
       : widthProf.dryGripMult;
-  const thermalMod = computeTireThermalModifiers(tireCompound, tireTempC);
+  // Blend carcass core temperature (dominant) with clamped tread surface flash temperature
+  const effectiveTempC =
+    typeof tireSurfaceTempC === 'number'
+      ? tireTempC * 0.78 + Math.max(tireTempC - 12, Math.min(tireTempC + 26, tireSurfaceTempC)) * 0.22
+      : tireTempC;
+  const thermalMod = computeTireThermalModifiers(tireCompound, effectiveTempC);
+
+  // Sidewall compliance centered at standard 50-series street tire:
+  // profileNorm < 0 for low-profile (30-40%), > 0 for tall sidewall (65-80%)
+  const profileNorm = Math.max(-0.93, Math.min(1.0, (tireProfilePct - 50) / 30));
+  const sidewallPeakAngleMult = 1.0 + profileNorm * 0.22; // 30% -> 0.85x (sharper), 75% -> 1.18x (softer)
+  const sidewallPeakRatioMult = 1.0 + profileNorm * 0.10;
+  const sidewallShapeC = Math.max(1.22, Math.min(1.50, 1.38 - profileNorm * 0.13)); // 30% -> 1.47, 75% -> 1.27
 
   const compoundGripMult = compoundProf.gripBySurface[surface.type] * thermalMod.gripMult;
   const widthDryMult =
@@ -180,13 +225,26 @@ export function solveTireForces(input: TireInput): TireOutput {
     tireSectionWidthMm
   );
 
-  // Sub-linear tire Load Sensitivity (Pacejka load dependency):
-  // Heavy vertical loads lose peak mu per kg, lengthening heavy-truck braking & rewarding multi-axle load sharing.
-  const referenceLoad = 3500;
-  const loadRatio = Math.max(0.18, normalLoadN / referenceLoad);
+  // Dimensionally scaled Pacejka Load Sensitivity (Fz0 from tire width x outer diameter & ply rating):
+  // Small Fiat 500 tires stay realistic (~1,545 N) instead of gaining artificial light-load grip,
+  // and heavy Truck tires work in their real load band (~10,000+ N) while still rewarding multi-axle sharing.
+  const effectiveWidthMm =
+    typeof tireSectionWidthMm === 'number'
+      ? tireSectionWidthMm
+      : tireWidth === 'wide'
+        ? 275
+        : tireWidth === 'narrow'
+          ? 185
+          : 225;
+  const referenceLoad = computeTireReferenceLoadN(
+    effectiveWidthMm,
+    wheelDiameterM,
+    commercialGripScale
+  );
+  const loadRatio = Math.max(0.20, normalLoadN / referenceLoad);
   const loadSensitivity = Math.max(
-    0.64,
-    Math.min(1.10, Math.pow(loadRatio, -0.19))
+    0.66,
+    Math.min(1.08, Math.pow(loadRatio, -0.175))
   );
 
   const effectiveMu = Math.max(
@@ -224,8 +282,8 @@ export function solveTireForces(input: TireInput): TireOutput {
     surface.slipPeakFactor *
     compoundProf.slipPeakBySurface[surface.type] *
     thermalMod.slipPeakMult;
-  const peakSlipRatio = 0.14 * peakShape;
-  const peakSlipAngle = 0.125 * peakShape;
+  const peakSlipRatio = 0.14 * peakShape * sidewallPeakRatioMult;
+  const peakSlipAngle = 0.125 * peakShape * sidewallPeakAngleMult;
 
   const normLong = slipRatio / peakSlipRatio;
   const normLat = -slipAngleRad / peakSlipAngle;
@@ -249,8 +307,8 @@ export function solveTireForces(input: TireInput): TireOutput {
       Math.min(maxLatForce * staticClampScale, -lateralVelMs * staticGain)
     );
   } else {
-    fx = maxLongForce * magicSlipCurve(normLong * 0.42, peakShape) * lowSpeedScale;
-    fy = maxLatForce * magicSlipCurve(normLat * 0.62, peakShape) * lowSpeedScale;
+    fx = maxLongForce * magicSlipCurve(normLong * 0.42, peakShape, sidewallShapeC) * lowSpeedScale;
+    fy = maxLatForce * magicSlipCurve(normLat * 0.62, peakShape, sidewallShapeC) * lowSpeedScale;
 
     // When a wheel locks up or spins violently (|slipRatio| > 0.34), lateral cornering stiffness softens
     // while leaving primary combined grip envelope enforcement to the Kamm circle

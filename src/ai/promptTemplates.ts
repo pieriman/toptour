@@ -12,6 +12,7 @@ export const VEHICLE_AI_EXAMPLE_JSON = JSON.stringify(
       axleCount: 2,
       engineType: 'petrol',
       cylinders: 4,
+      gearCount: 5,
       powerHp: 50,
       enginePosition: 'front',
       drivetrain: 'AWD',
@@ -64,9 +65,9 @@ export const VEHICLE_AI_EXAMPLE_JSON = JSON.stringify(
         engineBrakingMult: 1.15,
       },
       aids: {
-        abs: false,
-        tcs: false,
-        esp: false,
+        abs: 'off',
+        tcs: 'off',
+        esp: 'off',
       },
     },
   },
@@ -257,7 +258,8 @@ REGOLE RIGIDE DI SCHEMA E INTERVALLI (NON USARE ALTRI VALORI!):
 - setup.bodyType: "sportiva" | "utilitaria" | "suv" | "furgone" | "camion"
 - setup.axleCount: 2 | 3 | 4
 - setup.engineType: "petrol" | "petrol_turbo" | "diesel" | "diesel_na" | "electric"
-- setup.cylinders: 3 | 4 | 6 | 8 | 12
+- setup.cylinders: 2 | 3 | 4 | 6 | 8 | 12
+- setup.gearCount: 1 (obbligatorio se elettrico) | 4 | 5 | 6 | 7 | 8 (motori termici)
 - setup.powerHp: numero 6..1150
 - setup.enginePosition: "front" | "mid" | "rear"
 - setup.drivetrain: "FWD" | "RWD" | "AWD"
@@ -276,7 +278,7 @@ REGOLE RIGIDE DI SCHEMA E INTERVALLI (NON USARE ALTRI VALORI!):
 - setup.shiftMode: "eco" | "standard" | "sport" | "manual"
 - setup.aeroLevel: "none" | "medium" | "high" | "extreme" | "formula"
 - setup.dimensions:
-  - trackWidthM: 1.15..2.25
+  - trackWidthM: 1.12..2.25
   - bodyHeightScale: 0.65..1.95
   - wheelbaseM: 1.65..5.20
   - groundClearanceM: 0.015..0.50
@@ -301,14 +303,18 @@ REGOLE RIGIDE DI SCHEMA E INTERVALLI (NON USARE ALTRI VALORI!):
   - springStiffnessMult: 0.55..2.60
   - damperMult: 0.55..2.40
   - antiRollBarMult: 0.30..2.60
+  - antiRollBarFrontMult: opzionale 0.30..2.60 (più alta = più sottosterzo)
+  - antiRollBarRearMult: opzionale 0.30..2.60 (più alta = più inserimento/sovrasterzo)
 - setup.brakes:
   - brakeType: "steel" | "vented_sport" | "carbon_ceramic" | "air_heavy"
   - discDiameterMm: 220..440
   - brakeBiasFront: 0.46..0.78
   - autoBias: boolean
   - engineBrakingMult: 0.5..1.6
-- setup.aids:
-  - abs: boolean, tcs: boolean, esp: boolean
+- setup.aids (accetta anche booleani legacy true="full", false="off"):
+  - abs: "off" | "sport" | "full"
+  - tcs: "off" | "sport" | "full"
+  - esp: "off" | "sport" | "full"
 
 ESEMPIO ESATTO VALIDO DA SEGUIRE COME STRUTTURA:
 ${VEHICLE_AI_EXAMPLE_JSON}`;

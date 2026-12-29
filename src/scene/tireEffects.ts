@@ -549,13 +549,17 @@ export function buildTireEffectsRig(
           tracker.active = false;
         }
 
-        // Particle emission strictly governed by surface physics & dissipated power
+        // Particle emission strictly governed by dry asphalt + tread flash temperature (works even when core carcass is 50-60C!)
+        const surfaceTempC = w.tireSurfaceTempC ?? w.tireTempC;
+        const flashHot = surfaceTempC >= 82 || frictionKw >= 10.0;
         const emitDrySmoke =
           hasLoad &&
           isMovingOrSpinning &&
           isDryAsphalt &&
+          !w.isBlackIce &&
           slipExcess >= 0.24 &&
-          frictionKw >= 4.0;
+          frictionKw >= 4.0 &&
+          flashHot;
 
         // Wet spray activates even when driving straight (> 2.2 m/s) and scales with level + speed
         const wetLevel =
@@ -687,8 +691,9 @@ export function buildTireEffectsRig(
               );
             }
           } else if (emitDrySmoke) {
-            // Dense white tire smoke strictly proportional to dissipated thermal power (>= 4 kW)
-            const smokeIntensity = Math.min(1, (frictionKw - 4.0) / 24);
+            // Dense white tire smoke driven by tread flash temperature & dissipated thermal power
+            const surfTempBoost = Math.max(0, ((w.tireSurfaceTempC ?? w.tireTempC) - 82) / 55);
+            const smokeIntensity = Math.min(1, Math.max((frictionKw - 4.0) / 24, surfTempBoost * 0.9));
             const smokeBursts = !isSoftwareGl && smokeIntensity > 0.45 ? 2 : 1;
             for (let b = 0; b < smokeBursts; b++) {
               const jx = spawnX + (Math.random() - 0.5) * 0.18;

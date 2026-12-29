@@ -953,7 +953,16 @@ export class VehicleAudioEngine {
       let cutoffBase = 230;
       let filterQ = 2.0;
 
-      if (cyl === 3) {
+      if (cyl === 2) {
+        // Characteristic lively, raspy twin-cylinder (e.g. Fiat 500) pulse
+        subRatio = 0.5;
+        harmRatio = 3.0;
+        subLevel = 0.54;
+        mainLevel = 0.46;
+        harmLevel = 0.30;
+        cutoffBase = 260;
+        filterQ = 3.2;
+      } else if (cyl === 3) {
         harmRatio = 1.5;
         subLevel = 0.40;
         mainLevel = 0.44;
@@ -1011,14 +1020,15 @@ export class VehicleAudioEngine {
       this.engineMainOsc.frequency.setTargetAtTime(Math.max(22, firingFreq), t, 0.045);
       this.engineHarmOsc.frequency.setTargetAtTime(Math.max(32, firingFreq * 1.5), t, 0.045);
 
-      this.engineSubGain?.gain.setTargetAtTime(0.58, t, 0.05);
-      this.engineMainGain?.gain.setTargetAtTime(0.36, t, 0.05);
-      this.engineHarmGain?.gain.setTargetAtTime(0.16, t, 0.05);
+      const isTwinDiesel = cyl === 2;
+      this.engineSubGain?.gain.setTargetAtTime(isTwinDiesel ? 0.64 : 0.58, t, 0.05);
+      this.engineMainGain?.gain.setTargetAtTime(isTwinDiesel ? 0.42 : 0.36, t, 0.05);
+      this.engineHarmGain?.gain.setTargetAtTime(isTwinDiesel ? 0.24 : 0.16, t, 0.05);
 
       const cockpitDamp = audioCtx.isCockpit ? 0.80 : 1.0;
-      const filterCutoff = (130 + rpmNorm * 290 + load * 250) * cockpitDamp;
+      const filterCutoff = (130 + rpmNorm * 290 + load * 250 + (isTwinDiesel ? 45 : 0)) * cockpitDamp;
       this.engineFilter.frequency.setTargetAtTime(Math.max(100, filterCutoff), t, 0.05);
-      this.engineFilter.Q.setTargetAtTime(1.4, t, 0.05);
+      this.engineFilter.Q.setTargetAtTime(isTwinDiesel ? 2.1 : 1.4, t, 0.05);
 
       const engineAmp = (0.095 + rpmNorm * 0.105 + load * 0.115) * shiftCutGain;
       this.engineGain.gain.setTargetAtTime(

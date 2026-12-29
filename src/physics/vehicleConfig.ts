@@ -1,7 +1,10 @@
 import type { SurfaceType } from './surfaces';
 
 export type EngineType = 'petrol' | 'petrol_turbo' | 'diesel' | 'diesel_na' | 'electric';
-export type CylinderCount = 3 | 4 | 6 | 8 | 12;
+export type CylinderCount = 2 | 3 | 4 | 6 | 8 | 12;
+export const THERMAL_GEAR_OPTIONS = [4, 5, 6, 7, 8] as const;
+export type ThermalGearCount = (typeof THERMAL_GEAR_OPTIONS)[number];
+export type GearCount = 1 | ThermalGearCount;
 export type EnginePosition = 'front' | 'mid' | 'rear';
 export type DrivetrainType = 'FWD' | 'RWD' | 'AWD';
 export type DifferentialType = 'open' | 'lsd' | 'locked';
@@ -76,7 +79,7 @@ export type PresetId =
   | 'camion_autocarro';
 
 export interface VehicleDimensions {
-  trackWidthM: number; // 1.15 .. 2.25 m (lateral wheel center spacing)
+  trackWidthM: number; // 1.12 .. 2.25 m (lateral wheel center spacing)
   bodyHeightScale: number; // 0.65 .. 1.95 overall vertical multiplier
   wheelbaseM: number; // 1.65 .. 5.20 m
   groundClearanceM: number; // 0.015 .. 0.50 m
@@ -104,7 +107,25 @@ export interface SuspensionTuning {
   rideHeightM: number; // 0.22 .. 0.78 m suspension travel / rest length
   springStiffnessMult: number; // 0.55 .. 2.60
   damperMult: number; // 0.55 .. 2.40
-  antiRollBarMult: number; // 0.30 .. 2.60
+  antiRollBarMult: number; // 0.30 .. 2.60 (master fallback when front/rear not split)
+  antiRollBarFrontMult?: number; // 0.30 .. 2.60 (stiffer front = more understeer / higher front TLLTD)
+  antiRollBarRearMult?: number; // 0.30 .. 2.60 (stiffer rear = sharper turn-in / oversteer)
+}
+
+export function resolveFrontRearArbMult(susp: SuspensionTuning): {
+  front: number;
+  rear: number;
+} {
+  const base = Math.max(0.3, Math.min(2.6, susp.antiRollBarMult));
+  const front =
+    typeof susp.antiRollBarFrontMult === 'number' && Number.isFinite(susp.antiRollBarFrontMult)
+      ? Math.max(0.3, Math.min(2.6, susp.antiRollBarFrontMult))
+      : base;
+  const rear =
+    typeof susp.antiRollBarRearMult === 'number' && Number.isFinite(susp.antiRollBarRearMult)
+      ? Math.max(0.3, Math.min(2.6, susp.antiRollBarRearMult))
+      : base;
+  return { front, rear };
 }
 
 export interface BrakeConfig {
@@ -115,10 +136,49 @@ export interface BrakeConfig {
   engineBrakingMult: number; // 0.5 .. 1.6
 }
 
+export type AidLevel = 'off' | 'sport' | 'full';
+export type AidSetting = AidLevel | boolean;
+
 export interface ElectronicAids {
-  abs: boolean;
-  tcs: boolean;
-  esp: boolean;
+  abs: AidSetting;
+  tcs: AidSetting;
+  esp: AidSetting;
+}
+
+export function normalizeAidLevel(
+  value: AidSetting | string | undefined | null,
+  fallback: AidLevel = 'full'
+): AidLevel {
+  if (value === true) return 'full';
+  if (value === false) return 'off';
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    if (v === 'off' || v === 'spento' || v === '0' || v === 'false') return 'off';
+    if (v === 'sport' || v === 'medio' || v === 'medium' || v === '1') return 'sport';
+    if (v === 'full' || v === 'totale' || v === 'on' || v === '2' || v === 'true') return 'full';
+  }
+  return fallback;
+}
+
+export function cycleAidLevel(value: AidSetting): AidLevel {
+  const cur = normalizeAidLevel(value);
+  if (cur === 'off') return 'sport';
+  if (cur === 'sport') return 'full';
+  return 'off';
+}
+
+export function formatAidLevelLabel(level: AidSetting): string {
+  const norm = normalizeAidLevel(level);
+  if (norm === 'off') return 'OFF';
+  if (norm === 'sport') return 'MEDIO';
+  return 'TOTALE';
+}
+
+export function formatAidLevelShort(level: AidSetting): string {
+  const norm = normalizeAidLevel(level);
+  if (norm === 'off') return 'OFF';
+  if (norm === 'sport') return 'MED';
+  return 'TOT';
 }
 
 export interface VehicleSetup {
@@ -128,7 +188,8 @@ export interface VehicleSetup {
   customName?: string;
   axleCount: AxleCount; // 2, 3, or 4 axles (4, 6, or 8 wheels)
   engineType: EngineType;
-  cylinders: CylinderCount; // 3, 4, 6, 8, or 12 cylinders (ICE)
+  cylinders: CylinderCount; // 2, 3, 4, 6, 8, or 12 cylinders (ICE)
+  gearCount?: GearCount; // 4, 5, 6, 7, or 8 forward gears (ICE), 1 single-speed (Electric)
   powerHp: number; // 6 .. 1150
   enginePosition: EnginePosition;
   drivetrain: DrivetrainType;
@@ -246,9 +307,18 @@ export interface CylinderSpec {
   biasShift: number; // subtle extra axle weight shift
 }
 
-export const CYLINDER_OPTIONS: CylinderCount[] = [3, 4, 6, 8, 12];
+export const CYLINDER_OPTIONS: CylinderCount[] = [2, 3, 4, 6, 8, 12];
 
 export const CYLINDER_SPECS: Record<CylinderCount, CylinderSpec> = {
+  2: {
+    count: 2,
+    shortLabel: '2 Cil.',
+    label: '2 Cilindri (Bicilindrico)',
+    extraMassKg: -18,
+    revResponseMult: 1.20,
+    consumptionMult: 0.72,
+    biasShift: -0.015,
+  },
   3: {
     count: 3,
     shortLabel: '3 Cil.',
@@ -454,6 +524,61 @@ export const ENGINE_SPECS: Record<EngineType, EngineCharacteristics> = {
     engineMassBiasShift: 0.0,
   },
 };
+
+/**
+ * Realistic forward gear ratio progressions for 4, 5, 6, 7, and 8-speed thermal gearboxes.
+ * 6-speed tables stay identical to ENGINE_SPECS[*].gearRatios to preserve baseline calibrations.
+ */
+export const GEAR_RATIO_TABLES: Record<
+  Exclude<EngineType, 'electric'>,
+  Record<ThermalGearCount, Record<number, number>>
+> = {
+  petrol: {
+    4: { [-1]: -3.35, 1: 3.45, 2: 2.06, 3: 1.36, 4: 0.94 },
+    5: { [-1]: -3.35, 1: 3.45, 2: 2.08, 3: 1.39, 4: 1.03, 5: 0.81 },
+    6: { [-1]: -3.35, 1: 3.45, 2: 2.12, 3: 1.44, 4: 1.08, 5: 0.86, 6: 0.72 },
+    7: { [-1]: -3.35, 1: 3.50, 2: 2.38, 3: 1.72, 4: 1.32, 5: 1.05, 6: 0.85, 7: 0.70 },
+    8: { [-1]: -3.35, 1: 3.62, 2: 2.52, 3: 1.86, 4: 1.44, 5: 1.15, 6: 0.94, 7: 0.78, 8: 0.66 },
+  },
+  petrol_turbo: {
+    4: { [-1]: -3.30, 1: 3.38, 2: 2.02, 3: 1.34, 4: 0.92 },
+    5: { [-1]: -3.30, 1: 3.38, 2: 2.04, 3: 1.37, 4: 1.01, 5: 0.79 },
+    6: { [-1]: -3.30, 1: 3.38, 2: 2.08, 3: 1.42, 4: 1.06, 5: 0.84, 6: 0.70 },
+    7: { [-1]: -3.30, 1: 3.44, 2: 2.34, 3: 1.69, 4: 1.29, 5: 1.02, 6: 0.82, 7: 0.68 },
+    8: { [-1]: -3.30, 1: 3.58, 2: 2.48, 3: 1.82, 4: 1.41, 5: 1.12, 6: 0.92, 7: 0.76, 8: 0.64 },
+  },
+  diesel: {
+    4: { [-1]: -3.20, 1: 3.55, 2: 2.04, 3: 1.26, 4: 0.84 },
+    5: { [-1]: -3.20, 1: 3.58, 2: 2.06, 3: 1.29, 4: 0.91, 5: 0.69 },
+    6: { [-1]: -3.20, 1: 3.60, 2: 2.08, 3: 1.32, 4: 0.94, 5: 0.74, 6: 0.60 },
+    7: { [-1]: -3.20, 1: 3.68, 2: 2.32, 3: 1.58, 4: 1.16, 5: 0.89, 6: 0.71, 7: 0.58 },
+    8: { [-1]: -3.20, 1: 3.82, 2: 2.48, 3: 1.72, 4: 1.28, 5: 0.99, 6: 0.80, 7: 0.66, 8: 0.55 },
+  },
+  diesel_na: {
+    4: { [-1]: -3.20, 1: 3.60, 2: 2.08, 3: 1.32, 4: 0.88 },
+    5: { [-1]: -3.20, 1: 3.62, 2: 2.10, 3: 1.34, 4: 0.95, 5: 0.73 },
+    6: { [-1]: -3.20, 1: 3.65, 2: 2.12, 3: 1.36, 4: 0.98, 5: 0.78, 6: 0.64 },
+    7: { [-1]: -3.20, 1: 3.72, 2: 2.36, 3: 1.62, 4: 1.20, 5: 0.93, 6: 0.75, 7: 0.62 },
+    8: { [-1]: -3.20, 1: 3.86, 2: 2.52, 3: 1.76, 4: 1.32, 5: 1.03, 6: 0.84, 7: 0.70, 8: 0.59 },
+  },
+};
+
+export function resolveGearCount(setup: Pick<VehicleSetup, 'engineType' | 'gearCount'>): GearCount {
+  if (setup.engineType === 'electric') return 1;
+  const g = setup.gearCount;
+  if (g === 4 || g === 5 || g === 6 || g === 7 || g === 8) return g;
+  return 6;
+}
+
+export function getGearRatiosForSetup(
+  setup: Pick<VehicleSetup, 'engineType' | 'gearCount'>
+): Record<number, number> {
+  if (setup.engineType === 'electric') {
+    return ENGINE_SPECS.electric.gearRatios;
+  }
+  const gc = resolveGearCount(setup) as ThermalGearCount;
+  return GEAR_RATIO_TABLES[setup.engineType][gc];
+}
 
 export function computeEngineTorqueNm(
   engineType: EngineType,
@@ -866,9 +991,9 @@ export const VEHICLE_BODY_TEMPLATES: Record<VehicleBodyType, VehicleBodyTemplate
 };
 
 export const DEFAULT_ELECTRONIC_AIDS: ElectronicAids = {
-  abs: true,
-  tcs: true,
-  esp: true,
+  abs: 'full',
+  tcs: 'full',
+  esp: 'full',
 };
 
 export function sectionWidthToTireWidthTier(mm: number): TireWidth {
@@ -1066,6 +1191,7 @@ export function createSetupFromBodyType(
     axleCount: tpl.defaultAxleCount,
     engineType: tpl.defaultEngineType,
     cylinders: tpl.defaultCylinders,
+    gearCount: tpl.defaultEngineType === 'electric' ? 1 : 6,
     powerHp: tpl.defaultPowerHp,
     enginePosition: tpl.defaultEnginePosition,
     drivetrain: tpl.defaultDrivetrain,
@@ -1098,6 +1224,7 @@ export function createSetupFromBodyType(
   if (overrides?.suspension) draft.suspension = { ...tpl.suspension, ...overrides.suspension };
   if (overrides?.brakes) draft.brakes = { ...draft.brakes, ...overrides.brakes };
   if (overrides?.aids) draft.aids = { ...DEFAULT_ELECTRONIC_AIDS, ...overrides.aids };
+  draft.gearCount = resolveGearCount(draft);
 
   const recalculated = recalculateVehicleSetupMass(draft);
   if (typeof overrides?.massKg === 'number') {
@@ -1160,6 +1287,7 @@ export const VEHICLE_PRESETS: VehiclePresetSpec[] = [
       presetId: 'utilitaria_fwd',
       powerHp: 95,
       cylinders: 3,
+      gearCount: 5,
       tankCapacityL: 45,
       tireWidth: 'narrow',
       dimensions: {
@@ -1176,6 +1304,7 @@ export const VEHICLE_PRESETS: VehiclePresetSpec[] = [
       presetId: 'sportiva_rwd',
       powerHp: 340,
       cylinders: 8,
+      gearCount: 6,
       tankCapacityL: 65,
     }),
   },
@@ -1187,6 +1316,7 @@ export const VEHICLE_PRESETS: VehiclePresetSpec[] = [
       presetId: 'fuoristrada_4x4',
       powerHp: 220,
       cylinders: 4,
+      gearCount: 6,
       tankCapacityL: 75,
     }),
   },
@@ -1197,6 +1327,7 @@ export const VEHICLE_PRESETS: VehiclePresetSpec[] = [
     setup: createSetupFromBodyType('utilitaria', {
       presetId: 'elettrica_std',
       engineType: 'electric',
+      gearCount: 1,
       powerHp: 280,
       batteryCapacityKwh: 75,
       enginePosition: 'mid',
@@ -1252,6 +1383,7 @@ export const VEHICLE_PRESETS: VehiclePresetSpec[] = [
       presetId: 'camion_autocarro',
       axleCount: 3,
       cylinders: 6,
+      gearCount: 8,
       tankCapacityL: 180,
     }),
   },
@@ -1447,13 +1579,17 @@ export function computeAutomaticShiftDecision(params: {
     return { nextGear: currentGear, shifted: false, upshiftRpm, downshiftRpm };
   }
 
-  const ratios = baseEngine.gearRatios;
+  const maxGear = resolveGearCount(setup);
+  const ratios = getGearRatiosForSetup(setup);
+  if (currentGear > maxGear) {
+    return { nextGear: maxGear, shifted: true, upshiftRpm, downshiftRpm };
+  }
   const curRatio = Math.abs(ratios[currentGear] ?? 1);
 
   // Upshift evaluation:
   // On throttle lift-off (t < 0.04) HOLD the current gear for genuine engine braking
   // unless reaching emergency overrev protection (>= 97.5% redline).
-  if (currentGear < 6 && (t >= 0.04 || wheelCheckRpm >= redline * 0.975)) {
+  if (currentGear < maxGear && (t >= 0.04 || wheelCheckRpm >= redline * 0.975)) {
     const nextRatio = Math.abs(ratios[currentGear + 1] ?? curRatio * 0.7);
     const projectedNextRpm = wheelCheckRpm * (nextRatio / Math.max(0.1, curRatio));
     const upshiftMargin = isDiesel ? 120 : 200;
@@ -1512,7 +1648,7 @@ export interface GaragePresetSpec {
 export const GARAGE_CATEGORIES: Array<{ id: GarageCategory; label: string; desc: string }> = [
   { id: 'reali', label: 'Auto Reali', desc: 'Segmenti A–F, SUV, Monovolume, Furgone, Camper e Autocarro 6×2' },
   { id: 'elettriche', label: 'Auto Elettriche', desc: 'Dalla Minicar 8 CV alle berline EV fino alla Formula E Gen3 Evo' },
-  { id: 'epoca', label: "Auto d'Epoca", desc: "Monoposto Formula 1 storiche dagli anni '50 fino ai V10 del 2000" },
+  { id: 'epoca', label: "Auto d'Epoca", desc: "Fiat 500 anni '70 e monoposto Formula 1 storiche dagli anni '50 al 2000" },
   { id: 'prototipi', label: 'Prototipi', desc: 'Formula 1 Ibride / Ground Effect, GT3 e Le Mans Hypercar' },
   { id: 'esperimenti', label: 'Esperimenti', desc: 'Elaborazioni estreme su massa, trazione, assetto e motori' },
 ];
@@ -1539,14 +1675,14 @@ function makeGarageSetup(
 }
 
 export const GARAGE_CATALOG: GaragePresetSpec[] = [
-  // ================= 1. AUTO REALI (13 VEICOLI) =================
+  // ================= 1. AUTO REALI (14 VEICOLI) =================
   {
     id: 'seg_a_city_car',
     category: 'reali',
     label: 'Seg. A — City Car (tipo Fiat 500)',
-    subtitle: '70 CV · 3 Cil. Benzina · FWD · 980 kg · 175 mm',
+    subtitle: '70 CV · 3 Cil. Benzina · 5 Marce · FWD · 980 kg',
     badge: 'Segmento A · 3.57 m',
-    specsNote: 'Passo 2.30 m, carreggiata 1.42 m, leggera e maneggevole negli spazi urbani.',
+    specsNote: 'Passo 2.30 m, carreggiata 1.42 m, cambio 5 marce, leggera e agile in città.',
     setup: makeGarageSetup(
       'seg_a_city_car',
       'utilitaria',
@@ -1555,6 +1691,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'City Car Seg. A',
         engineType: 'petrol',
         cylinders: 3,
+        gearCount: 5,
         powerHp: 70,
         tankCapacityL: 35,
         enginePosition: 'front',
@@ -1600,9 +1737,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'utilitaria_fwd',
     category: 'reali',
     label: 'Seg. B — Utilitaria (tipo Hyundai i20)',
-    subtitle: '100 CV · 3 Cil. Benz. Turbo · FWD · 1.120 kg · 195 mm',
+    subtitle: '100 CV · 3 Cil. Benz. Turbo · 5 Marce · FWD · 1.120 kg',
     badge: 'Segmento B · 4.04 m',
-    specsNote: 'Passo 2.58 m, carreggiata 1.55 m, brillante ai medi grazie al piccolo turbo.',
+    specsNote: 'Passo 2.58 m, carreggiata 1.55 m, cambio 5 marce, brillante ai medi grazie al piccolo turbo.',
     setup: makeGarageSetup(
       'utilitaria_fwd',
       'utilitaria',
@@ -1611,6 +1748,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Utilitaria Seg. B',
         engineType: 'petrol_turbo',
         cylinders: 3,
+        gearCount: 5,
         powerHp: 100,
         tankCapacityL: 42,
         enginePosition: 'front',
@@ -1653,12 +1791,77 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     ),
   },
   {
+    id: 'fiat_grande_punto_2009',
+    category: 'reali',
+    label: 'Fiat Grande Punto 1.3 MJT 75 CV (2009)',
+    subtitle: '75 CV · 4 Cil. Diesel Turbo · 5 Marce · FWD · 1.145 kg',
+    badge: '2009 · 4.03 m · ~165 km/h',
+    specsNote: 'Passo 2.51 m, carr. 1.47 m, alta 1.49 m, gomme 175/65 R15, dischi 257 mm, ABS ON (TCS/ESP OFF).',
+    setup: makeGarageSetup(
+      'fiat_grande_punto_2009',
+      'utilitaria',
+      {
+        presetId: 'custom',
+        customName: 'Fiat Grande Punto 1.3 MJT',
+        engineType: 'diesel',
+        cylinders: 4,
+        gearCount: 5,
+        powerHp: 75,
+        tankCapacityL: 45,
+        finalDriveMult: 1.04,
+        enginePosition: 'front',
+        drivetrain: 'FWD',
+        differentialType: 'open',
+        tireCompound: 'street',
+        aeroLevel: 'none',
+        dimensions: {
+          trackWidthM: 1.47,
+          bodyHeightScale: 1.04,
+          wheelbaseM: 2.51,
+          groundClearanceM: 0.145,
+          wheelDiameterM: 0.61,
+          tireProfilePct: 65,
+          tireSectionWidthMm: 175,
+        },
+        bodyShape: {
+          bodyVariant: 'standard',
+          hoodWidthRatio: 0.94,
+          hoodHeightM: 0.27,
+          hoodLengthM: 0.96,
+          cabinWidthRatio: 0.93,
+          cabinHeightM: 0.65,
+          cabinLengthM: 1.88,
+          rearWidthRatio: 0.93,
+          rearHeightM: 0.44,
+          rearLengthM: 0.62,
+          windshieldRake: 0.60,
+          paintColor: '#c4ccd4',
+        },
+        suspension: {
+          rideHeightM: 0.42,
+          springStiffnessMult: 0.95,
+          damperMult: 0.95,
+          antiRollBarMult: 0.95,
+        },
+        brakes: {
+          brakeType: 'steel',
+          discDiameterMm: 257,
+          brakeBiasFront: 0.67,
+          autoBias: true,
+          engineBrakingMult: 1.05,
+        },
+        aids: { abs: true, tcs: false, esp: false },
+      },
+      1145
+    ),
+  },
+  {
     id: 'seg_c_compatta_diesel',
     category: 'reali',
     label: 'Seg. C — Compatta Diesel (tipo VW Golf 1.6 TDI)',
-    subtitle: '105 CV · 4 Cil. Diesel Turbo · FWD · 1.280 kg · Cx ~0.29',
+    subtitle: '105 CV · 4 Cil. Diesel Turbo · 5 Marce · FWD · 1.280 kg',
     badge: 'Segmento C · 4.20 m',
-    specsNote: 'Passo 2.58 m, carr. 1.56 m, aerodinamica curata Cx ~0.29 e bassissimi consumi.',
+    specsNote: 'Passo 2.58 m, carr. 1.56 m, cambio 5 marce, aerodinamica Cx ~0.29 e bassi consumi.',
     setup: makeGarageSetup(
       'seg_c_compatta_diesel',
       'utilitaria',
@@ -1667,8 +1870,10 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Compatta Diesel Seg. C',
         engineType: 'diesel',
         cylinders: 4,
+        gearCount: 5,
         powerHp: 105,
         tankCapacityL: 50,
+        finalDriveMult: 0.94,
         enginePosition: 'front',
         drivetrain: 'FWD',
         differentialType: 'open',
@@ -1712,9 +1917,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'seg_d_berlina_sportiva',
     category: 'reali',
     label: 'Seg. D — Berlina Sportiva (tipo Alfa Giulia)',
-    subtitle: '280 CV · 4 Cil. Benz. Turbo · RWD + LSD · 1.540 kg',
+    subtitle: '280 CV · 4 Cil. Benz. Turbo · 8 Marce · RWD + LSD · 1.540 kg',
     badge: 'Segmento D · 4.64 m',
-    specsNote: 'Passo 2.82 m, carr. 1.60 m, trazione posteriore autobloccante e gomme 225 mm.',
+    specsNote: 'Passo 2.82 m, carr. 1.60 m, automatico ZF 8 marce, trazione posteriore autobloccante.',
     setup: makeGarageSetup(
       'seg_d_berlina_sportiva',
       'sportiva',
@@ -1723,6 +1928,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Berlina Sportiva Seg. D',
         engineType: 'petrol_turbo',
         cylinders: 4,
+        gearCount: 8,
         powerHp: 280,
         tankCapacityL: 58,
         topSpeedCapKmh: 250,
@@ -1775,9 +1981,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'seg_e_berlina_executive',
     category: 'reali',
     label: 'Seg. E — Berlina Executive (tipo BMW Serie 5)',
-    subtitle: '286 CV · 6 Cil. Diesel Turbo · RWD · 1.820 kg · 245 mm',
+    subtitle: '286 CV · 6 Cil. Diesel Turbo · 8 Marce · RWD · 1.820 kg',
     badge: 'Segmento E · 5.06 m',
-    specsNote: 'Passo 2.99 m, carr. 1.63 m, coppia possente 6 cilindri e grande stabilità sul veloce.',
+    specsNote: 'Passo 2.99 m, carr. 1.63 m, cambio 8 marce, autolimitata 250 km/h e gran coppia 6 cil.',
     setup: makeGarageSetup(
       'seg_e_berlina_executive',
       'sportiva',
@@ -1786,8 +1992,10 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Berlina Executive Seg. E',
         engineType: 'diesel',
         cylinders: 6,
+        gearCount: 8,
         powerHp: 286,
         tankCapacityL: 68,
+        topSpeedCapKmh: 250,
         enginePosition: 'front',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -1838,9 +2046,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'seg_f_ammiraglia',
     category: 'reali',
     label: 'Seg. F — Ammiraglia Lusso (tipo Mercedes Classe S)',
-    subtitle: '435 CV · V8 Benz. Turbo · AWD · 2.080 kg · 255 mm',
+    subtitle: '435 CV · V8 Benz. Turbo · 8 Marce · AWD · 2.080 kg',
     badge: 'Segmento F · 5.18 m',
-    specsNote: 'Passo 3.10 m, carr. 1.66 m, trazione integrale e sospensioni confortevoli.',
+    specsNote: 'Passo 3.10 m, carr. 1.66 m, cambio 8 marce, trazione integrale e limitatore 250 km/h.',
     setup: makeGarageSetup(
       'seg_f_ammiraglia',
       'sportiva',
@@ -1849,6 +2057,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Ammiraglia Lusso Seg. F',
         engineType: 'petrol_turbo',
         cylinders: 8,
+        gearCount: 8,
         powerHp: 435,
         tankCapacityL: 78,
         topSpeedCapKmh: 250,
@@ -1912,6 +2121,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'SUV 4×4 Seg. J',
         engineType: 'diesel',
         cylinders: 4,
+        gearCount: 6,
         powerHp: 210,
         tankCapacityL: 65,
         enginePosition: 'front',
@@ -1968,6 +2178,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Monovolume Familiare',
         engineType: 'diesel',
         cylinders: 4,
+        gearCount: 6,
         powerHp: 150,
         tankCapacityL: 60,
         enginePosition: 'front',
@@ -2012,9 +2223,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'monovolume_multipla',
     category: 'reali',
     label: "Fiat Multipla (1ª Serie '98)",
-    subtitle: '105 CV · 4 Cil. Diesel Turbo · FWD · 1.370 kg · 185 mm',
+    subtitle: '105 CV · 4 Cil. Diesel Turbo · 5 Marce · FWD · 1.370 kg',
     badge: 'Icona 1998 · 3.99×1.87 m',
-    specsNote: 'Corta (3.99 m) ma larghissima (1.87 m, carr. 1.54 m), alta 1.67 m, muso a gradino.',
+    specsNote: 'Corta (3.99 m) ma larghissima (1.87 m), 5 marce, solo ABS (no TCS/ESP come la 1ª serie).',
     setup: makeGarageSetup(
       'monovolume_multipla',
       'utilitaria',
@@ -2023,6 +2234,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "Fiat Multipla '98",
         engineType: 'diesel',
         cylinders: 4,
+        gearCount: 5,
         powerHp: 105,
         tankCapacityL: 63,
         enginePosition: 'front',
@@ -2059,6 +2271,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
           damperMult: 0.95,
           antiRollBarMult: 0.90,
         },
+        aids: { abs: true, tcs: false, esp: false },
       },
       1370
     ),
@@ -2067,9 +2280,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'sportiva_rwd',
     category: 'reali',
     label: 'Seg. S — Coupé Sportiva',
-    subtitle: '450 CV · 6 Cil. Centrale · RWD + LSD · 1.410 kg · 275 mm',
+    subtitle: '450 CV · 6 Cil. Centrale · 7 Marce DCT · RWD + LSD · 1.410 kg',
     badge: 'Segmento S · 4.43 m',
-    specsNote: 'Alta 1.29 m, passo 2.55 m, carr. 1.66 m, Aero Medio e bilanciamento sportivo.',
+    specsNote: 'Alta 1.29 m, passo 2.55 m, carr. 1.66 m, cambio doppia frizione 7 marce e Aero Medio.',
     setup: makeGarageSetup(
       'sportiva_rwd',
       'sportiva',
@@ -2078,8 +2291,10 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Coupé Sportiva Seg. S',
         engineType: 'petrol',
         cylinders: 6,
+        gearCount: 7,
         powerHp: 450,
         tankCapacityL: 64,
+        finalDriveMult: 1.18,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -2140,6 +2355,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Furgone Lavoro Medio',
         engineType: 'diesel',
         cylinders: 4,
+        gearCount: 6,
         powerHp: 140,
         tankCapacityL: 90,
         enginePosition: 'front',
@@ -2196,6 +2412,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Camper Medio <6m',
         engineType: 'diesel',
         cylinders: 4,
+        gearCount: 6,
         powerHp: 160,
         tankCapacityL: 95,
         enginePosition: 'front',
@@ -2241,9 +2458,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'camion_autocarro',
     category: 'reali',
     label: 'Camion Trasporto 6×2 (Rigido 3 Assi)',
-    subtitle: '380 CV · 6 Cil. Diesel · RWD · 6.500 kg · Freni Aria',
+    subtitle: '380 CV · 6 Cil. Diesel · 8 Marce · RWD · 6.500 kg',
     badge: 'Rigido 6×2 · 7.60 m',
-    specsNote: 'Muso piatto (cofano 0 m), passo 4.40 m, carr. 1.96 m, alto 3.35 m, 3 assi.',
+    specsNote: 'Muso piatto, passo 4.40 m, carr. 1.96 m, cambio 8 marce, 3 assi e freni aria.',
     setup: makeGarageSetup(
       'camion_autocarro',
       'camion',
@@ -2253,6 +2470,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         axleCount: 3,
         engineType: 'diesel',
         cylinders: 6,
+        gearCount: 8,
         powerHp: 380,
         tankCapacityL: 220,
         enginePosition: 'front',
@@ -2310,6 +2528,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         presetId: 'custom',
         customName: 'Minicar EV 2 Posti',
         engineType: 'electric',
+        gearCount: 1,
         powerHp: 8,
         batteryCapacityKwh: 5.5,
         topSpeedCapKmh: 50,
@@ -2355,6 +2574,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
           autoBias: true,
           engineBrakingMult: 1.15,
         },
+        aids: { abs: false, tcs: false, esp: false },
       },
       485
     ),
@@ -2373,6 +2593,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         presetId: 'custom',
         customName: 'City Car EV',
         engineType: 'electric',
+        gearCount: 1,
         powerHp: 118,
         batteryCapacityKwh: 42,
         topSpeedCapKmh: 150,
@@ -2429,6 +2650,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         presetId: 'custom',
         customName: 'Berlina Media EV',
         engineType: 'electric',
+        gearCount: 1,
         powerHp: 283,
         batteryCapacityKwh: 75,
         enginePosition: 'mid',
@@ -2484,6 +2706,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         presetId: 'custom',
         customName: 'SUV Elettrico AWD',
         engineType: 'electric',
+        gearCount: 1,
         powerHp: 350,
         batteryCapacityKwh: 75,
         enginePosition: 'mid',
@@ -2539,6 +2762,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         presetId: 'custom',
         customName: 'Formula E Gen1',
         engineType: 'electric',
+        gearCount: 1,
         powerHp: 272,
         batteryCapacityKwh: 28,
         topSpeedCapKmh: 225,
@@ -2601,6 +2825,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         presetId: 'custom',
         customName: 'Formula E Gen2',
         engineType: 'electric',
+        gearCount: 1,
         powerHp: 340,
         batteryCapacityKwh: 54,
         finalDriveMult: 0.88,
@@ -2664,6 +2889,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         presetId: 'custom',
         customName: 'Formula E Gen3 Evo',
         engineType: 'electric',
+        gearCount: 1,
         powerHp: 476,
         batteryCapacityKwh: 47,
         finalDriveMult: 0.76,
@@ -2714,14 +2940,81 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     ),
   },
 
-  // ================= 3. AUTO D'EPOCA — F1 STORICHE '50–'00 (6 VEICOLI) =================
+  // ================= 3. AUTO D'EPOCA (7 VEICOLI) =================
+  {
+    id: 'fiat_500_epoca_70',
+    category: 'epoca',
+    label: "Fiat 500 Originale (Anni '70)",
+    subtitle: '18 CV · Bicilindrico Post. · 4 Marce · RWD · 520 kg',
+    badge: "Icona '70 · 2.97 m · ~95 km/h",
+    specsNote: 'Passo 1.84 m, carr. 1.13 m, gomme 125 R12, serbatoio 21 L, motore posteriore e zero aiuti.',
+    setup: makeGarageSetup(
+      'fiat_500_epoca_70',
+      'utilitaria',
+      {
+        presetId: 'custom',
+        customName: "Fiat 500 Originale '70",
+        engineType: 'petrol',
+        cylinders: 2,
+        gearCount: 4,
+        powerHp: 18,
+        tankCapacityL: 21,
+        redlineRpmOverride: 4800,
+        finalDriveMult: 1.68,
+        enginePosition: 'rear',
+        drivetrain: 'RWD',
+        differentialType: 'open',
+        tireCompound: 'street',
+        tireWidth: 'narrow',
+        aeroLevel: 'none',
+        dimensions: {
+          trackWidthM: 1.13,
+          bodyHeightScale: 0.96,
+          wheelbaseM: 1.84,
+          groundClearanceM: 0.145,
+          wheelDiameterM: 0.51,
+          tireProfilePct: 75,
+          tireSectionWidthMm: 125,
+        },
+        bodyShape: {
+          bodyVariant: 'standard',
+          hoodWidthRatio: 0.92,
+          hoodHeightM: 0.24,
+          hoodLengthM: 0.68,
+          cabinWidthRatio: 0.92,
+          cabinHeightM: 0.58,
+          cabinLengthM: 1.56,
+          rearWidthRatio: 0.90,
+          rearHeightM: 0.38,
+          rearLengthM: 0.73,
+          windshieldRake: 0.36,
+          paintColor: '#2d6da8',
+        },
+        suspension: {
+          rideHeightM: 0.38,
+          springStiffnessMult: 0.78,
+          damperMult: 0.76,
+          antiRollBarMult: 0.68,
+        },
+        brakes: {
+          brakeType: 'steel',
+          discDiameterMm: 220,
+          brakeBiasFront: 0.55,
+          autoBias: true,
+          engineBrakingMult: 0.92,
+        },
+        aids: { abs: false, tcs: false, esp: false },
+      },
+      520
+    ),
+  },
   {
     id: 'f1_1950',
     category: 'epoca',
     label: "F1 Anni '50",
-    subtitle: '350 CV · 8 Cil. Anteriore · RWD · 710 kg · Gomme 165 mm',
+    subtitle: '350 CV · 8 Cil. Anteriore · 4 Marce · RWD · 710 kg',
     badge: 'GP 1954 · Zero Aero',
-    specsNote: 'Motore anteriore, ruote strette scoperte, luce 130 mm e zero aiuti elettronici.',
+    specsNote: 'Motore anteriore, cambio 4 marce, ruote strette 165 mm e zero aiuti elettronici.',
     setup: makeGarageSetup(
       'f1_1950',
       'sportiva',
@@ -2730,8 +3023,11 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "F1 Anni '50",
         engineType: 'petrol',
         cylinders: 8,
+        gearCount: 4,
         powerHp: 350,
         tankCapacityL: 120,
+        redlineRpmOverride: 7000,
+        finalDriveMult: 0.96,
         enginePosition: 'front',
         drivetrain: 'RWD',
         differentialType: 'open',
@@ -2783,9 +3079,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'f1_1960',
     category: 'epoca',
     label: "F1 Anni '60",
-    subtitle: '400 CV · V8 Centrale · RWD · 500 kg · Slick 205 mm',
-    badge: 'GP 1967 · 500 kg',
-    specsNote: 'Rivoluzione motore centrale "sigaro", carr. 1.55 m, passo 2.40 m, luce 100 mm.',
+    subtitle: '400 CV · V8 Centrale · 4 Marce · RWD · Slick 205 mm',
+    badge: 'GP 1967 · 4 Marce',
+    specsNote: 'Motore centrale "sigaro", cambio 4 marce, carr. 1.55 m, passo 2.40 m, luce 100 mm.',
     setup: makeGarageSetup(
       'f1_1960',
       'sportiva',
@@ -2794,8 +3090,11 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "F1 Anni '60",
         engineType: 'petrol',
         cylinders: 8,
+        gearCount: 4,
         powerHp: 400,
         tankCapacityL: 110,
+        redlineRpmOverride: 8800,
+        finalDriveMult: 0.88,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -2846,9 +3145,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'f1_1970',
     category: 'epoca',
     label: "F1 Anni '70",
-    subtitle: '495 CV · V12 Aspirato · RWD · 585 kg · Slick 335 mm',
-    badge: 'GP 1976 · Aero Alto',
-    specsNote: 'Gomme posteriori larghissime 335 mm, carr. 1.78 m, prime grandi ali.',
+    subtitle: '495 CV · V12 Aspirato · 5 Marce · RWD · Slick 335 mm',
+    badge: 'GP 1976 · 5 Marce',
+    specsNote: 'Gomme posteriori larghissime 335 mm, cambio 5 marce, carr. 1.78 m, prime grandi ali.',
     setup: makeGarageSetup(
       'f1_1970',
       'sportiva',
@@ -2857,8 +3156,10 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "F1 Anni '70",
         engineType: 'petrol',
         cylinders: 12,
+        gearCount: 5,
         powerHp: 495,
         tankCapacityL: 130,
+        redlineRpmOverride: 10500,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -2909,9 +3210,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'f1_1980_turbo',
     category: 'epoca',
     label: "F1 Anni '80 (Era Turbo)",
-    subtitle: '950 CV · Benzina Turbo (Lag!) · RWD · 540 kg · 345 mm',
-    badge: 'Turbo 1986 · 540 kg',
-    specsNote: 'Forte turbo lag seguita da spinta brutale, Aero Estremo, carr. 1.85 m, luce 45 mm.',
+    subtitle: '950 CV · 4 Cil. Turbo (Lag!) · 6 Marce · RWD · 345 mm',
+    badge: 'Turbo 1986 · 6 Marce',
+    specsNote: 'Forte turbo lag seguita da spinta brutale, cambio 6 marce, Aero Estremo, luce 45 mm.',
     setup: makeGarageSetup(
       'f1_1980_turbo',
       'sportiva',
@@ -2920,6 +3221,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "F1 Anni '80 Turbo",
         engineType: 'petrol_turbo',
         cylinders: 4,
+        gearCount: 6,
         powerHp: 950,
         tankCapacityL: 140,
         redlineRpmOverride: 11500,
@@ -2975,9 +3277,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'f1_1990_v10',
     category: 'epoca',
     label: "F1 Anni '90 (Era V10)",
-    subtitle: '760 CV · V10 Aspirato · RWD · 595 kg · Aero Estremo',
-    badge: 'V10 1995 · 595 kg',
-    specsNote: 'Carr. 1.78 m, passo 2.95 m, luce 35 mm, gomme Slick 335 mm e zero controlli.',
+    subtitle: '760 CV · V10/V12 Aspirato · 7 Marce · RWD · Aero Estremo',
+    badge: 'GP 1995 · 7 Marce',
+    specsNote: 'Carr. 1.78 m, passo 2.95 m, cambio 7 marce, luce 35 mm, Slick 335 mm e zero controlli.',
     setup: makeGarageSetup(
       'f1_1990_v10',
       'sportiva',
@@ -2986,10 +3288,11 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "F1 Anni '90 V10",
         engineType: 'petrol',
         cylinders: 12,
+        gearCount: 7,
         powerHp: 760,
         tankCapacityL: 120,
         redlineRpmOverride: 16500,
-        finalDriveMult: 0.94,
+        finalDriveMult: 1.02,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -3040,9 +3343,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'f1_2000_v10',
     category: 'epoca',
     label: "F1 Anni '00 (V10 20k RPM)",
-    subtitle: '920 CV · 20.000 RPM · RWD · 605 kg · Aero Formula',
-    badge: 'V10 2004 · 20k RPM',
-    specsNote: 'Carr. 1.62 m, passo 3.10 m, luce 25 mm, oltre 900 CV aspirati a 20.000 giri!',
+    subtitle: '920 CV · 20.000 RPM · 7 Marce · RWD · Aero Formula',
+    badge: 'V10 2004 · 7 Marce',
+    specsNote: 'Carr. 1.62 m, passo 3.10 m, cambio 7 marce, oltre 900 CV aspirati a 20.000 giri!',
     setup: makeGarageSetup(
       'f1_2000_v10',
       'sportiva',
@@ -3051,10 +3354,11 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "F1 '00 V10 20k",
         engineType: 'petrol',
         cylinders: 12,
+        gearCount: 7,
         powerHp: 920,
         tankCapacityL: 110,
         redlineRpmOverride: 20000,
-        finalDriveMult: 0.92,
+        finalDriveMult: 0.99,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -3107,9 +3411,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'f1_2010_hybrid',
     category: 'prototipi',
     label: "F1 Anni '10 (Ibrida)",
-    subtitle: '950 CV · V6 Turbo · RWD · 715 kg · Aero Formula',
-    badge: 'F1 Ibrida · 3.52 m',
-    specsNote: 'Passo lungo 3.52 m, carr. 1.78 m, luce 22 mm, Slick 345 mm.',
+    subtitle: '950 CV · V6 Turbo · 8 Marce · RWD · 715 kg',
+    badge: 'F1 Ibrida · 8 Marce',
+    specsNote: 'Passo lungo 3.52 m, cambio 8 marce, carr. 1.78 m, luce 22 mm, zero aiuti elettronici.',
     setup: makeGarageSetup(
       'f1_2010_hybrid',
       'sportiva',
@@ -3118,10 +3422,11 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "F1 Anni '10 Ibrida",
         engineType: 'petrol_turbo',
         cylinders: 6,
+        gearCount: 8,
         powerHp: 950,
         tankCapacityL: 105,
         redlineRpmOverride: 15000,
-        finalDriveMult: 0.94,
+        finalDriveMult: 1.04,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -3163,6 +3468,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
           autoBias: true,
           engineBrakingMult: 1.35,
         },
+        aids: { abs: false, tcs: false, esp: false },
       },
       715
     ),
@@ -3171,9 +3477,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'formula_uno_gp',
     category: 'prototipi',
     label: "F1 Anni '20 (Ground Effect)",
-    subtitle: '1.020 CV · Turbo · RWD · 798 kg · Carboceramici',
-    badge: 'Ground Effect · 340+ km/h',
-    specsNote: 'Passo 3.60 m, carr. 1.82 m, luce 20 mm, effetto suolo con heave packer.',
+    subtitle: '1.020 CV · V6 Turbo · 8 Marce · RWD · 798 kg',
+    badge: 'Ground Effect · 8 Marce',
+    specsNote: 'Passo 3.60 m, cambio 8 marce, carr. 1.82 m, effetto suolo e zero aiuti elettronici.',
     setup: makeGarageSetup(
       'formula_uno_gp',
       'sportiva',
@@ -3182,10 +3488,11 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: "F1 Anni '20 Ground Effect",
         engineType: 'petrol_turbo',
         cylinders: 6,
+        gearCount: 8,
         powerHp: 1020,
         tankCapacityL: 110,
         redlineRpmOverride: 15000,
-        finalDriveMult: 0.94,
+        finalDriveMult: 1.09,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -3228,6 +3535,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
           autoBias: true,
           engineBrakingMult: 1.35,
         },
+        aids: { abs: false, tcs: false, esp: false },
       },
       798
     ),
@@ -3236,9 +3544,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'auto_gt3',
     category: 'prototipi',
     label: 'Auto GT3',
-    subtitle: '560 CV · V8 · RWD · 1.280 kg · ABS+TCS da gara',
-    badge: 'GT3 · Slick 305 mm',
-    specsNote: 'Carr. 1.80 m, passo 2.70 m, luce 70 mm, Aero Estremo e controlli corsa.',
+    subtitle: '560 CV · V8 · 6 Marce · RWD · 1.280 kg · ABS+TCS',
+    badge: 'GT3 · 6 Marce',
+    specsNote: 'Carr. 1.80 m, passo 2.70 m, sequenziale 6 marce, Aero Estremo e controlli corsa.',
     setup: makeGarageSetup(
       'auto_gt3',
       'sportiva',
@@ -3247,8 +3555,10 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Auto GT3',
         engineType: 'petrol',
         cylinders: 8,
+        gearCount: 6,
         powerHp: 560,
         tankCapacityL: 95,
+        finalDriveMult: 1.19,
         enginePosition: 'mid',
         drivetrain: 'RWD',
         differentialType: 'lsd',
@@ -3300,9 +3610,9 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
     id: 'lemans_hypercar_lmh',
     category: 'prototipi',
     label: 'Le Mans Hypercar (LMH)',
-    subtitle: '680 CV · Centrale · AWD · 1.030 kg · >330 km/h',
-    badge: 'LMH · Aero Formula',
-    specsNote: 'Carr. 1.82 m, passo 3.15 m, luce 45 mm, Slick 325 mm e stabilità endurance.',
+    subtitle: '680 CV · V6 Turbo · 7 Marce · AWD · 1.030 kg',
+    badge: 'LMH · 7 Marce',
+    specsNote: 'Carr. 1.82 m, passo 3.15 m, sequenziale 7 marce, TCS attivo (no ABS da regolamento).',
     setup: makeGarageSetup(
       'lemans_hypercar_lmh',
       'sportiva',
@@ -3311,9 +3621,10 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Le Mans Hypercar LMH',
         engineType: 'petrol_turbo',
         cylinders: 6,
+        gearCount: 7,
         powerHp: 680,
         tankCapacityL: 90,
-        finalDriveMult: 0.86,
+        finalDriveMult: 0.96,
         enginePosition: 'mid',
         drivetrain: 'AWD',
         differentialType: 'lsd',
@@ -3356,6 +3667,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
           autoBias: true,
           engineBrakingMult: 1.25,
         },
+        aids: { abs: false, tcs: true, esp: false },
       },
       1030
     ),
@@ -3377,6 +3689,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Minicar V8 Drift',
         engineType: 'petrol',
         cylinders: 8,
+        gearCount: 6,
         powerHp: 350,
         tankCapacityL: 40,
         enginePosition: 'front',
@@ -3440,6 +3753,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Multipla Time-Attack',
         engineType: 'petrol_turbo',
         cylinders: 4,
+        gearCount: 6,
         powerHp: 420,
         tankCapacityL: 55,
         enginePosition: 'front',
@@ -3503,6 +3817,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         customName: 'Camper Circuito 600 CV',
         engineType: 'petrol',
         cylinders: 8,
+        gearCount: 6,
         powerHp: 600,
         tankCapacityL: 90,
         finalDriveMult: 0.74,
@@ -3568,6 +3883,7 @@ export const GARAGE_CATALOG: GaragePresetSpec[] = [
         axleCount: 2,
         engineType: 'diesel',
         cylinders: 8,
+        gearCount: 8,
         powerHp: 850,
         tankCapacityL: 240,
         finalDriveMult: 0.62,
@@ -4091,9 +4407,9 @@ export function computeVehicleEngineeringEstimate(
   const aeroTopSpeedKmh = Math.round(vLow * 3.6);
   // Respect gearing rev-limit cap & optional quadricycle/electronic speed limiter
   const pt = resolveEffectivePowertrain(setup);
-  const topGearRatio = Math.abs(
-    engine.singleSpeed ? engine.gearRatios[1] : engine.gearRatios[6]
-  );
+  const topGearIdx = resolveGearCount(setup);
+  const gearRatios = getGearRatiosForSetup(setup);
+  const topGearRatio = Math.abs(gearRatios[topGearIdx] ?? gearRatios[1]);
   const maxWheelOmega =
     ((pt.redlineRpm * 2 * Math.PI) / 60) / (topGearRatio * pt.effectiveFinalDrive);
   const gearingTopSpeedKmh = Math.round(maxWheelOmega * wheelRadiusM * 3.6);

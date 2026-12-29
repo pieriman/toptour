@@ -6,6 +6,7 @@ import {
   getTireThermalState,
   getWindVelocityWorldXZ,
   resolveEffectiveTerrainSample,
+  stepTireSurfaceTempC,
   stepTireTemperature,
   type EnvironmentConfig,
   type TireThermalState,
@@ -47,9 +48,14 @@ import {
   computeStaticSuspensionGeometry,
   computeVehicleEngineeringEstimate,
   getAxleWheelLayoutForSetup,
+  getGearRatiosForSetup,
+  normalizeAidLevel,
   recalculateVehicleSetupMass,
   resolveEffectivePowertrain,
+  resolveFrontRearArbMult,
+  resolveGearCount,
   sectionWidthToTireWidthTier,
+  type AidLevel,
   type AllWheelId,
   type AxleCount,
   type BrakeType,
@@ -128,6 +134,7 @@ export interface WheelTelemetry {
   worldZ: number;
   onRamp: boolean;
   tireTempC: number;
+  tireSurfaceTempC: number;
   thermalState: TireThermalState;
   isBlackIce: boolean;
   slipRatio: number;
@@ -166,7 +173,8 @@ export interface VehicleTelemetry {
   engineStalled: boolean;
   infiniteFuel: boolean;
   electricPowerPct: number; // -35..+100 for Electric kW/% gauge (negative = regen)
-  gear: number; // -1 = R, 0 = N, 1..6 = forward
+  gear: number; // -1 = R, 0 = N, 1..gearCount = forward
+  gearCount: number;
   gearLabel: string;
   shiftMode: ShiftMode;
   steerWheelAngleRad: number;
@@ -202,11 +210,15 @@ export interface VehicleTelemetry {
   handbrakeApplied: boolean;
   wheelRadiusM: number;
   wheelWidthM: number;
+  tireProfilePct: number;
   wheelbaseM: number;
   trackWidthM: number;
   absEnabled: boolean;
   tcsEnabled: boolean;
   espEnabled: boolean;
+  absLevel: AidLevel;
+  tcsLevel: AidLevel;
+  espLevel: AidLevel;
   absActive: boolean;
   tcsActive: boolean;
   espActive: boolean;
@@ -270,6 +282,8 @@ interface WheelRuntime {
   smoothMu: number;
   tempC: number;
   smoothTempC: number;
+  surfaceTempC: number;
+  smoothSurfaceTempC: number;
   prevSurfaceLabel: string;
   prevGroundHeight: number | null;
   lastDefectEventTimeSec: number;
@@ -370,6 +384,7 @@ function cloneSetupNormalized(raw: VehicleSetup): VehicleSetup {
       };
 
   const cylinders: CylinderCount =
+    raw.cylinders === 2 ||
     raw.cylinders === 3 ||
     raw.cylinders === 4 ||
     raw.cylinders === 6 ||
@@ -378,11 +393,14 @@ function cloneSetupNormalized(raw: VehicleSetup): VehicleSetup {
       ? raw.cylinders
       : tpl.defaultCylinders;
 
+  const gearCount = resolveGearCount({ ...raw, engineType: raw.engineType ?? tpl.defaultEngineType });
+
   const normalized: VehicleSetup = {
     ...raw,
     bodyType,
     axleCount,
     cylinders,
+    gearCount,
     tankCapacityL:
       typeof raw.tankCapacityL === 'number' && Number.isFinite(raw.tankCapacityL)
         ? Math.max(12, Math.min(250, raw.tankCapacityL))
@@ -405,7 +423,13 @@ function cloneSetupNormalized(raw: VehicleSetup): VehicleSetup {
     bodyShape: shape,
     suspension: susp,
     brakes,
-    aids: raw.aids ? { ...raw.aids } : { abs: true, tcs: true, esp: true },
+    aids: raw.aids
+      ? {
+          abs: normalizeAidLevel(raw.aids.abs),
+          tcs: normalizeAidLevel(raw.aids.tcs),
+          esp: normalizeAidLevel(raw.aids.esp),
+        }
+      : { abs: 'full', tcs: 'full', esp: 'full' },
   };
 
   // Preserve explicit test overrides on massKg when provided, otherwise keep component mass synced
@@ -446,6 +470,7 @@ function makeInitialWheelTelemetry(cfg: WheelConfig): WheelTelemetry {
     worldZ: cfg.mountLocal.z,
     onRamp: false,
     tireTempC: DEFAULT_ENVIRONMENT_CONFIG.temperatureC,
+    tireSurfaceTempC: DEFAULT_ENVIRONMENT_CONFIG.temperatureC,
     thermalState: getTireThermalState(
       DEFAULT_VEHICLE_SETUP.tireCompound,
       DEFAULT_ENVIRONMENT_CONFIG.temperatureC
@@ -617,7 +642,7 @@ export class VehiclePhysicsEngine {
     const est = computeVehicleEngineeringEstimate(setup);
     this.engineeringEst = est;
     this.wheelbaseM = layout.wheelbaseM;
-    this.trackWidthM = Math.max(1.15, Math.min(2.25, setup.dimensions.trackWidthM));
+    this.trackWidthM = Math.max(1.12, Math.min(2.25, setup.dimensions.trackWidthM));
 
     const susp = setup.suspension;
 
@@ -797,8 +822,9 @@ export class VehiclePhysicsEngine {
     const arbMassScale = Math.pow(massRatio, 0.58);
     const frontArbBase = setup.bodyType === 'sportiva' ? 7200 : 6200;
     const rearArbBase = setup.bodyType === 'sportiva' ? 4300 : 5200;
-    this.arbFrontStiffness = (frontArbBase * setup.suspension.antiRollBarMult * arbMassScale) / frontAxles;
-    this.arbRearStiffness = (rearArbBase * setup.suspension.antiRollBarMult * arbMassScale) / rearAxles;
+    const arbSplit = resolveFrontRearArbMult(setup.suspension);
+    this.arbFrontStiffness = (frontArbBase * arbSplit.front * arbMassScale) / frontAxles;
+    this.arbRearStiffness = (rearArbBase * arbSplit.rear * arbMassScale) / rearAxles;
 
     this.wheelConfigs = this.buildWheelConfigs(setup);
     for (const id of this.activeWheelIds) {
@@ -826,6 +852,8 @@ export class VehiclePhysicsEngine {
       smoothMu: tel.effectiveMu,
       tempC: DEFAULT_ENVIRONMENT_CONFIG.temperatureC,
       smoothTempC: DEFAULT_ENVIRONMENT_CONFIG.temperatureC,
+      surfaceTempC: DEFAULT_ENVIRONMENT_CONFIG.temperatureC,
+      smoothSurfaceTempC: DEFAULT_ENVIRONMENT_CONFIG.temperatureC,
       prevSurfaceLabel: tel.surfaceLabel,
       prevGroundHeight: null,
       lastDefectEventTimeSec: -10,
@@ -851,8 +879,11 @@ export class VehiclePhysicsEngine {
 
     if (this.vehicleSetup.engineType === 'electric') {
       this.gear = this.gear === -1 ? -1 : 1;
+    } else if (this.gear >= 1) {
+      const maxGear = resolveGearCount(this.vehicleSetup);
+      this.gear = Math.max(1, Math.min(maxGear, this.gear));
     } else if (prevEngineType !== this.vehicleSetup.engineType) {
-      this.gear = Math.max(1, Math.min(6, this.gear === -1 ? 1 : this.gear));
+      this.gear = Math.max(1, Math.min(resolveGearCount(this.vehicleSetup), this.gear === -1 ? 1 : this.gear));
     }
 
     if (!ENGINE_SPECS[this.vehicleSetup.engineType].hasTurbo) {
@@ -913,6 +944,8 @@ export class VehiclePhysicsEngine {
         wr.smoothUtil = wr.telemetry.utilization;
         wr.smoothMu = wr.telemetry.effectiveMu;
         wr.smoothTempC = wr.tempC;
+        wr.surfaceTempC = wr.tempC;
+        wr.smoothSurfaceTempC = wr.tempC;
       }
     }
   }
@@ -956,6 +989,8 @@ export class VehiclePhysicsEngine {
     for (const id of ALL_WHEEL_IDS) {
       this.wheels[id].tempC = tempC;
       this.wheels[id].smoothTempC = tempC;
+      this.wheels[id].surfaceTempC = tempC;
+      this.wheels[id].smoothSurfaceTempC = tempC;
     }
   }
 
@@ -1530,20 +1565,28 @@ export class VehiclePhysicsEngine {
     };
     let tcsCutAny = false;
 
+    const tcsLevel = normalizeAidLevel(setup.aids.tcs);
+    const tcsWetFactor = this.surfaceWetness > 0.25 ? 1 : 0;
+    const tcsSlipThresh = tcsLevel === 'sport' ? 0.18 : tcsWetFactor ? 0.08 : 0.10;
+    const tcsVelThresh = tcsLevel === 'sport' ? 1.65 : tcsWetFactor ? 0.78 : 0.95;
+    const tcsSlipGain = tcsLevel === 'sport' ? 1.45 : 2.35;
+    const tcsVelGain = tcsLevel === 'sport' ? 0.12 : 0.20;
+    const tcsFloor = tcsLevel === 'sport' ? 0.22 : 0.04;
+
     for (const id of this.activeWheelIds) {
       const cfg = this.wheelConfigs[id];
       const wr = this.wheels[id];
       if (cfg.driveShare > 0) {
         drivenOmegaSum += wr.omega * cfg.driveShare;
         drivenWeightSum += cfg.driveShare;
-        if (setup.aids.tcs && this.smoothedThrottle > 0.05 && this.gear >= 1) {
+        if (tcsLevel !== 'off' && this.smoothedThrottle > 0.05 && this.gear >= 1) {
           const slipSpeed = wr.omega * cfg.radius - Math.max(0, forwardSpeedMs);
           const slipEst = slipSpeed / Math.max(4.6, Math.abs(forwardSpeedMs));
-          if (slipEst > 0.10 || slipSpeed > 0.95) {
-            const excessSlip = Math.max(0, slipEst - 0.10);
-            const excessVel = Math.max(0, slipSpeed - 0.95);
-            const cut = Math.min(0.96, excessSlip * 1.95 + excessVel * 0.16);
-            tcsWheelScale[id] = Math.max(0.04, 1 - cut);
+          if (slipEst > tcsSlipThresh || slipSpeed > tcsVelThresh) {
+            const excessSlip = Math.max(0, slipEst - tcsSlipThresh);
+            const excessVel = Math.max(0, slipSpeed - tcsVelThresh);
+            const cut = Math.min(1 - tcsFloor, excessSlip * tcsSlipGain + excessVel * tcsVelGain);
+            tcsWheelScale[id] = Math.max(tcsFloor, 1 - cut);
             if (cut > 0.05) {
               tcsCutAny = true;
             }
@@ -1553,9 +1596,11 @@ export class VehiclePhysicsEngine {
     }
     const drivenAvgOmega = drivenWeightSum > 0 ? drivenOmegaSum / drivenWeightSum : 0;
 
+    const maxGear = resolveGearCount(setup);
+    const activeGearRatios = getGearRatiosForSetup(setup);
     const avgWheelRadius = est.wheelRadiusM;
     const groundWheelOmega = Math.max(0, forwardSpeedMs) / avgWheelRadius;
-    const currentRatio = engineSpec.gearRatios[this.gear] ?? engineSpec.gearRatios[1];
+    const currentRatio = activeGearRatios[this.gear] ?? activeGearRatios[1];
     const shiftCheckRpm =
       groundWheelOmega * (60 / (2 * Math.PI)) * Math.abs(currentRatio) * effectiveFinalDrive;
 
@@ -1565,7 +1610,7 @@ export class VehiclePhysicsEngine {
         if (this.gear === -1 && absSpeedKmh < 18) {
           this.gear = 1;
           this.shiftCooldownTimer = 0.16;
-        } else if (this.gear >= 1 && this.gear < 6) {
+        } else if (this.gear >= 1 && this.gear < maxGear) {
           this.gear += 1;
           this.shiftCutTotal = 0.09;
           this.shiftCutTimer = this.shiftCutTotal;
@@ -1576,7 +1621,7 @@ export class VehiclePhysicsEngine {
           this.gear = -1;
           this.shiftCooldownTimer = 0.16;
         } else if (this.gear > 1) {
-          const prevRatio = Math.abs(engineSpec.gearRatios[this.gear - 1] ?? 1);
+          const prevRatio = Math.abs(activeGearRatios[this.gear - 1] ?? 1);
           const projectedRpm = shiftCheckRpm * (prevRatio / Math.max(0.1, Math.abs(currentRatio)));
           // Protect against catastrophic mechanical overrev (money shift above 108% redline)
           if (projectedRpm <= pt.redlineRpm * 1.08) {
@@ -1638,7 +1683,8 @@ export class VehiclePhysicsEngine {
     };
     let espTorqueScale = 1.0;
 
-    if (setup.aids.esp && absSpeedMs > 4.0 && !input.handbrake && this.gear >= 1) {
+    const espLevel = normalizeAidLevel(setup.aids.esp);
+    if (espLevel !== 'off' && absSpeedMs > 4.0 && !input.handbrake && this.gear >= 1) {
       let muSum = 0;
       let muCount = 0;
       for (const id of this.activeWheelIds) {
@@ -1658,17 +1704,27 @@ export class VehiclePhysicsEngine {
       const yawError = this.angVel.y - desiredYawRate;
       const latSlipAngle = Math.atan2(this._chassisLocalVel.x, Math.max(2.0, Math.abs(forwardSpeedMs)));
 
+      const isSportEsp = espLevel === 'sport';
+      // FULL (TOTALE): intervenes early (~4.5–5.5° slip) for maximum stability
+      // SPORT (MEDIO): permits controlled drift (~8–12°), catches real spinout beyond ~13–14°
+      const yawHardGate = isSportEsp ? 0.24 : 0.135;
+      const yawSoftGate = isSportEsp ? 0.145 : 0.072;
+      const yawSlipGate = isSportEsp ? 0.175 : 0.062; // ~10.0° vs ~3.6°
+      const slipHardGate = isSportEsp ? 0.225 : 0.132; // ~12.9° vs ~7.6°
+      const slipSoftGate = isSportEsp ? 0.18 : 0.088; // ~10.3° vs ~5.0°
+      const understeerGate = isSportEsp ? 0.22 : 0.14;
+
       const excessYawOversteer =
-        (Math.abs(yawError) > 0.14 ||
-          (Math.abs(yawError) > 0.075 && Math.abs(latSlipAngle) > 0.062)) &&
-        (Math.abs(this.angVel.y) > Math.abs(desiredYawRate) + 0.06 ||
+        (Math.abs(yawError) > yawHardGate ||
+          (Math.abs(yawError) > yawSoftGate && Math.abs(latSlipAngle) > yawSlipGate)) &&
+        (Math.abs(this.angVel.y) > Math.abs(desiredYawRate) + (isSportEsp ? 0.09 : 0.06) ||
           (Math.abs(desiredYawRate) > 0.04 &&
             Math.sign(this.angVel.y) !== Math.sign(desiredYawRate)));
       const slipOversteer =
-        Math.abs(latSlipAngle) > 0.135 ||
-        (Math.abs(latSlipAngle) > 0.09 &&
-          (yawError * latSlipAngle > 0.002 ||
-            Math.abs(this.angVel.y) > Math.abs(desiredYawRate) + 0.03));
+        Math.abs(latSlipAngle) > slipHardGate ||
+        (Math.abs(latSlipAngle) > slipSoftGate &&
+          (yawError * latSlipAngle > (isSportEsp ? 0.004 : 0.002) ||
+            Math.abs(this.angVel.y) > Math.abs(desiredYawRate) + (isSportEsp ? 0.06 : 0.03)));
       const isOversteer = excessYawOversteer || slipOversteer;
 
       const understeerGap = Math.abs(desiredYawRate) - Math.abs(this.angVel.y);
@@ -1676,21 +1732,23 @@ export class VehiclePhysicsEngine {
         !isOversteer &&
         Math.abs(desiredYawRate) > 0.18 &&
         Math.abs(centerSteerRad) > 0.045 &&
-        understeerGap > 0.14;
+        understeerGap > understeerGate;
 
       if (isOversteer) {
-        const yawExcessMag = excessYawOversteer ? (Math.abs(yawError) - 0.075) * 3.2 : 0;
-        const slipExcessMag = Math.max(0, Math.abs(latSlipAngle) - 0.09) * 4.5;
+        const yawExcessMag = excessYawOversteer
+          ? Math.max(0, Math.abs(yawError) - yawSoftGate) * (isSportEsp ? 3.5 : 3.2)
+          : 0;
+        const slipExcessMag = Math.max(0, Math.abs(latSlipAngle) - slipSoftGate) * (isSportEsp ? 4.8 : 4.5);
         const mag = Math.min(1, yawExcessMag + slipExcessMag);
         const steerSignSignal = Math.abs(yawError) > 0.03 ? yawError : latSlipAngle;
         const targetWheel: AllWheelId = steerSignSignal >= 0 ? 'FR' : 'FL';
         espBrakeTorqueByWheel[targetWheel] = 3600 * massRatio * mag;
-        espTorqueScale = Math.max(0.15, 1 - mag * 0.85);
+        espTorqueScale = Math.max(isSportEsp ? 0.25 : 0.15, 1 - mag * (isSportEsp ? 0.72 : 0.85));
         if (mag > 0.04) {
           this.espActiveTimer = 0.18;
         }
       } else if (isUndersteer) {
-        const mag = Math.min(1, (understeerGap - 0.14) * 1.65);
+        const mag = Math.min(1, (understeerGap - understeerGate) * 1.65);
         const targetWheel: AllWheelId = desiredYawRate > 0 ? 'RL' : 'RR';
         // Gentle inner-rear trail bias (never locks rear wheel) + modest engine torque lift to weight front axle
         espBrakeTorqueByWheel[targetWheel] = 460 * massRatio * mag;
@@ -1706,7 +1764,7 @@ export class VehiclePhysicsEngine {
     this.engineStalled = !hasFuel;
 
     const activeRatio =
-      (engineSpec.gearRatios[this.gear] ?? engineSpec.gearRatios[1]) * effectiveFinalDrive;
+      (activeGearRatios[this.gear] ?? activeGearRatios[1]) * effectiveFinalDrive;
     const rawEngineRpm = Math.max(
       engineSpec.idleRpm,
       Math.abs(drivenAvgOmega) * (60 / (2 * Math.PI)) * Math.abs(activeRatio)
@@ -1968,15 +2026,19 @@ export class VehiclePhysicsEngine {
       const rawTorqueL = totalAxleDriveTorque * cfgL.driveShare * tcsWheelScale[pair.leftId];
       const rawTorqueR = totalAxleDriveTorque * cfgR.driveShare * tcsWheelScale[pair.rightId];
 
-      // Differential speed-difference lock coupling transfers torque from spinning wheel to planted wheel
+      // Differential speed-difference lock coupling transfers torque from spinning wheel to planted wheel.
+      // Locked 100% spools couple tightly to conquer mud/snow, while resisting tight dry-asphalt hairpin rotation.
       const omegaDiff = wrL.omega - wrR.omega;
-      const diffStiffness = Math.min(75, 34 * cfgL.inertia);
+      const isFullyLocked = lockFactor >= 0.9;
+      const diffStiffness = isFullyLocked
+        ? Math.min(260, 125 * cfgL.inertia)
+        : Math.min(82, 36 * cfgL.inertia);
       const speedCoupleTorque = omegaDiff * diffStiffness * lockFactor;
       const torqueBiasTransfer =
         Math.abs(rawTorqueL + rawTorqueR) *
-        0.44 *
+        (isFullyLocked ? 0.56 : 0.44) *
         lockFactor *
-        Math.max(-1, Math.min(1, omegaDiff / 3.5));
+        Math.max(-1, Math.min(1, omegaDiff / (isFullyLocked ? 2.2 : 3.5)));
 
       const coupledTransfer = speedCoupleTorque + torqueBiasTransfer;
       driveTorqueByWheel[pair.leftId] = rawTorqueL - coupledTransfer;
@@ -2338,7 +2400,7 @@ export class VehiclePhysicsEngine {
       const isWheelBraked = serviceBrake > 0.08 || isHandbrakeWheel;
       const isPunctured = this.damageEnabled && this.puncturedWheels.has(id);
       const commercialGripScale =
-        (setup.bodyType === 'camion' ? 0.79 : setup.bodyType === 'furgone' ? 0.90 : 1.0) *
+        (setup.bodyType === 'camion' ? 0.73 : setup.bodyType === 'furgone' ? 0.89 : 1.0) *
         (isPunctured ? 0.32 : 1.0);
       const tireOut = solveTireForces({
         normalLoadN,
@@ -2350,7 +2412,10 @@ export class VehiclePhysicsEngine {
         tireCompound: setup.tireCompound,
         tireWidth: setup.tireWidth,
         tireSectionWidthMm: setup.dimensions.tireSectionWidthMm,
+        tireProfilePct: setup.dimensions.tireProfilePct,
+        wheelDiameterM: setup.dimensions.wheelDiameterM,
         tireTempC: wr.tempC,
+        tireSurfaceTempC: wr.surfaceTempC,
         isBrakedStatic: Math.abs(wr.omega) < 0.45 && isWheelBraked,
         commercialGripScale,
       });
@@ -2412,8 +2477,9 @@ export class VehiclePhysicsEngine {
         wheelBrakeShare *
         serviceBrake;
 
+      const absLevel = normalizeAidLevel(setup.aids.abs);
       if (
-        setup.aids.abs &&
+        absLevel !== 'off' &&
         serviceBrake > 0.05 &&
         absSpeedMs > 1.8 &&
         !isHandbrakeWheel &&
@@ -2424,12 +2490,17 @@ export class VehiclePhysicsEngine {
         const brakeSlip =
           (travelDir * (wheelLongVel - wheelTrend)) / Math.max(2.4, Math.abs(wheelLongVel));
 
-        if (brakeSlip > 0.12) {
+        const absTriggerSlip = absLevel === 'sport' ? 0.165 : 0.11;
+        const absReleaseSlip = absLevel === 'sport' ? 0.34 : 0.25;
+        const absSlope = absLevel === 'sport' ? 4.2 : 5.4;
+        const absMinMod = absLevel === 'sport' ? 0.24 : 0.16;
+
+        if (brakeSlip > absTriggerSlip) {
           this.absActiveTimer = 0.16;
-          if (brakeSlip > 0.26 || travelDir * wr.omega < 0) {
-            serviceBrakeTorque *= 0.08;
+          if (brakeSlip > absReleaseSlip || travelDir * wr.omega < 0) {
+            serviceBrakeTorque *= absLevel === 'sport' ? 0.14 : 0.08;
           } else {
-            const targetMod = Math.max(0.18, 1 - (brakeSlip - 0.12) * 5.2);
+            const targetMod = Math.max(absMinMod, 1 - (brakeSlip - absTriggerSlip) * absSlope);
             const pulse = 0.78 + 0.22 * Math.sin(this.absPulsePhase * Math.PI * 2);
             serviceBrakeTorque *= Math.min(1, targetMod * pulse);
           }
@@ -2520,6 +2591,15 @@ export class VehiclePhysicsEngine {
         dt,
         carcassFlexPowerW
       );
+      wr.surfaceTempC = stepTireSurfaceTempC(
+        wr.surfaceTempC,
+        wr.tempC,
+        slipPowerW,
+        sample.surface.type === 'dry_asphalt',
+        isWetGround,
+        wheelGroundSpeedMs,
+        dt
+      );
 
       // Add subtle geometric Roll-Center vertical load display shift for outer vs inner wheel realism
       const axleLat = axleLatForceByAxle.get(cfg.axleIndex) ?? 0;
@@ -2536,6 +2616,7 @@ export class VehiclePhysicsEngine {
       wr.smoothUtil += (tireOut.utilization - wr.smoothUtil) * hudSmoothAlpha;
       wr.smoothMu += (tireOut.effectiveMu - wr.smoothMu) * Math.min(1, 12.0 * dt);
       wr.smoothTempC += (wr.tempC - wr.smoothTempC) * Math.min(1, 4.0 * dt);
+      wr.smoothSurfaceTempC += (wr.surfaceTempC - wr.smoothSurfaceTempC) * Math.min(1, 14.0 * dt);
 
       wt.surfaceType = sample.surface.type;
       wt.surfaceLabel = sample.surface.label;
@@ -2561,6 +2642,7 @@ export class VehiclePhysicsEngine {
       wt.worldZ = wheelMountWorlds[id].z;
       wt.onRamp = sample.onRamp;
       wt.tireTempC = Math.round(wr.tempC);
+      wt.tireSurfaceTempC = Math.round(wr.surfaceTempC);
       wt.thermalState = getTireThermalState(setup.tireCompound, wr.tempC);
       wt.isBlackIce = sample.isBlackIce;
       wt.slipRatio = Math.abs(tireOut.slipRatio);
@@ -3108,6 +3190,7 @@ export class VehiclePhysicsEngine {
       infiniteFuel: this.vehicleSetup.infiniteFuel,
       electricPowerPct: Math.round(this.electricPowerPct),
       gear: this.gear,
+      gearCount: resolveGearCount(this.vehicleSetup),
       gearLabel,
       shiftMode: this.vehicleSetup.shiftMode ?? 'standard',
       steerWheelAngleRad: this.steerWheelAngleRad,
@@ -3148,14 +3231,18 @@ export class VehiclePhysicsEngine {
       handbrakeApplied: this.handbrakeApplied,
       wheelRadiusM: this.engineeringEst.wheelRadiusM,
       wheelWidthM: this.engineeringEst.tireWidthM,
+      tireProfilePct: this.vehicleSetup.dimensions.tireProfilePct,
       wheelbaseM: this.wheelbaseM,
       trackWidthM: this.trackWidthM,
-      absEnabled: this.vehicleSetup.aids.abs,
-      tcsEnabled: this.vehicleSetup.aids.tcs,
-      espEnabled: this.vehicleSetup.aids.esp,
-      absActive: this.vehicleSetup.aids.abs && this.absActiveTimer > 0,
-      tcsActive: this.vehicleSetup.aids.tcs && this.tcsActiveTimer > 0,
-      espActive: this.vehicleSetup.aids.esp && this.espActiveTimer > 0,
+      absLevel: normalizeAidLevel(this.vehicleSetup.aids.abs),
+      tcsLevel: normalizeAidLevel(this.vehicleSetup.aids.tcs),
+      espLevel: normalizeAidLevel(this.vehicleSetup.aids.esp),
+      absEnabled: normalizeAidLevel(this.vehicleSetup.aids.abs) !== 'off',
+      tcsEnabled: normalizeAidLevel(this.vehicleSetup.aids.tcs) !== 'off',
+      espEnabled: normalizeAidLevel(this.vehicleSetup.aids.esp) !== 'off',
+      absActive: normalizeAidLevel(this.vehicleSetup.aids.abs) !== 'off' && this.absActiveTimer > 0,
+      tcsActive: normalizeAidLevel(this.vehicleSetup.aids.tcs) !== 'off' && this.tcsActiveTimer > 0,
+      espActive: normalizeAidLevel(this.vehicleSetup.aids.esp) !== 'off' && this.espActiveTimer > 0,
       isOverturned: this.overturnedTimer >= 0.75,
       waterDepthM: Number(this.waterDepthM.toFixed(2)),
       waterSplashIntensity: Number(this.waterSplashIntensity.toFixed(2)),
@@ -3193,6 +3280,7 @@ export class VehiclePhysicsEngine {
         utilization: wr.smoothUtil,
         effectiveMu: wr.smoothMu,
         tireTempC: tempC,
+        tireSurfaceTempC: Math.round(wr.smoothSurfaceTempC),
         thermalState: getTireThermalState(this.vehicleSetup.tireCompound, wr.smoothTempC),
       };
     };

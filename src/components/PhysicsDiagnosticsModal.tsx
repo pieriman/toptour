@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import type { SavedCustomVehicle } from '../physics/customVehicleStorage';
 import {
+  AB_COHERENCE_SPECS,
   PHYSICS_DIAGNOSTIC_SPECS,
+  runAbCoherenceSuite,
   runPhysicsDiagnosticSuite,
   runVehicleTrackBenchTest,
   type PhysicsDiagnosticResult,
@@ -32,7 +34,7 @@ interface PhysicsDiagnosticsModalProps {
   savedVehicles?: SavedCustomVehicle[];
 }
 
-type BenchTab = 'factory' | 'vehicle';
+type BenchTab = 'factory' | 'ab' | 'vehicle';
 
 export function PhysicsDiagnosticsModal({
   open,
@@ -45,6 +47,11 @@ export function PhysicsDiagnosticsModal({
   const [progress, setProgress] = useState(0);
   const [resultsById, setResultsById] = useState<Record<string, PhysicsDiagnosticResult>>({});
 
+  // A/B Coherence tests state (v2.12.0)
+  const [abRunning, setAbRunning] = useState(false);
+  const [abProgress, setAbProgress] = useState(0);
+  const [abResultsById, setAbResultsById] = useState<Record<string, PhysicsDiagnosticResult>>({});
+
   // Selected Vehicle Dyno / Track Bench state
   const [selectedSourceKey, setSelectedSourceKey] = useState<string>('active_setup');
   const [vehicleRunning, setVehicleRunning] = useState(false);
@@ -53,13 +60,13 @@ export function PhysicsDiagnosticsModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !running && !vehicleRunning) {
+      if (e.key === 'Escape' && !running && !abRunning && !vehicleRunning) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, running, vehicleRunning, onClose]);
+  }, [open, running, abRunning, vehicleRunning, onClose]);
 
   const resolvedSelectedSetup = useMemo<VehicleSetup>(() => {
     if (selectedSourceKey === 'active_setup') {
@@ -111,12 +118,37 @@ export function PhysicsDiagnosticsModal({
     }, 0);
   };
 
+  const handleRunAbSuite = async () => {
+    if (abRunning) return;
+    setAbRunning(true);
+    setAbProgress(0);
+    setAbResultsById({});
+    try {
+      await runAbCoherenceSuite((completed, _total, latest) => {
+        setAbProgress(completed);
+        setAbResultsById((prev) => ({
+          ...prev,
+          [latest.id]: latest,
+        }));
+      });
+    } finally {
+      setAbRunning(false);
+    }
+  };
+
   const completedList = PHYSICS_DIAGNOSTIC_SPECS.map((s) => resultsById[s.id]).filter(
     (r): r is PhysicsDiagnosticResult => Boolean(r)
   );
   const passedCount = completedList.filter((r) => r.passed).length;
   const failedCount = completedList.filter((r) => !r.passed).length;
   const totalDurationMs = completedList.reduce((sum, r) => sum + r.durationMs, 0);
+
+  const abCompletedList = AB_COHERENCE_SPECS.map((s) => abResultsById[s.id]).filter(
+    (r): r is PhysicsDiagnosticResult => Boolean(r)
+  );
+  const abPassedCount = abCompletedList.filter((r) => r.passed).length;
+  const abFailedCount = abCompletedList.filter((r) => !r.passed).length;
+  const abTotalDurationMs = abCompletedList.reduce((sum, r) => sum + r.durationMs, 0);
 
   return (
     <div
@@ -172,6 +204,31 @@ export function PhysicsDiagnosticsModal({
                       : 'Avvia 12 Test'}
                 </span>
               </button>
+            ) : activeTab === 'ab' ? (
+              <button
+                type="button"
+                data-testid="ab-bench-run-btn"
+                disabled={abRunning}
+                onClick={handleRunAbSuite}
+                className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg font-display font-bold text-xs sm:text-sm whitespace-nowrap shrink-0 transition-colors ${
+                  abRunning
+                    ? 'bg-slate-700 text-slate-300 cursor-wait'
+                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer shadow-sm'
+                }`}
+              >
+                {abCompletedList.length > 0 && !abRunning ? (
+                  <RotateCcw className="w-4 h-4" />
+                ) : (
+                  <Play className="w-4 h-4 fill-current" />
+                )}
+                <span>
+                  {abRunning
+                    ? `Test A/B (${abProgress}/${AB_COHERENCE_SPECS.length})...`
+                    : abCompletedList.length > 0
+                      ? 'Ripeti 7 Test A/B'
+                      : 'Avvia 7 Test A/B'}
+                </span>
+              </button>
             ) : (
               <button
                 type="button"
@@ -192,7 +249,7 @@ export function PhysicsDiagnosticsModal({
             <button
               type="button"
               data-testid="physics-bench-close-btn"
-              disabled={running || vehicleRunning}
+              disabled={running || abRunning || vehicleRunning}
               onClick={onClose}
               aria-label="Chiudi Banco Prova Fisica"
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
@@ -223,6 +280,22 @@ export function PhysicsDiagnosticsModal({
           >
             <FlaskConical className="w-3.5 h-3.5" />
             <span>{PHYSICS_DIAGNOSTIC_SPECS.length} Test di Fabbrica (Motore Fisico)</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'ab'}
+            data-testid="bench-tab-ab"
+            onClick={() => setActiveTab('ab')}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              activeTab === 'ab'
+                ? 'bg-amber-400 text-slate-950 shadow-sm'
+                : 'bg-slate-900 text-slate-300 border border-slate-700/70 hover:bg-slate-800'
+            }`}
+          >
+            <Gauge className="w-3.5 h-3.5" />
+            <span>Test Coerenza Parametri (A/B) · {AB_COHERENCE_SPECS.length}</span>
           </button>
 
           <button
@@ -344,6 +417,94 @@ export function PhysicsDiagnosticsModal({
                               <span className="font-mono text-slate-500">
                                 {isNextRunning ? 'RUN' : 'ATTESA'}
                               </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        ) : activeTab === 'ab' ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-2 bg-[#0f1623] border-b border-slate-800 text-xs">
+              <div className="flex items-center gap-4 font-mono tabular-nums text-slate-300">
+                <span>
+                  Eseguiti:{' '}
+                  <strong className="text-white">
+                    {abCompletedList.length}/{AB_COHERENCE_SPECS.length}
+                  </strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-emerald-400">
+                  Superati: <strong>{abPassedCount}</strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className={abFailedCount > 0 ? 'text-rose-400' : 'text-slate-400'}>
+                  Falliti: <strong>{abFailedCount}</strong>
+                </span>
+              </div>
+              <div className="font-mono tabular-nums text-slate-400">
+                {abCompletedList.length > 0
+                  ? `Tempo totale A/B: ${abTotalDurationMs.toFixed(0)} ms`
+                  : 'Premi "Avvia 7 Test A/B" per verificare ogni leva fisica'}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-3">
+              <div className="border border-slate-800 rounded-lg overflow-x-auto">
+                <table className="w-full min-w-[660px] table-fixed text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#111827] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                      <th className="py-2 px-3 w-11 font-semibold">#</th>
+                      <th className="py-2 px-3 w-[34%] font-semibold">Confronto A/B</th>
+                      <th className="py-2 px-3 w-[30%] font-semibold">Valori Misurati</th>
+                      <th className="py-2 px-3 w-[23%] font-semibold">Direzione Attesa</th>
+                      <th className="py-2 px-3 w-24 text-right font-semibold">Esito</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80 text-xs">
+                    {AB_COHERENCE_SPECS.map((spec) => {
+                      const res = abResultsById[spec.id];
+                      const isNextRunning = abRunning && abProgress + 1 === spec.order;
+                      return (
+                        <tr key={spec.id} data-testid={`ab-row-${spec.id}`} className="bg-[#0b0f17] hover:bg-[#111827]/70 transition-colors">
+                          <td className="py-2 px-3 font-mono tabular-nums text-slate-500 align-top">
+                            {String(spec.order).padStart(2, '0')}
+                          </td>
+                          <td className="py-2 px-3 align-top">
+                            <div className="font-semibold text-slate-100 leading-snug">{spec.title}</div>
+                            <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{spec.condition}</div>
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums align-top text-slate-200 break-words leading-snug">
+                            {res ? (
+                              <span className="text-white font-semibold">{res.measuredValue}</span>
+                            ) : isNextRunning ? (
+                              <span className="text-amber-300">Calcolo...</span>
+                            ) : (
+                              <span className="text-slate-600">—</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums align-top text-slate-300 break-words leading-snug">
+                            {spec.expectedRange}
+                          </td>
+                          <td className="py-2 px-3 align-top text-right whitespace-nowrap">
+                            {res ? (
+                              res.passed ? (
+                                <span data-testid={`ab-status-${spec.id}`} className="inline-flex items-center justify-end gap-1 font-mono font-bold text-emerald-400">
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  PASS
+                                </span>
+                              ) : (
+                                <span data-testid={`ab-status-${spec.id}`} className="inline-flex items-center justify-end gap-1 font-mono font-bold text-rose-400">
+                                  <XCircle className="w-3.5 h-3.5 shrink-0" />
+                                  FAIL
+                                </span>
+                              )
+                            ) : (
+                              <span className="font-mono text-slate-500">{isNextRunning ? 'RUN' : 'ATTESA'}</span>
                             )}
                           </td>
                         </tr>

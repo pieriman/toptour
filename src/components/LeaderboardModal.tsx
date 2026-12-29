@@ -23,6 +23,7 @@ import {
   type CustomTrack,
 } from '../tracks/trackModel';
 import type { RealWorldTrackProxy } from '../realMaps/realTrackNavModel';
+import { normalizeAidLevel } from '../physics/vehicleConfig';
 
 interface LeaderboardModalProps {
   open: boolean;
@@ -311,12 +312,15 @@ export function LeaderboardModal({
                       const gapFromBest =
                         bestLapSec !== null && idx > 0 ? entry.bestLapSec - bestLapSec : 0;
                       const specs = entry.techSpecs;
-                      const activeAidsList = [
-                        specs.aids.abs ? 'ABS' : null,
-                        specs.aids.tcs ? 'TCS' : null,
-                        specs.aids.esp ? 'ESP' : null,
-                      ]
-                        .filter(Boolean)
+                      const activeAidsList = (
+                        [
+                          ['ABS', normalizeAidLevel(specs.aids.abs)],
+                          ['TCS', normalizeAidLevel(specs.aids.tcs)],
+                          ['ESP', normalizeAidLevel(specs.aids.esp)],
+                        ] as const
+                      )
+                        .filter(([, lvl]) => lvl !== 'off')
+                        .map(([name, lvl]) => (lvl === 'sport' ? `${name}:MED` : name))
                         .join(' · ');
 
                       return (

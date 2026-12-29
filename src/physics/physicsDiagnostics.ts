@@ -9,6 +9,7 @@ import {
   type EngineType,
   type VehicleSetup,
 } from './vehicleConfig';
+import { computeTireReferenceLoadN, solveTireForces } from './tireModel';
 import { VehiclePhysicsEngine } from './vehiclePhysics';
 
 export type DiagnosticStatus = 'pending' | 'running' | 'pass' | 'fail';
@@ -1064,4 +1065,419 @@ export function runVehicleTrackBenchTest(setup: VehicleSetup): VehicleTrackBench
     durationMs: performance.now() - t0,
   };
 }
+
+export const AB_COHERENCE_SPECS: PhysicsDiagnosticSpec[] = [
+  {
+    id: 'ab_sidewall',
+    order: 1,
+    title: 'Spalla Bassa vs Alta (35% vs 70%)',
+    condition: 'Stessa auto e carico (3.600 N) a 3.5° di deriva su asciutto: 35% vs 70%',
+    expectedRange: 'Fy(35%) > Fy(70%)',
+  },
+  {
+    id: 'ab_load_fz0',
+    order: 2,
+    title: 'Carico/Peso (Fiat 500 520 kg vs Camion 6.500 kg) & Fz0',
+    condition: 'Scala dimensionale Fz0 + frenata reale 100→0 su asfalto asciutto',
+    expectedRange: 'Fz0 500 < Camion · 500 < Camion (m)',
+  },
+  {
+    id: 'ab_arb_tlltd',
+    order: 3,
+    title: 'ARB Anteriore vs Posteriore (TLLTD)',
+    condition: 'Stessa curva @ 86 km/h: solo ARB ant rigida (2.5×) vs solo ARB post rigida (2.5×)',
+    expectedRange: 'Yaw(ARB post) > Yaw(ARB ant)',
+  },
+  {
+    id: 'ab_diff',
+    order: 4,
+    title: 'Differenziale Aperto vs Bloccato (fondo misto)',
+    condition: 'Partenza split-μ (SX asciutto / DX ghiaccio) per 2.0 s',
+    expectedRange: 'ΔSlit Bloccato < Aperto & più vel.',
+  },
+  {
+    id: 'ab_aids_3level',
+    order: 5,
+    title: 'Aiuti OFF vs MEDIO vs TOTALE (3 livelli)',
+    condition: 'Sovrasterzo in curva veloce a gas aperto su RWD sportiva',
+    expectedRange: 'Deriva TOTALE < MEDIO < OFF',
+  },
+  {
+    id: 'ab_trail_braking',
+    order: 6,
+    title: 'Trail Braking / Lift-Off in curva',
+    condition: 'Ingresso curva @ 88 km/h: rilascio/frenata 25% vs gas pieno 100%',
+    expectedRange: 'Yaw(Trail/Lift) > Yaw(Gas 100%)',
+  },
+  {
+    id: 'ab_smoke_squeal',
+    order: 7,
+    title: 'Fumo (tireSurfaceTempC) & Stridio',
+    condition: 'Curva pulita vs sgommata asciutta (carcassa 55°C) vs bagnato',
+    expectedRange: 'Pulita = 0 · Asciutto > 0 · Bagnato = 0',
+  },
+];
+
+function runAbTestById(id: string): PhysicsDiagnosticResult {
+  const spec = AB_COHERENCE_SPECS.find((s) => s.id === id)!;
+  const t0 = performance.now();
+
+  switch (id) {
+    case 'ab_sidewall': {
+      const dry = SURFACE_CATALOG.dry_asphalt.levels[2];
+      const latVel = 20 * Math.tan((3.5 * Math.PI) / 180);
+      const lowProf = solveTireForces({
+        normalLoadN: 3600,
+        longitudinalVelMs: 20,
+        lateralVelMs: latVel,
+        wheelLinearSpeedMs: 20,
+        surface: dry,
+        handbrakeFactor: 0,
+        tireCompound: 'street',
+        tireSectionWidthMm: 225,
+        tireProfilePct: 35,
+        wheelDiameterM: 0.66,
+        tireTempC: 55,
+      });
+      const tallProf = solveTireForces({
+        normalLoadN: 3600,
+        longitudinalVelMs: 20,
+        lateralVelMs: latVel,
+        wheelLinearSpeedMs: 20,
+        surface: dry,
+        handbrakeFactor: 0,
+        tireCompound: 'street',
+        tireSectionWidthMm: 225,
+        tireProfilePct: 70,
+        wheelDiameterM: 0.66,
+        tireTempC: 55,
+      });
+      const fy35 = Math.abs(lowProf.forceLateralN);
+      const fy70 = Math.abs(tallProf.forceLateralN);
+      return {
+        ...spec,
+        measuredValue: `35%: ${fy35.toFixed(0)} N vs 70%: ${fy70.toFixed(0)} N (+${(((fy35 / Math.max(1, fy70)) - 1) * 100).toFixed(1)}%)`,
+        passed: fy35 > fy70 * 1.03,
+        durationMs: performance.now() - t0,
+      };
+    }
+
+    case 'ab_load_fz0': {
+      const f500 =
+        GARAGE_CATALOG.find((g) => g.id === 'fiat_500_epoca_70')?.setup ??
+        createSetupFromBodyType('utilitaria', { massKg: 520 });
+      const truckBase =
+        GARAGE_CATALOG.find((g) => g.id === 'camion_autocarro')?.setup ??
+        createSetupFromBodyType('camion');
+      const truck6500: VehicleSetup = {
+        ...truckBase,
+        massKg: 6500,
+        payloadKg: Math.max(0, 6500 - 3670),
+      };
+      const fz500 = computeTireReferenceLoadN(125, 0.51, 1.0);
+      const fzTruck = computeTireReferenceLoadN(295, 0.92, 0.73);
+
+      const brake100 = (s: VehicleSetup) => {
+        const eng = new VehiclePhysicsEngine();
+        eng.setCustomGroundSampler((): TerrainSample => ({
+          height: 0,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+          onRamp: false,
+          surface: SURFACE_CATALOG.dry_asphalt.levels[2],
+        }));
+        eng.setVehicleSetup(s);
+        eng.reset(0, 0, 0);
+        eng.gear = 3;
+        const r = computeVehicleEngineeringEstimate(s).wheelRadiusM;
+        const v0 = 100 / 3.6;
+        eng.vel.z = -v0;
+        for (const wid of ['FL', 'FR', 'F2L', 'F2R', 'RL', 'RR', 'R2L', 'R2R'] as const) {
+          (eng as unknown as { wheels: Record<string, { omega: number }> }).wheels[wid].omega = v0 / r;
+        }
+        const zStart = eng.pos.z;
+        for (let i = 0; i < 2400; i++) {
+          eng.step(1 / 120, { throttle: 0, brake: 1, steer: 0, handbrake: false });
+          if (eng.getTelemetrySnapshot().speedKmh <= 0.8) break;
+        }
+        return zStart - eng.pos.z;
+      };
+      const d500 = brake100(f500);
+      const dTruck = brake100(truck6500);
+      return {
+        ...spec,
+        measuredValue: `Fz0 ${fz500.toFixed(0)}/${fzTruck.toFixed(0)} N · 100→0: ${d500.toFixed(1)}m / ${dTruck.toFixed(1)}m`,
+        passed: fz500 < 2200 && fzTruck > 5000 && d500 >= 32 && d500 <= 62 && dTruck > d500 + 8 && dTruck <= 92,
+        durationMs: performance.now() - t0,
+      };
+    }
+
+    case 'ab_arb_tlltd': {
+      const base = createSetupFromBodyType('sportiva', {
+        aids: { abs: 'off', tcs: 'off', esp: 'off' },
+      });
+      const frontStiff: VehicleSetup = {
+        ...base,
+        suspension: { ...base.suspension, antiRollBarFrontMult: 2.5, antiRollBarRearMult: 0.4 },
+      };
+      const rearStiff: VehicleSetup = {
+        ...base,
+        suspension: { ...base.suspension, antiRollBarFrontMult: 0.4, antiRollBarRearMult: 2.5 },
+      };
+      const runYaw = (s: VehicleSetup) => {
+        const eng = new VehiclePhysicsEngine();
+        eng.setCustomGroundSampler((): TerrainSample => ({
+          height: 0,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+          onRamp: false,
+          surface: SURFACE_CATALOG.dry_asphalt.levels[2],
+        }));
+        eng.setVehicleSetup(s);
+        eng.reset(0, 0, 0);
+        eng.gear = 3;
+        const r = computeVehicleEngineeringEstimate(s).wheelRadiusM;
+        const v0 = 24;
+        eng.vel.z = -v0;
+        for (const wid of ['FL', 'FR', 'RL', 'RR'] as const) {
+          (eng as unknown as { wheels: Record<string, { omega: number }> }).wheels[wid].omega = v0 / r;
+        }
+        let peakYaw = 0;
+        for (let i = 0; i < 240; i++) {
+          eng.step(1 / 120, { throttle: 0.25, brake: 0, steer: 0.45, handbrake: false });
+          peakYaw = Math.max(peakYaw, Math.abs(eng.angVel.y));
+        }
+        return peakYaw;
+      };
+      const yawFront = runYaw(frontStiff);
+      const yawRear = runYaw(rearStiff);
+      return {
+        ...spec,
+        measuredValue: `ARB Ant: ${yawFront.toFixed(3)} rad/s vs ARB Post: ${yawRear.toFixed(3)} rad/s`,
+        passed: yawRear > yawFront + 0.012,
+        durationMs: performance.now() - t0,
+      };
+    }
+
+    case 'ab_diff': {
+      const runSplitMu = (diff: 'open' | 'locked') => {
+        const s = createSetupFromBodyType('sportiva', {
+          drivetrain: 'RWD',
+          differentialType: diff,
+          powerHp: 280,
+          aids: { abs: 'off', tcs: 'off', esp: 'off' },
+        });
+        const eng = new VehiclePhysicsEngine();
+        eng.setVehicleSetup(s);
+        eng.reset(0, 0, 0);
+        eng.setCustomGroundSampler((x): TerrainSample => ({
+          height: 0,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+          onRamp: false,
+          surface: x >= 0 ? SURFACE_CATALOG.snow_ice.levels[3] : SURFACE_CATALOG.dry_asphalt.levels[2],
+        }));
+        let peakDelta = 0;
+        for (let i = 0; i < 220; i++) {
+          eng.step(1 / 120, { throttle: 1, brake: 0, steer: 0, handbrake: false });
+          const sn = eng.getTelemetrySnapshot();
+          peakDelta = Math.max(peakDelta, Math.abs(sn.wheels.RR.omegaRadS - sn.wheels.RL.omegaRadS));
+        }
+        return {
+          speedKmh: eng.getTelemetrySnapshot().speedKmh,
+          peakDelta,
+        };
+      };
+      const open = runSplitMu('open');
+      const locked = runSplitMu('locked');
+      return {
+        ...spec,
+        measuredValue: `Δω Aperto ${open.peakDelta.toFixed(1)} vs Blocc ${locked.peakDelta.toFixed(1)} rad/s · ${open.speedKmh.toFixed(1)}→${locked.speedKmh.toFixed(1)} km/h`,
+        passed: locked.peakDelta < open.peakDelta * 0.55 && locked.speedKmh > open.speedKmh + 4,
+        durationMs: performance.now() - t0,
+      };
+    }
+
+    case 'ab_aids_3level': {
+      const runSlide = (lvl: 'off' | 'sport' | 'full') => {
+        const s = createSetupFromBodyType('sportiva', {
+          drivetrain: 'RWD',
+          powerHp: 460,
+          differentialType: 'lsd',
+          aids: { abs: lvl, tcs: lvl, esp: lvl },
+        });
+        const eng = new VehiclePhysicsEngine();
+        eng.setCustomGroundSampler((): TerrainSample => ({
+          height: 0,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+          onRamp: false,
+          surface: SURFACE_CATALOG.dry_asphalt.levels[2],
+        }));
+        eng.setVehicleSetup(s);
+        eng.reset(0, 0, 0);
+        eng.gear = 2;
+        const r = computeVehicleEngineeringEstimate(s).wheelRadiusM;
+        const v0 = 20;
+        eng.vel.z = -v0;
+        for (const wid of ['FL', 'FR', 'RL', 'RR'] as const) {
+          (eng as unknown as { wheels: Record<string, { omega: number }> }).wheels[wid].omega = v0 / r;
+        }
+        let maxSlipDeg = 0;
+        for (let i = 0; i < 360; i++) {
+          eng.step(1 / 120, { throttle: 1, brake: 0, steer: 0.95, handbrake: false });
+          const sn = eng.getTelemetrySnapshot();
+          maxSlipDeg = Math.max(maxSlipDeg, sn.wheels.RL.slipAngleDeg, sn.wheels.RR.slipAngleDeg);
+        }
+        return maxSlipDeg;
+      };
+      const slipOff = runSlide('off');
+      const slipSport = runSlide('sport');
+      const slipFull = runSlide('full');
+      return {
+        ...spec,
+        measuredValue: `Deriva post: TOTALE ${slipFull.toFixed(1)}° < MEDIO ${slipSport.toFixed(1)}° < OFF ${slipOff.toFixed(1)}°`,
+        passed: slipFull < slipSport && slipSport < slipOff,
+        durationMs: performance.now() - t0,
+      };
+    }
+
+    case 'ab_trail_braking': {
+      const runEntry = (throttle: number, brake: number) => {
+        const s = createSetupFromBodyType('sportiva', {
+          drivetrain: 'RWD',
+          powerHp: 300,
+          aids: { abs: 'off', tcs: 'off', esp: 'off' },
+        });
+        const eng = new VehiclePhysicsEngine();
+        eng.setCustomGroundSampler((): TerrainSample => ({
+          height: 0,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+          onRamp: false,
+          surface: SURFACE_CATALOG.dry_asphalt.levels[2],
+        }));
+        eng.setVehicleSetup(s);
+        eng.reset(0, 0, 0);
+        eng.gear = 3;
+        const r = computeVehicleEngineeringEstimate(s).wheelRadiusM;
+        const v0 = 88 / 3.6;
+        eng.vel.z = -v0;
+        for (const wid of ['FL', 'FR', 'RL', 'RR'] as const) {
+          (eng as unknown as { wheels: Record<string, { omega: number }> }).wheels[wid].omega = v0 / r;
+        }
+        let peakYaw = 0;
+        for (let i = 0; i < 160; i++) {
+          eng.step(1 / 120, { throttle, brake, steer: 0.45, handbrake: false });
+          peakYaw = Math.max(peakYaw, Math.abs(eng.angVel.y));
+        }
+        return peakYaw;
+      };
+      const yawFullGas = runEntry(0.85, 0.0);
+      const yawTrail = runEntry(0.0, 0.25);
+      return {
+        ...spec,
+        measuredValue: `Yaw Trail/Lift: ${yawTrail.toFixed(3)} rad/s vs Gas: ${yawFullGas.toFixed(3)} rad/s`,
+        passed: yawTrail > yawFullGas + 0.02,
+        durationMs: performance.now() - t0,
+      };
+    }
+
+    case 'ab_smoke_squeal':
+    default: {
+      const checkSmokeGate = (
+        surface: SurfaceType,
+        throttle: number,
+        brake: number,
+        steer: number,
+        initialTempC: number
+      ) => {
+        const s = createSetupFromBodyType('sportiva', {
+          drivetrain: 'RWD',
+          powerHp: 420,
+          aids: { abs: 'off', tcs: 'off', esp: 'off' },
+        });
+        const eng = new VehiclePhysicsEngine();
+        eng.setCustomGroundSampler((): TerrainSample => ({
+          height: 0,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+          onRamp: false,
+          surface: SURFACE_CATALOG[surface].levels[2],
+        }));
+        eng.setVehicleSetup(s);
+        eng.reset(0, 0, 0);
+        if (steer > 0) eng.gear = 3;
+        eng.setWheelTemperaturesForTest(initialTempC);
+        const isDry = surface === 'dry_asphalt';
+        let maxSurfaceC = initialTempC;
+        let maxSmoke = 0;
+        let maxUtil = 0;
+        for (let i = 0; i < 240; i++) {
+          if (i === 0 && steer > 0) {
+            const r = computeVehicleEngineeringEstimate(s).wheelRadiusM;
+            eng.vel.z = -18;
+            for (const wid of ['FL', 'FR', 'RL', 'RR'] as const) {
+              (eng as unknown as { wheels: Record<string, { omega: number }> }).wheels[wid].omega = 18 / r;
+            }
+          }
+          eng.step(1 / 120, { throttle, brake, steer, handbrake: false });
+          const sn = eng.getTelemetrySnapshot();
+          for (const w of sn.allWheels) {
+            maxSurfaceC = Math.max(maxSurfaceC, w.tireSurfaceTempC);
+            maxUtil = Math.max(maxUtil, w.utilization);
+            const frictionKw = w.frictionPowerWatts / 1000;
+            const slipExcess = Math.max(0, Math.abs(w.slipRatio), w.slipAngleDeg / 18);
+            const flashHot = w.tireSurfaceTempC >= 82 || frictionKw >= 10.0;
+            if (isDry && !w.isBlackIce && slipExcess >= 0.24 && frictionKw >= 4.0 && flashHot) {
+              const boost = Math.max(0, (w.tireSurfaceTempC - 82) / 55);
+              const smoke = Math.min(1, Math.max((frictionKw - 4.0) / 24, boost * 0.9));
+              maxSmoke = Math.max(maxSmoke, smoke);
+            }
+          }
+        }
+        return { maxSurfaceC, maxSmoke, maxUtil };
+      };
+
+      const calmTurn = checkSmokeGate('dry_asphalt', 0.15, 0, 0.18, 55);
+      const dryBurnout = checkSmokeGate('dry_asphalt', 1.0, 0, 0, 55);
+      const wetBurnout = checkSmokeGate('wet_asphalt', 1.0, 0, 0, 55);
+      return {
+        ...spec,
+        measuredValue: `Pulita: ${calmTurn.maxSmoke.toFixed(2)} · Asciutto: ${dryBurnout.maxSmoke.toFixed(2)} (${dryBurnout.maxSurfaceC.toFixed(0)}°C sup.) · Bagnato: ${wetBurnout.maxSmoke.toFixed(2)}`,
+        passed:
+          calmTurn.maxSmoke === 0 &&
+          dryBurnout.maxSmoke > 0.1 &&
+          dryBurnout.maxSurfaceC >= 80 &&
+          wetBurnout.maxSmoke === 0,
+        durationMs: performance.now() - t0,
+      };
+    }
+  }
+}
+
+export function runAllAbCoherenceTestsSync(): PhysicsDiagnosticResult[] {
+  return AB_COHERENCE_SPECS.map((s) => runAbTestById(s.id));
+}
+
+export async function runAbCoherenceSuite(
+  onProgress?: (completed: number, total: number, latest: PhysicsDiagnosticResult) => void
+): Promise<PhysicsDiagnosticResult[]> {
+  const results: PhysicsDiagnosticResult[] = [];
+  const total = AB_COHERENCE_SPECS.length;
+  for (let i = 0; i < total; i++) {
+    const res = runAbTestById(AB_COHERENCE_SPECS[i].id);
+    results.push(res);
+    onProgress?.(i + 1, total, res);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+  return results;
+}
+
 

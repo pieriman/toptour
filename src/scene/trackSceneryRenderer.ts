@@ -16,7 +16,7 @@ import {
   type TrackBiome,
   type TrackSceneryItem,
 } from '../tracks/trackModel';
-import type { GraphicStyle } from './graphicStyle';
+import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
 import { getCachedWaterTileTexture, type SurfaceTextureSet } from './textures';
 
 export interface TrackSceneryRig {
@@ -105,11 +105,11 @@ function createReliefMeshGeometry(type: 'hill_gentle' | 'mountain_rock'): THREE.
   const positions: number[] = [];
   const colors: number[] = [];
 
-  const cSnow = new THREE.Color('#e6eff8');
-  const cRock = new THREE.Color('#535f6e');
-  const cMoss = new THREE.Color('#385235');
-  const cHillBase = new THREE.Color('#385e33');
-  const cHillTop = new THREE.Color('#4a7542');
+  const cSnow = new THREE.Color('#ebeff3');
+  const cRock = new THREE.Color('#86827a');
+  const cMoss = new THREE.Color('#6f875e');
+  const cHillBase = new THREE.Color('#6f875e');
+  const cHillTop = new THREE.Color('#7b8f64');
   const cTmp = new THREE.Color();
 
   const pushTri = (
@@ -459,65 +459,69 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
 
   const cityWallMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0xd0d7e2,
-      roughness: 0.86,
-      metalness: 0.04,
+      color: 0xe6dfd3,
+      roughness: 0.92,
+      metalness: 0.0,
       flatShading: true,
     })
   );
   const cityPlinthMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0x64748b,
-      roughness: 0.9,
-      metalness: 0.06,
+      color: PASTELLO_PALETTE.buildingPlinthHex,
+      roughness: 0.94,
+      metalness: 0.0,
     })
   );
   const cityRoofMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.78,
-      metalness: 0.12,
+      color: 0x5c646e,
+      roughness: 0.88,
+      metalness: 0.04,
     })
   );
 
   const trunkMat = trackBase(
-    new THREE.MeshStandardMaterial({ color: 0x4f3624, roughness: 0.94, metalness: 0.0 })
+    new THREE.MeshStandardMaterial({
+      color: PASTELLO_PALETTE.foliageTrunkHex,
+      roughness: 0.96,
+      metalness: 0.0,
+    })
   );
   const pineMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0x2a5132,
-      roughness: 0.88,
-      metalness: 0.02,
+      color: 0xffffff,
+      roughness: 0.93,
+      metalness: 0.0,
       flatShading: true,
     })
   );
   const rockMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0x6b7280,
-      roughness: 0.88,
-      metalness: 0.04,
+      color: PASTELLO_PALETTE.rockWarmHex,
+      roughness: 0.94,
+      metalness: 0.0,
       flatShading: true,
     })
   );
   const cottageWallMat = trackBase(
-    new THREE.MeshStandardMaterial({ color: 0xebe3d5, roughness: 0.84, metalness: 0.02 })
+    new THREE.MeshStandardMaterial({ color: 0xf2e9dc, roughness: 0.92, metalness: 0.0 })
   );
   const cottageRoofMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0xb84a39,
-      roughness: 0.78,
-      metalness: 0.04,
+      color: 0xc4674a,
+      roughness: 0.88,
+      metalness: 0.02,
       flatShading: true,
     })
   );
   const pitBodyMat = trackBase(
-    new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.74, metalness: 0.08 })
+    new THREE.MeshStandardMaterial({ color: 0xebe6dc, roughness: 0.86, metalness: 0.02 })
   );
   const pitTrimMat = trackBase(
-    new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45, metalness: 0.18 })
+    new THREE.MeshStandardMaterial({ color: PASTELLO_PALETTE.curbCoralNum, roughness: 0.72, metalness: 0.04 })
   );
   const pitDoorMat = trackBase(
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.45 })
+    new THREE.MeshStandardMaterial({ color: 0x2a313b, roughness: 0.70, metalness: 0.18 })
   );
   const standBaseMat = trackBase(
     new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.84, metalness: 0.08 })
@@ -569,6 +573,8 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
     pickableMeshes = [];
     lampGlowInst = null;
     lampBulbInst = null;
+    pineLowInst = null;
+    pineHighInst = null;
   }
 
   function applyBiomeState(biome: TrackBiome): void {
@@ -818,8 +824,11 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
 
     if (treeTransforms.length > 0) {
       addInstanced(trunkGeo, trunkMat, treeTransforms, true);
-      addInstanced(crownLowGeo, pineMat, treeTransforms, true);
-      addInstanced(crownHighGeo, pineMat, treeTransforms, true);
+      const lowInst = addInstanced(crownLowGeo, pineMat, treeTransforms, true);
+      const highInst = addInstanced(crownHighGeo, pineMat, treeTransforms, true);
+      pineLowInst = lowInst;
+      pineHighInst = highInst;
+      applyFoliageTonePalette(currentGraphicStyle);
     }
     if (boulders.length > 0) {
       addInstanced(boulderGeo, rockMat, toTrans(boulders), true);
@@ -878,10 +887,10 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
       addScaledBuildings(
         cityPlinthMat,
         (b) => ({
-          y: b.y,
-          sx: b.w + 0.35,
-          sy: Math.min(1.4, b.h * 0.15),
-          sz: b.d + 0.35,
+          y: b.y - 2.4,
+          sx: b.w + 0.42,
+          sy: 2.4 + Math.min(PASTELLO_PALETTE.buildingPlinthHeightM, b.h * 0.25),
+          sz: b.d + 0.42,
         }),
         false
       );
@@ -908,35 +917,96 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
     }
   }
 
-  function setGraphicStyle(_style: GraphicStyle, grassTexSet: SurfaceTextureSet): void {
-    islandGrassMat.map = grassTexSet.map;
-    islandGrassMat.bumpMap = grassTexSet.bumpMap;
-    islandGrassMat.bumpScale = 0.05;
-    islandGrassMat.needsUpdate = true;
+  let currentGraphicStyle: GraphicStyle = 'motorsport_pro';
+  let pineLowInst: THREE.InstancedMesh | null = null;
+  let pineHighInst: THREE.InstancedMesh | null = null;
+
+  function applyFoliageTonePalette(style: GraphicStyle): void {
+    if (!pineLowInst || !pineHighInst) return;
+    const tones =
+      style === 'argilla' ? ARGILLA_PALETTE.foliageTonesHex : PASTELLO_PALETTE.foliageTonesHex;
+    const toneColor = new THREE.Color();
+    for (let i = 0; i < pineLowInst.count; i++) {
+      toneColor.setHex(tones[i % tones.length]);
+      pineLowInst.setColorAt(i, toneColor);
+      pineHighInst.setColorAt(i, toneColor);
+    }
+    if (pineLowInst.instanceColor) pineLowInst.instanceColor.needsUpdate = true;
+    if (pineHighInst.instanceColor) pineHighInst.instanceColor.needsUpdate = true;
   }
 
-  const _grassColor = new THREE.Color('#476b42');
-  const _snowTint = new THREE.Color('#dce7f2');
-  const _rainTint = new THREE.Color('#23303d');
+  function setGraphicStyle(style: GraphicStyle, grassTexSet: SurfaceTextureSet): void {
+    currentGraphicStyle = style;
+    const isPro = style === 'motorsport_pro';
+    const isArgilla = style === 'argilla';
+    islandGrassMat.map = grassTexSet.map;
+    islandGrassMat.bumpMap = grassTexSet.bumpMap;
+    islandGrassMat.bumpScale = isArgilla ? 0.02 : isPro ? 0.03 : 0.05;
+    islandGrassMat.flatShading = isArgilla;
+    islandGrassMat.needsUpdate = true;
+
+    cottageWallMat.color.setHex(isArgilla ? ARGILLA_PALETTE.buildingWallHouse[1] : 0xf2e9dc);
+    cottageWallMat.flatShading = isArgilla;
+    cottageWallMat.needsUpdate = true;
+
+    pitBodyMat.color.setHex(isArgilla ? ARGILLA_PALETTE.buildingWallHouse[2] : 0xebe6dc);
+    pitBodyMat.flatShading = isArgilla;
+    pitBodyMat.needsUpdate = true;
+
+    cityWallMat.color.setHex(isArgilla ? ARGILLA_PALETTE.buildingWallHouse[0] : 0xe6dfd3);
+    cityPlinthMat.color.setHex(
+      isArgilla ? ARGILLA_PALETTE.buildingPlinthHex : PASTELLO_PALETTE.buildingPlinthHex
+    );
+    trunkMat.color.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.foliageTrunkHex
+        : isPro
+        ? PASTELLO_PALETTE.foliageTrunkHex
+        : 0x4f3624
+    );
+    pitTrimMat.color.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.curbBrickNum
+        : isPro
+        ? PASTELLO_PALETTE.curbCoralNum
+        : 0xdc2626
+    );
+    cottageRoofMat.color.setHex(
+      isArgilla ? ARGILLA_PALETTE.roofTerracotta[0] : isPro ? 0xc4674a : 0xb84a39
+    );
+    applyFoliageTonePalette(style);
+  }
+
+  const _grassColor = new THREE.Color('#6f875e');
+  const _snowTint = new THREE.Color('#ebeff3');
+  const _rainTint = new THREE.Color('#2a3642');
 
   function updateEnvironmentVisuals(
     env: EnvironmentConfig,
     surfaceWetness: number,
     lampsOnFactor: number = 0
   ): void {
+    const isPro = currentGraphicStyle === 'motorsport_pro';
+    const isArgilla = currentGraphicStyle === 'argilla';
     const isSnowing = env.weather === 'snow';
     const isFreezing = env.temperatureC < 0;
     const isRaining = env.weather === 'light_rain' || env.weather === 'storm';
 
-    _grassColor.set('#557548');
+    _grassColor.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.grassMeadowHex
+        : isPro
+        ? PASTELLO_PALETTE.grassSageHex
+        : 0x557548
+    );
     if (isSnowing || (isFreezing && surfaceWetness > 0.15)) {
       _grassColor.lerp(_snowTint, isSnowing ? 0.72 : 0.45);
-      pineMat.color.set('#355e3d').lerp(_snowTint, 0.38);
+      pineMat.color.set(isPro || isArgilla ? '#e2e9ef' : '#355e3d').lerp(_snowTint, 0.35);
     } else if (isRaining || surfaceWetness > 0.08) {
       _grassColor.lerp(_rainTint, Math.min(0.35, surfaceWetness * 0.35));
-      pineMat.color.set('#224429');
+      pineMat.color.set(isPro || isArgilla ? '#cfd8cf' : '#224429');
     } else {
-      pineMat.color.set('#2a5132');
+      pineMat.color.set(isPro || isArgilla ? '#ffffff' : '#2a5132');
     }
     islandGrassMat.color.copy(_grassColor);
 

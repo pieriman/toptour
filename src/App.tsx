@@ -3414,25 +3414,65 @@ export default function App() {
                           <span>Danni: {damageEnabled ? 'ON' : 'OFF'}</span>
                         </button>
 
-                        <button
-                          type="button"
-                          data-testid="btn-toggle-graphic-style"
-                          onClick={() =>
-                            setGraphicStyle((prev) =>
-                              prev === 'motorsport_pro' ? 'minimal_classic' : 'motorsport_pro'
-                            )
-                          }
-                          className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100 cursor-pointer"
+                        <div
+                          className="col-span-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border bg-slate-900 border-slate-700 text-slate-200"
+                          role="group"
+                          aria-label="Stile Grafico"
                         >
-                          <Sparkles
-                            className={`w-3.5 h-3.5 ${
-                              graphicStyle === 'motorsport_pro' ? 'text-amber-300' : 'text-slate-400'
-                            }`}
-                          />
-                          <span>
-                            Stile Grafico: {graphicStyle === 'motorsport_pro' ? 'Motorsport Pro' : 'Minimal'}
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            <Sparkles
+                              className={`w-3.5 h-3.5 ${
+                                graphicStyle === 'argilla'
+                                  ? 'text-orange-300'
+                                  : graphicStyle === 'motorsport_pro'
+                                  ? 'text-amber-300'
+                                  : 'text-slate-400'
+                              }`}
+                            />
+                            <span>Stile</span>
                           </span>
-                        </button>
+                          <div className="inline-flex rounded-md bg-slate-950 p-0.5 border border-slate-700/80">
+                            <button
+                              type="button"
+                              data-testid="btn-graphic-style-minimal"
+                              aria-pressed={graphicStyle === 'minimal_classic'}
+                              onClick={() => setGraphicStyle('minimal_classic')}
+                              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                                graphicStyle === 'minimal_classic'
+                                  ? 'bg-slate-600 text-white'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              Minimal
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="btn-graphic-style-pastello"
+                              aria-pressed={graphicStyle === 'motorsport_pro'}
+                              onClick={() => setGraphicStyle('motorsport_pro')}
+                              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                                graphicStyle === 'motorsport_pro'
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              Pastello
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="btn-graphic-style-argilla"
+                              aria-pressed={graphicStyle === 'argilla'}
+                              onClick={() => setGraphicStyle('argilla')}
+                              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                                graphicStyle === 'argilla'
+                                  ? 'bg-[#cb8160] text-slate-950'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              Argilla
+                            </button>
+                          </div>
+                        </div>
 
                         <button
                           type="button"

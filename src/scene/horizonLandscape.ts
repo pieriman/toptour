@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { EnvironmentConfig } from '../physics/environment';
-import type { GraphicStyle } from './graphicStyle';
+import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
 import { TRACK_WORLD_LIMIT_M, type TrackBiome } from '../tracks/trackModel';
 
 export interface HorizonLandscapeRig {
@@ -93,44 +93,44 @@ export function buildHorizonLandscape(isSoftwareGl: boolean): HorizonLandscapeRi
 
   const hillMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x3b5338,
-      roughness: 0.93,
-      metalness: 0.02,
+      color: PASTELLO_PALETTE.hillSageHex,
+      roughness: 0.95,
+      metalness: 0.0,
       flatShading: true,
     })
   );
 
   const mountainMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x525d6c,
-      roughness: 0.90,
-      metalness: 0.04,
+      color: PASTELLO_PALETTE.mountainMistHex,
+      roughness: 0.92,
+      metalness: 0.02,
       flatShading: true,
     })
   );
 
   const snowCapMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xeaf2fa,
-      roughness: 0.72,
-      metalness: 0.04,
+      color: PASTELLO_PALETTE.snowSoftHex,
+      roughness: 0.82,
+      metalness: 0.02,
       flatShading: true,
     })
   );
 
   const pineFoliageMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x2a452d,
-      roughness: 0.90,
-      metalness: 0.02,
+      color: 0xffffff,
+      roughness: 0.93,
+      metalness: 0.0,
       flatShading: true,
     })
   );
 
   const pineTrunkMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x4a3525,
-      roughness: 0.95,
+      color: PASTELLO_PALETTE.foliageTrunkHex,
+      roughness: 0.96,
       metalness: 0.0,
     })
   );
@@ -301,6 +301,7 @@ export function buildHorizonLandscape(isSoftwareGl: boolean): HorizonLandscapeRi
 
   const pineCrownsInst = new THREE.InstancedMesh(pineCrownGeo, pineFoliageMat, pineCount);
   const pineTrunksInst = new THREE.InstancedMesh(pineTrunkGeo, pineTrunkMat, pineCount);
+  const _toneColor = new THREE.Color();
   pinePlacements.forEach((t, idx) => {
     dummy.position.set(t.x, -0.05, t.z);
     dummy.rotation.set(0, t.yaw, 0);
@@ -308,8 +309,11 @@ export function buildHorizonLandscape(isSoftwareGl: boolean): HorizonLandscapeRi
     dummy.updateMatrix();
     pineCrownsInst.setMatrixAt(idx, dummy.matrix);
     pineTrunksInst.setMatrixAt(idx, dummy.matrix);
+    _toneColor.setHex(PASTELLO_PALETTE.foliageTonesHex[idx % PASTELLO_PALETTE.foliageTonesHex.length]);
+    pineCrownsInst.setColorAt(idx, _toneColor);
   });
   pineCrownsInst.instanceMatrix.needsUpdate = true;
+  if (pineCrownsInst.instanceColor) pineCrownsInst.instanceColor.needsUpdate = true;
   pineTrunksInst.instanceMatrix.needsUpdate = true;
   pineCrownsInst.computeBoundingSphere();
   pineTrunksInst.computeBoundingSphere();
@@ -353,14 +357,38 @@ export function buildHorizonLandscape(isSoftwareGl: boolean): HorizonLandscapeRi
     surfaceWetness: number
   ): void {
     const isPro = currentStyle === 'motorsport_pro';
+    const isArgilla = currentStyle === 'argilla';
     const isSnowing = env.weather === 'snow';
     const isFreezing = env.temperatureC <= 0;
     const isRaining = env.weather === 'light_rain' || env.weather === 'storm';
     const isAlpine = currentBiome === 'alpine_valley';
 
-    _hillBase.setHex(isPro ? 0x3b5638 : 0x384637);
-    _mountainBase.setHex(isPro ? 0x556272 : 0x4b5563);
-    _pineBase.setHex(isPro ? 0x2b4a2f : 0x2c4230);
+    _hillBase.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.hillMossHex
+        : isPro
+        ? PASTELLO_PALETTE.hillSageHex
+        : 0x384637
+    );
+    _mountainBase.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.mountainOchreHex
+        : isPro
+        ? PASTELLO_PALETTE.mountainMistHex
+        : 0x4b5563
+    );
+    // In Pastello & Argilla, pineCrownsInst carries 3 coordinated matte tones via instanceColor so base tint stays near-white
+    _pineBase.setHex(isPro || isArgilla ? 0xffffff : 0x2c4230);
+    pineTrunkMat.color.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.foliageTrunkHex
+        : isPro
+        ? PASTELLO_PALETTE.foliageTrunkHex
+        : 0x4a3525
+    );
+    snowCapMat.color.setHex(
+      isArgilla ? ARGILLA_PALETTE.snowCreamHex : PASTELLO_PALETTE.snowSoftHex
+    );
 
     if (isSnowing || (isFreezing && surfaceWetness > 0.15)) {
       const snowBlend = isSnowing ? Math.max(0.55, Math.min(0.92, surfaceWetness + 0.35)) : 0.48;
@@ -372,10 +400,28 @@ export function buildHorizonLandscape(isSoftwareGl: boolean): HorizonLandscapeRi
       const wetDarken = Math.min(0.45, surfaceWetness * 0.45);
       _hillBase.lerp(_rainTint, wetDarken);
       _mountainBase.lerp(_rainTint, wetDarken * 0.85);
-      _pineBase.lerp(_rainTint, wetDarken * 0.75);
-      snowCapsInst.visible = isAlpine && (isPro || env.temperatureC < 16);
+      _pineBase.lerp(_rainTint, wetDarken * 0.55);
+      snowCapsInst.visible = isAlpine && (isPro || isArgilla || env.temperatureC < 16);
     } else {
-      snowCapsInst.visible = isAlpine && (isPro || env.temperatureC < 18);
+      snowCapsInst.visible = isAlpine && (isPro || isArgilla || env.temperatureC < 18);
+    }
+
+    if (!isPro && !isArgilla) {
+      // Flat uniform pine tone for Minimal Classic backup
+      for (let i = 0; i < pineCount; i++) {
+        _toneColor.setHex(0xffffff);
+        pineCrownsInst.setColorAt(i, _toneColor);
+      }
+      if (pineCrownsInst.instanceColor) pineCrownsInst.instanceColor.needsUpdate = true;
+    } else {
+      const tones = isArgilla
+        ? ARGILLA_PALETTE.foliageTonesHex
+        : PASTELLO_PALETTE.foliageTonesHex;
+      for (let i = 0; i < pineCount; i++) {
+        _toneColor.setHex(tones[i % tones.length]);
+        pineCrownsInst.setColorAt(i, _toneColor);
+      }
+      if (pineCrownsInst.instanceColor) pineCrownsInst.instanceColor.needsUpdate = true;
     }
 
     applyBiomeVisibility();

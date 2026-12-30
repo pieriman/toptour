@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { GraphicStyle } from '../scene/graphicStyle';
+import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from '../scene/graphicStyle';
 import {
   getCachedSurfaceTextureSet,
   getCachedTerrainDetailTextureSet,
@@ -137,14 +137,20 @@ export function createRealAsphaltMaterial(
   maxAnisotropy: number,
   style: GraphicStyle
 ): THREE.MeshStandardMaterial {
+  const isPro = style === 'motorsport_pro';
+  const isArgilla = style === 'argilla';
   const tex = getCachedSurfaceTextureSet('dry_asphalt', maxAnisotropy, style, 1, 1);
   return new THREE.MeshStandardMaterial({
     map: tex.map,
     bumpMap: tex.bumpMap,
-    bumpScale: 0.045,
-    color: style === 'motorsport_pro' ? 0x3b414c : 0x454c57,
-    roughness: 0.84,
-    metalness: 0.04,
+    bumpScale: isArgilla ? 0.055 : isPro ? 0.025 : 0.045,
+    color: isArgilla
+      ? ARGILLA_PALETTE.asphaltDryHex
+      : isPro
+      ? PASTELLO_PALETTE.asphaltDryHex
+      : 0x454c57,
+    roughness: isArgilla ? 0.96 : isPro ? 0.90 : 0.84,
+    metalness: isArgilla ? 0.0 : isPro ? 0.03 : 0.04,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -155,13 +161,14 @@ export function createRealDirtMaterial(
   maxAnisotropy: number,
   style: GraphicStyle
 ): THREE.MeshStandardMaterial {
+  const isArgilla = style === 'argilla';
   const tex = getCachedSurfaceTextureSet('dirt_mud', maxAnisotropy, style, 1, 1);
   return new THREE.MeshStandardMaterial({
     map: tex.map,
     bumpMap: tex.bumpMap,
-    bumpScale: 0.075,
-    color: 0x8a6443,
-    roughness: 0.95,
+    bumpScale: isArgilla ? 0.065 : 0.075,
+    color: isArgilla ? ARGILLA_PALETTE.dirtClayHex : 0x8a6443,
+    roughness: isArgilla ? 0.97 : 0.95,
     metalness: 0.0,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -186,11 +193,11 @@ export function createRealTerrainMaterial(maxAnisotropy: number): THREE.MeshStan
 
 export function createRealSeaMaterial(): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
-    color: 0x0b6fa4,
-    roughness: 0.14,
-    metalness: 0.34,
+    color: PASTELLO_PALETTE.seaMutedHex,
+    roughness: 0.28,
+    metalness: 0.18,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
   });
 }
 
@@ -200,15 +207,34 @@ export function applyRealRoadWetnessMaterials(
   wetness: number,
   style: GraphicStyle
 ): void {
+  const isPro = style === 'motorsport_pro';
+  const isArgilla = style === 'argilla';
   if (asphaltMat) {
-    const dryCol = style === 'motorsport_pro' ? 0x3b414c : 0x454c57;
-    const wetCol = 0x1e2b3c;
+    const dryCol = isArgilla
+      ? ARGILLA_PALETTE.asphaltDryHex
+      : isPro
+      ? PASTELLO_PALETTE.asphaltDryHex
+      : 0x454c57;
+    const wetCol = isArgilla
+      ? ARGILLA_PALETTE.asphaltWetHex
+      : isPro
+      ? PASTELLO_PALETTE.asphaltWetHex
+      : 0x1e2b3c;
     asphaltMat.color.setHex(dryCol).lerp(new THREE.Color(wetCol), wetness * 0.85);
-    asphaltMat.roughness = THREE.MathUtils.lerp(0.84, 0.18, wetness);
-    asphaltMat.metalness = THREE.MathUtils.lerp(0.04, 0.24, wetness);
+    asphaltMat.roughness = THREE.MathUtils.lerp(
+      isArgilla ? 0.96 : isPro ? 0.90 : 0.84,
+      isArgilla ? 0.34 : 0.16,
+      wetness
+    );
+    asphaltMat.metalness = THREE.MathUtils.lerp(
+      isArgilla ? 0.0 : isPro ? 0.03 : 0.04,
+      isArgilla ? 0.06 : 0.22,
+      wetness
+    );
   }
   if (dirtMat) {
-    dirtMat.roughness = THREE.MathUtils.lerp(0.95, 0.45, wetness);
+    dirtMat.color.setHex(isArgilla ? ARGILLA_PALETTE.dirtClayHex : 0x8a6443);
+    dirtMat.roughness = THREE.MathUtils.lerp(isArgilla ? 0.97 : 0.95, 0.45, wetness);
   }
 }
 
@@ -417,10 +443,10 @@ export function buildAltitudeVegetationFromPlacements(
   // 1. Conifers / Alpine Firs (>=1000m or snow/subzero) + scattered Alpine Rocks
   if (conifers.length > 0) {
     const trunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 3.0, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.92 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: PASTELLO_PALETTE.foliageTrunkHex, roughness: 0.95 });
     const crownLowGeo = new THREE.ConeGeometry(2.2, 4.6, 7);
     const crownTopGeo = new THREE.ConeGeometry(1.55, 4.2, 7);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
+    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93, metalness: 0.0, flatShading: true });
 
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, conifers.length);
     const crownsLow = new THREE.InstancedMesh(crownLowGeo, crownMat, conifers.length);
@@ -441,10 +467,11 @@ export function buildAltitudeVegetationFromPlacements(
       dummy.updateMatrix();
       crownsTop.setMatrixAt(i, dummy.matrix);
 
+      tmpColor.setHex(PASTELLO_PALETTE.foliageTonesHex[i % PASTELLO_PALETTE.foliageTonesHex.length]);
       if (isWinterWeather) {
-        tmpColor.setRGB(0.24 * t.shade, 0.42 * t.shade, 0.34 * t.shade);
+        tmpColor.lerp(new THREE.Color(PASTELLO_PALETTE.snowSoftHex), 0.28);
       } else {
-        tmpColor.setRGB(0.11 * t.shade, 0.27 * t.shade, 0.16 * t.shade);
+        tmpColor.multiplyScalar(0.92 + (t.shade - 0.85) * 0.35);
       }
       crownsLow.setColorAt(i, tmpColor);
       crownsTop.setColorAt(i, tmpColor);
@@ -487,9 +514,9 @@ export function buildAltitudeVegetationFromPlacements(
   // 2. Multi-tone Deciduous Broadleaf (120..1000m)
   if (broadleafs.length > 0) {
     const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 2.8, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x61442a, roughness: 0.92 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: PASTELLO_PALETTE.foliageTrunkHex, roughness: 0.95 });
     const crownGeo = new THREE.DodecahedronGeometry(2.45, 0);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
+    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93, metalness: 0.0, flatShading: true });
 
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, broadleafs.length);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, broadleafs.length);
@@ -506,8 +533,9 @@ export function buildAltitudeVegetationFromPlacements(
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
 
-      const toneVar = (i % 3 === 0 ? 1.05 : i % 3 === 1 ? 0.88 : 0.95) * t.shade;
-      tmpColor.setRGB(0.22 * toneVar, 0.44 * toneVar, 0.19 * toneVar);
+      tmpColor
+        .setHex(PASTELLO_PALETTE.foliageTonesHex[i % PASTELLO_PALETTE.foliageTonesHex.length])
+        .multiplyScalar(0.94 + (t.shade - 0.85) * 0.28);
       crowns.setColorAt(i, tmpColor);
     }
     trunks.instanceMatrix.needsUpdate = true;
@@ -521,9 +549,9 @@ export function buildAltitudeVegetationFromPlacements(
   // 3. Slender Mediterranean / Tuscan Cypresses (120..1000m)
   if (cypresses.length > 0) {
     const trunkGeo = new THREE.CylinderGeometry(0.13, 0.2, 1.8, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x563d28, roughness: 0.92 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: PASTELLO_PALETTE.foliageTrunkHex, roughness: 0.95 });
     const crownGeo = new THREE.ConeGeometry(0.95, 7.6, 7);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93, metalness: 0.0, flatShading: true });
 
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, cypresses.length);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, cypresses.length);
@@ -539,7 +567,9 @@ export function buildAltitudeVegetationFromPlacements(
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
 
-      tmpColor.setRGB(0.14 * t.shade, 0.28 * t.shade, 0.15 * t.shade);
+      tmpColor
+        .setHex(PASTELLO_PALETTE.foliageTonesHex[(i + 2) % PASTELLO_PALETTE.foliageTonesHex.length])
+        .multiplyScalar(0.90 + (t.shade - 0.85) * 0.25);
       crowns.setColorAt(i, tmpColor);
     }
     trunks.instanceMatrix.needsUpdate = true;
@@ -638,11 +668,9 @@ export function createRoadCenterLineMaterial(
   polygonOffsetFactor = -3
 ): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
-    color: 0xf1f5f9,
-    emissive: 0x1e293b,
-    emissiveIntensity: 0.12,
-    roughness: 0.78,
-    metalness: 0.02,
+    color: PASTELLO_PALETTE.roadLineHex,
+    roughness: 0.82,
+    metalness: 0.0,
     polygonOffset: true,
     polygonOffsetFactor,
     polygonOffsetUnits: polygonOffsetFactor,

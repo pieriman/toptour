@@ -7,6 +7,7 @@ import {
 import type { CompiledBuildingCollider } from './realTrackPhysics';
 import { buildMonumentNamePlaquesMesh, type MonumentPlaqueInput } from './poiSigns';
 import type { RealWorldBuildingCategory } from './types';
+import { PASTELLO_PALETTE } from '../scene/graphicStyle';
 
 function hash2D(x: number, z: number): number {
   const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
@@ -18,22 +19,8 @@ function hash2D(x: number, z: number): number {
  * Warm natural masonry/plaster tones dominate; satin slate-blue glass is ONLY for modern skyscrapers.
  */
 export const ART_OF_RALLY_PALETTES: Record<RealWorldBuildingCategory, number[]> = {
-  house: [
-    0xefe4cf, // sunlit Tuscan cream
-    0xe8d0a9, // warm sand ochre
-    0xe2b695, // pale apricot terracotta
-    0xdadcc9, // muted sage plaster
-    0xe5ccb7, // warm blush plaster
-    0xddd6c9, // pale travertine
-  ],
-  apartment: [
-    0xebe3d5, // warm ivory
-    0xe3ccb2, // soft peach limestone
-    0xdad6ce, // cool dusty stone
-    0xd7c1ac, // muted Siena beige
-    0xd6dde0, // pale coastal plaster
-    0xe4d7c1, // soft ochre plaster
-  ],
+  house: [...PASTELLO_PALETTE.buildingWallHouse],
+  apartment: [...PASTELLO_PALETTE.buildingWallApartment],
   historic_monument: [
     0xdfd0b4, // warm travertine
     0xd7b992, // golden sandstone
@@ -48,26 +35,20 @@ export const ART_OF_RALLY_PALETTES: Record<RealWorldBuildingCategory, number[]> 
     0xbda98e, // aged medieval stone
   ],
   skyscraper: [
-    0x6f91ae, // muted satin sky-slate glass
-    0x64849e, // cool slate-teal glass
-    0x7c9bb4, // soft steel-blue glass
-    0x5b7c96, // restrained architectural blue-gray
+    0x7c93a6, // muted Scandinavian slate-blue
+    0x71899c, // calm Nordic steel-blue
+    0x889fae, // soft overcast glass
+    0x6b8294, // restrained matte slate
   ],
   factory: [
-    0x7a8895, // industrial steel-gray
-    0x6d7a87, // cool slate panel
-    0x8d959b, // weathered architectural concrete
-    0x728088, // industrial blue-slate
+    0x8d959a, // soft architectural concrete
+    0x7f8990, // calm steel-gray
+    0x989d9b, // warm industrial linen-gray
+    0x79848b, // muted slate panel
   ],
 };
 
-const TERRACOTTA_ROOF_PALETTE = [
-  0xc05e39, // classic Tuscan terracotta
-  0xcf6e44, // sunlit clay tile
-  0xad4f31, // aged burnt sienna
-  0xa65c3b, // warm brown clay
-  0xb96840, // soft ochre tile
-];
+const TERRACOTTA_ROOF_PALETTE = [...PASTELLO_PALETTE.roofTerracotta];
 
 function resolveWallColor(
   category: RealWorldBuildingCategory,
@@ -789,58 +770,92 @@ function createSubtleWallTexture(
   kind: 'warm_masonry' | 'apartment' | 'skyscraper_glass' | 'terracotta_roof' | 'industrial_metal',
   maxAnisotropy: number
 ): THREE.CanvasTexture {
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
   if (kind === 'warm_masonry') {
-    // Clean sunlit Art of Rally plaster base (tinted by vertex colors)
-    ctx.fillStyle = '#f5f2eb';
+    // Matte Scandinavian plaster (zero noisy/pixelated 4x4 window grids!)
+    ctx.fillStyle = '#f6f3ed';
     ctx.fillRect(0, 0, size, size);
 
-    // Very soft plaster mottling
-    for (let y = 0; y < size; y += 8) {
-      ctx.fillStyle = y % 16 === 0 ? 'rgba(255,252,245,0.22)' : 'rgba(130,118,100,0.04)';
-      ctx.fillRect(0, y, size, 8);
-    }
+    // Whisper-soft warm plaster tonal variation (painterly, never noisy)
+    const grad = ctx.createLinearGradient(0, 0, 0, size);
+    grad.addColorStop(0, 'rgba(255, 253, 248, 0.25)');
+    grad.addColorStop(0.5, 'rgba(235, 228, 215, 0.08)');
+    grad.addColorStop(1, 'rgba(195, 184, 168, 0.14)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
 
-    // Restrained, small, architectural recessed windows (4 floors x 4 bays, ~18% wall coverage)
-    const floors = 4;
-    const cols = 4;
+    // Restrained geometric floor-line reveals & slim architectural slit accents (clean & crisp)
+    const floors = 3;
     const fh = size / floors;
-    const cw = size / cols;
     for (let f = 0; f < floors; f++) {
       const fy = f * fh;
-      ctx.fillStyle = 'rgba(110,98,84,0.08)';
-      ctx.fillRect(0, fy, size, 2);
-      for (let c = 0; c < cols; c++) {
-        const ww = 14;
-        const wh = 21;
-        const wx = c * cw + (cw - ww) * 0.5;
-        const wy = fy + (fh - wh) * 0.5;
-        // Soft pale stone frame
-        ctx.fillStyle = 'rgba(255,250,242,0.55)';
-        ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
-        // Muted warm slate-blue pane (never harsh black!)
-        const pane = (f * 3 + c * 5) % 4 === 0 ? '#4e5f70' : '#435362';
-        ctx.fillStyle = pane;
-        ctx.fillRect(wx, wy, ww, wh);
-        // Subtle sky reflection line
-        ctx.fillStyle = 'rgba(230,240,248,0.22)';
-        ctx.fillRect(wx + 2, wy + 2, ww - 4, 7);
-        // Window sill
-        ctx.fillStyle = 'rgba(120,108,94,0.22)';
-        ctx.fillRect(wx - 3, wy + wh, ww + 6, 3);
+      // Subtle cornice/slab shadow line
+      ctx.fillStyle = 'rgba(120, 108, 94, 0.09)';
+      ctx.fillRect(0, fy, size, 3);
+      ctx.fillStyle = 'rgba(255, 252, 246, 0.45)';
+      ctx.fillRect(0, fy + 3, size, 2);
+
+      // Subtle architectural recess band (soft muted slate-taupe, low contrast)
+      const bandY = fy + fh * 0.36;
+      const bays = 3;
+      const bw = size / bays;
+      for (let c = 0; c < bays; c++) {
+        const ww = 28;
+        const wh = 44;
+        const wx = c * bw + (bw - ww) * 0.5;
+        ctx.fillStyle = 'rgba(108, 102, 95, 0.11)';
+        ctx.fillRect(wx - 2, bandY - 2, ww + 4, wh + 4);
+        ctx.fillStyle = 'rgba(92, 98, 106, 0.28)';
+        ctx.fillRect(wx, bandY, ww, wh);
+        ctx.fillStyle = 'rgba(244, 241, 234, 0.42)';
+        ctx.fillRect(wx - 4, bandY + wh, ww + 8, 4);
       }
     }
-    // Solid clean corner patch for flat faces
-    ctx.fillStyle = '#f2eee6';
-    ctx.fillRect(0, 0, 14, 14);
-  } else if (kind === 'apartment') {
-    // Crisp Art of Rally horizontal floor bands & balcony rhythm
+    // Solid clean bottom corner patch for windowless plinth/flat faces
     ctx.fillStyle = '#f4f0e8';
+    ctx.fillRect(0, size - 24, 24, 24);
+  } else if (kind === 'apartment') {
+    // Clean Scandinavian horizontal floor reveals & calm architectural recesses (zero pixelated grids)
+    ctx.fillStyle = '#f5f1ea';
+    ctx.fillRect(0, 0, size, size);
+
+    const floors = 4;
+    const fh = size / floors;
+    for (let f = 0; f < floors; f++) {
+      const fy = f * fh;
+      // Clean crisp horizontal balcony/slab rhythm
+      ctx.fillStyle = 'rgba(255, 253, 249, 0.72)';
+      ctx.fillRect(0, fy, size, 8);
+      ctx.fillStyle = 'rgba(108, 98, 86, 0.14)';
+      ctx.fillRect(0, fy + 8, size, 4);
+
+      // Soft continuous recessed window band (modern Nordic architectural maquette feel)
+      const bandY = fy + 42;
+      const bandH = 38;
+      ctx.fillStyle = 'rgba(95, 102, 110, 0.20)';
+      ctx.fillRect(22, bandY, size - 44, bandH);
+
+      // Clean slender vertical plaster piers separating calm loggia bays
+      const bays = 4;
+      const bw = size / bays;
+      for (let c = 0; c <= bays; c++) {
+        ctx.fillStyle = '#f4f0e8';
+        ctx.fillRect(c * bw - 14, bandY - 2, 28, bandH + 4);
+      }
+      // Subtle warm stone sill below band
+      ctx.fillStyle = 'rgba(128, 118, 104, 0.16)';
+      ctx.fillRect(18, bandY + bandH, size - 36, 4);
+    }
+    ctx.fillStyle = '#f2ede4';
+    ctx.fillRect(0, size - 24, 24, 24);
+  } else if (kind === 'skyscraper_glass') {
+    // Muted matte-satin architectural curtain wall with clean spandrel bands
+    ctx.fillStyle = '#dfe7ee';
     ctx.fillRect(0, 0, size, size);
 
     const floors = 4;
@@ -849,98 +864,50 @@ function createSubtleWallTexture(
     const cw = size / cols;
     for (let f = 0; f < floors; f++) {
       const fy = f * fh;
-      // Floor slab horizontal ledge highlight & underside shadow
-      ctx.fillStyle = 'rgba(255,253,248,0.75)';
-      ctx.fillRect(0, fy, size, 6);
-      ctx.fillStyle = 'rgba(95,88,78,0.12)';
-      ctx.fillRect(0, fy + 6, size, 3);
-
-      // Clean slender balcony/window rhythm (proportional in narrow medieval alleys)
-      for (let c = 0; c < cols; c++) {
-        const ww = 21;
-        const wh = 20;
-        const wx = c * cw + (cw - ww) * 0.5;
-        const wy = fy + 22;
-        ctx.fillStyle = (f + c) % 3 === 0 ? '#657787' : '#566878';
-        ctx.fillRect(wx, wy, ww, wh);
-        // Delicate central mullion
-        ctx.fillStyle = 'rgba(235,232,226,0.55)';
-        ctx.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
-        // Subtle light sky reflection top strip
-        ctx.fillStyle = 'rgba(225,238,248,0.20)';
-        ctx.fillRect(wx + 2, wy + 2, ww - 4, 6);
-        // Minimalist balcony rail hint below
-        ctx.fillStyle = 'rgba(130,122,110,0.16)';
-        ctx.fillRect(wx - 3, wy + wh + 2, ww + 6, 4);
-      }
-    }
-    ctx.fillStyle = '#efeae0';
-    ctx.fillRect(0, 0, 14, 14);
-  } else if (kind === 'skyscraper_glass') {
-    // Muted satin modern curtain-wall glass with vertical mullions (neutral light base for vertexColors!)
-    ctx.fillStyle = '#dbe6ef';
-    ctx.fillRect(0, 0, size, size);
-
-    const floors = 4;
-    const cols = 6;
-    const fh = size / floors;
-    const cw = size / cols;
-    for (let f = 0; f < floors; f++) {
-      const fy = f * fh;
-      // Glass pane band with gentle vertical reflection gradient
       const grad = ctx.createLinearGradient(0, fy, 0, fy + fh);
-      grad.addColorStop(0, '#c8d9e6');
-      grad.addColorStop(0.32, '#eef5fa');
-      grad.addColorStop(0.68, '#b8cad9');
-      grad.addColorStop(1, '#98adc0');
+      grad.addColorStop(0, '#cfdbe4');
+      grad.addColorStop(0.5, '#e8eff5');
+      grad.addColorStop(1, '#bccbd7');
       ctx.fillStyle = grad;
-      ctx.fillRect(0, fy + 4, size, fh - 8);
+      ctx.fillRect(0, fy + 8, size, fh - 16);
 
-      // Subtle spandrel floor line
-      ctx.fillStyle = 'rgba(54,72,88,0.34)';
-      ctx.fillRect(0, fy, size, 5);
-      ctx.fillStyle = 'rgba(235,244,250,0.40)';
-      ctx.fillRect(0, fy + 5, size, 2);
+      ctx.fillStyle = 'rgba(66, 82, 98, 0.30)';
+      ctx.fillRect(0, fy, size, 8);
+      ctx.fillStyle = 'rgba(240, 245, 250, 0.45)';
+      ctx.fillRect(0, fy + 8, size, 3);
 
-      // Subtle per-bay opacity variation
       for (let c = 0; c < cols; c++) {
-        if ((f * 5 + c * 3) % 4 === 0) {
-          ctx.fillStyle = 'rgba(240,248,255,0.16)';
-          ctx.fillRect(c * cw + 2, fy + 6, cw - 4, fh - 12);
-        }
-        // Restrained vertical mullion
-        ctx.fillStyle = 'rgba(62,78,94,0.26)';
-        ctx.fillRect(c * cw, fy, 2, fh);
+        ctx.fillStyle = 'rgba(78, 94, 110, 0.20)';
+        ctx.fillRect(c * cw, fy, 3, fh);
       }
     }
-    ctx.fillStyle = '#b9cbd9';
-    ctx.fillRect(0, 0, 14, 14);
+    ctx.fillStyle = '#c5d3de';
+    ctx.fillRect(0, size - 24, 24, 24);
   } else if (kind === 'terracotta_roof') {
-    // Tactile matte terracotta roof-tile ribs
-    ctx.fillStyle = '#f2ede8';
+    // Soft matte clay roof bands (no harsh high-frequency striping)
+    ctx.fillStyle = '#f4efe9';
     ctx.fillRect(0, 0, size, size);
-    const cols = 16;
+    const cols = 10;
     const cw = size / cols;
     for (let c = 0; c < cols; c++) {
-      ctx.fillStyle = c % 2 === 0 ? 'rgba(255,248,240,0.12)' : 'rgba(65,32,20,0.10)';
+      ctx.fillStyle = c % 2 === 0 ? 'rgba(255,248,242,0.12)' : 'rgba(90,50,36,0.07)';
       ctx.fillRect(c * cw, 0, cw, size);
     }
-    for (let y = 0; y < size; y += 24) {
-      ctx.fillStyle = 'rgba(60,30,18,0.08)';
-      ctx.fillRect(0, y, size, 2);
+    for (let y = 0; y < size; y += 64) {
+      ctx.fillStyle = 'rgba(84,46,32,0.06)';
+      ctx.fillRect(0, y, size, 3);
     }
   } else {
-    // Industrial corrugated metal / precast concrete panels
-    ctx.fillStyle = '#e9edf0';
+    // Calm architectural precast concrete / standing-seam panel
+    ctx.fillStyle = '#eceee9';
     ctx.fillRect(0, 0, size, size);
-    for (let x = 0; x < size; x += 8) {
-      ctx.fillStyle = (x / 8) % 2 === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(55,68,82,0.10)';
-      ctx.fillRect(x, 0, 4, size);
+    for (let x = 0; x < size; x += 32) {
+      ctx.fillStyle = (x / 32) % 2 === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(65,75,85,0.06)';
+      ctx.fillRect(x, 0, 16, size);
     }
-    // Subtle precast seam lines
-    for (let y = 0; y < size; y += 64) {
-      ctx.fillStyle = 'rgba(50,60,72,0.14)';
-      ctx.fillRect(0, y, size, 2);
+    for (let y = 0; y < size; y += 128) {
+      ctx.fillStyle = 'rgba(65,75,85,0.10)';
+      ctx.fillRect(0, y, size, 3);
     }
   }
 
@@ -958,7 +925,8 @@ function extrudeBuildingBody(
   roofCol: THREE.Color,
   uvWidthScaleM: number,
   uvHeightScaleM: number,
-  useSolidCornerOnFlat: boolean
+  useSolidCornerOnFlat: boolean,
+  plinthHeightAboveGroundM = 0
 ): THREE.BufferGeometry | null {
   if (b.polygon.length < 3) return null;
 
@@ -998,6 +966,11 @@ function extrudeBuildingBody(
   const topRefY = b.groundY + b.heightM;
   const baseVisY = b.groundY + Math.max(0, b.minHeightM);
   const visSpan = Math.max(3, topRefY - baseVisY);
+  const plinthCutY =
+    plinthHeightAboveGroundM > 0 && b.minHeightM < 0.8
+      ? Math.min(topRefY - 0.8, b.groundY + plinthHeightAboveGroundM)
+      : -Infinity;
+  const stonePlinthCol = new THREE.Color(PASTELLO_PALETTE.buildingPlinthHex);
 
   for (let v = 0; v < posAttr.count; v++) {
     const vx = posAttr.getX(v);
@@ -1009,18 +982,21 @@ function extrudeBuildingBody(
 
     const isRoof = ny > 0.7;
     const isFlat = isRoof || ny < -0.7;
-    // Gentle diorama ambient occlusion near ground line
+    const inPlinthBand = !isFlat && plinthCutY > -Infinity && vy <= plinthCutY + 0.05;
+
+    // Ground contact AO near building base + warm stone plinth tint below ~2.2m
     const hT = Math.max(0, Math.min(1, (vy - baseVisY) / visSpan));
-    const ao = isRoof ? 1.0 : 0.88 + 0.12 * hT;
-    const c = isRoof ? roofCol : wallCol;
+    const ao = isRoof ? 1.0 : 0.78 + 0.22 * Math.min(1, hT * 1.8);
+    const c = isRoof ? roofCol : inPlinthBand ? stonePlinthCol : wallCol;
     colArr[v * 3] = Math.min(1, c.r * ao);
     colArr[v * 3 + 1] = Math.min(1, c.g * ao);
     colArr[v * 3 + 2] = Math.min(1, c.b * ao);
 
-    if (isFlat) {
-      if (useSolidCornerOnFlat) {
+    if (isFlat || inPlinthBand) {
+      if (useSolidCornerOnFlat || inPlinthBand) {
+        // Sample solid windowless corner patch so ZERO windows appear in the base plinth!
         uvArr[v * 2] = 0.02;
-        uvArr[v * 2 + 1] = 0.98;
+        uvArr[v * 2 + 1] = 0.02;
       } else {
         uvArr[v * 2] = vx / uvWidthScaleM;
         uvArr[v * 2 + 1] = vz / uvWidthScaleM;
@@ -1029,8 +1005,9 @@ function extrudeBuildingBody(
       const hLen = Math.max(1e-4, Math.hypot(nx, nz));
       const tx = -nz / hLen;
       const tz = nx / hLen;
+      const uvOriginY = plinthCutY > -Infinity ? plinthCutY : topRefY;
       uvArr[v * 2] = (vx * tx + vz * tz) / uvWidthScaleM;
-      uvArr[v * 2 + 1] = (vy - topRefY) / uvHeightScaleM;
+      uvArr[v * 2 + 1] = (vy - uvOriginY) / uvHeightScaleM;
     }
   }
   nonIdx.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
@@ -1204,11 +1181,40 @@ export function buildArtOfRallyBuildingMeshes(params: {
   const apartmentGeoms: THREE.BufferGeometry[] = [];
   const glassGeoms: THREE.BufferGeometry[] = [];
   const stoneAccentGeoms: THREE.BufferGeometry[] = [];
+  const buildingPlinthGeoms: THREE.BufferGeometry[] = [];
+  const buildingShadowBandGeoms: THREE.BufferGeometry[] = [];
   const terracottaRoofGeoms: THREE.BufferGeometry[] = [];
   const industrialMetalGeoms: THREE.BufferGeometry[] = [];
   const monumentMaquetteGeoms: THREE.BufferGeometry[] = [];
   const monumentPlinthGeoms: THREE.BufferGeometry[] = [];
   const monumentMarkers: MonumentMarkerAnchor[] = [];
+
+  const plinthStoneCol = new THREE.Color(PASTELLO_PALETTE.buildingPlinthHex);
+  const shadowBandCol = new THREE.Color(PASTELLO_PALETTE.buildingShadowBandHex);
+  const addRegularBuildingGrounding = (b: CompiledBuildingCollider, heightM: number) => {
+    if (b.minHeightM >= 0.8) return;
+    const plinthH = Math.min(Math.max(1.4, heightM * 0.42), PASTELLO_PALETTE.buildingPlinthHeightM);
+    const expanded = expandPolygonOutwardXZ(b.polygon, 0.24);
+    // Solid windowless warm-stone plinth/basamento extending deep underground so slopes NEVER expose windows
+    extrudePolygonCap(
+      buildingPlinthGeoms,
+      expanded,
+      b.groundY - 12.0,
+      12.0 + plinthH,
+      plinthStoneCol,
+      0.78
+    );
+    // Thin dark ambient-occlusion contact shadow skirt hugging the base of the plinth
+    const shadowPoly = expandPolygonOutwardXZ(b.polygon, 0.48);
+    extrudePolygonCap(
+      buildingShadowBandGeoms,
+      shadowPoly,
+      b.groundY - 6.0,
+      6.28,
+      shadowBandCol,
+      0.70
+    );
+  };
 
   const registerMonumentAnchor = (
     rawName: string | undefined,
@@ -1411,9 +1417,11 @@ export function buildArtOfRallyBuildingMeshes(params: {
         wallCol.clone().multiplyScalar(0.75),
         10.0,
         10.0,
-        false
+        false,
+        PASTELLO_PALETTE.buildingPlinthHeightM
       );
       if (body) industrialMetalGeoms.push(body);
+      addRegularBuildingGrounding(b, b.heightM);
 
       const rectangularity = m.areaM2 / Math.max(1, m.majorLenM * m.minorLenM);
       if (rectangularity >= 0.76 && m.majorLenM >= 9 && m.minorLenM >= 6) {
@@ -1463,34 +1471,38 @@ export function buildArtOfRallyBuildingMeshes(params: {
       const body = extrudeBuildingBody(
         b,
         wallCol,
-        wallCol.clone().multiplyScalar(0.84),
+        wallCol.clone().multiplyScalar(0.88),
         12.0,
         11.0,
-        true
+        true,
+        PASTELLO_PALETTE.buildingPlinthHeightM
       );
       if (body) warmMasonryGeoms.push(body);
+      addRegularBuildingGrounding(b, b.heightM);
 
-      // Polygon-hugging terracotta roof (tight <= 0.22m eaves on rectangles; zero overhang on L/curved blocks!)
+      // Polygon-hugging matte terracotta roof (tight <= 0.22m eaves on rectangles; zero overhang on L/curved blocks!)
       const roofH = Math.max(1.6, Math.min(3.5, m.minorLenM * 0.28));
       addPolygonHippedRoof(terracottaRoofGeoms, b.polygon, m, topY, roofH, 0.22, roofTileCol);
       continue;
     }
 
     if (buildingCategory === 'skyscraper') {
-      // Muted satin blue-gray curtain-wall glass with vertical mullions
+      // Muted satin blue-gray curtain-wall glass with vertical mullions + solid ground plinth
       const body = extrudeBuildingBody(
         b,
         wallCol,
         new THREE.Color(0x98a5b1),
         14.0,
         13.0,
-        true
+        true,
+        PASTELLO_PALETTE.buildingPlinthHeightM
       );
       if (body) glassGeoms.push(body);
+      addRegularBuildingGrounding(b, b.heightM);
 
-      // Exact-polygon architectural crown cornice slab (never an oversized gray OBB rectangle!)
-      const crownCol = new THREE.Color(0xc5ced6);
-      const pentCol = new THREE.Color(0x97a2ad);
+      // Exact-polygon architectural crown cornice slab
+      const crownCol = new THREE.Color(0xcfd6dc);
+      const pentCol = new THREE.Color(0x9ea7af);
       extrudePolygonCap(stoneAccentGeoms, b.polygon, topY - 0.06, 0.48, crownCol, 0.95);
       addPolygonParapet(stoneAccentGeoms, b.polygon, topY + 0.38, 0.52, 0.32, crownCol.clone().multiplyScalar(0.95));
 
@@ -1516,10 +1528,19 @@ export function buildArtOfRallyBuildingMeshes(params: {
       continue;
     }
 
-    // Default: 'apartment' (medium residential city block with horizontal bands & exact-polygon parapet)
-    const flatGravelCol = new THREE.Color(0xb8b5ae);
-    const body = extrudeBuildingBody(b, wallCol, flatGravelCol, 14.0, 13.0, true);
+    // Default: 'apartment' (matte Scandinavian residential block with solid stone plinth & clean parapet)
+    const flatGravelCol = new THREE.Color(0xc4bfb6);
+    const body = extrudeBuildingBody(
+      b,
+      wallCol,
+      flatGravelCol,
+      14.0,
+      13.0,
+      true,
+      PASTELLO_PALETTE.buildingPlinthHeightM
+    );
     if (body) apartmentGeoms.push(body);
+    addRegularBuildingGrounding(b, b.heightM);
 
     // Raised parapet rim tracing the actual polygon edges + safe rooftop stair/elevator block
     if (m.majorLenM >= 6 && m.minorLenM >= 5) {
@@ -1632,14 +1653,45 @@ export function buildArtOfRallyBuildingMeshes(params: {
     }
   }
 
+  finalizeBatch(buildingPlinthGeoms, () => {
+    return new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.94,
+      metalness: 0.01,
+      flatShading: true,
+    });
+  });
+
+  if (buildingShadowBandGeoms.length > 0) {
+    const mergedShadow = mergeGeometries(buildingShadowBandGeoms);
+    for (let i = 0; i < buildingShadowBandGeoms.length; i++) buildingShadowBandGeoms[i].dispose();
+    if (mergedShadow) {
+      const shadowMesh = new THREE.Mesh(
+        mergedShadow,
+        new THREE.MeshBasicMaterial({
+          color: PASTELLO_PALETTE.buildingShadowBandHex,
+          transparent: true,
+          opacity: 0.28,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
+      );
+      shadowMesh.name = 'buildings_contact_ao_skirt';
+      shadowMesh.renderOrder = 1;
+      out.push(shadowMesh);
+    }
+  }
+
   finalizeBatch(warmMasonryGeoms, () => {
     const tex = createSubtleWallTexture('warm_masonry', maxAnisotropy);
     onDisposableTexture?.(tex);
     return new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: tex,
-      roughness: 0.89,
-      metalness: 0.02,
+      roughness: 0.93,
+      metalness: 0.01,
     });
   });
 
@@ -1649,16 +1701,16 @@ export function buildArtOfRallyBuildingMeshes(params: {
     return new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: tex,
-      roughness: 0.87,
-      metalness: 0.03,
+      roughness: 0.92,
+      metalness: 0.01,
     });
   });
 
   finalizeBatch(stoneAccentGeoms, () => {
     return new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.04,
+      roughness: 0.91,
+      metalness: 0.02,
     });
   });
 
@@ -1668,8 +1720,8 @@ export function buildArtOfRallyBuildingMeshes(params: {
     return new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: tex,
-      roughness: 0.80,
-      metalness: 0.04,
+      roughness: 0.88,
+      metalness: 0.02,
     });
   });
 
@@ -1679,8 +1731,8 @@ export function buildArtOfRallyBuildingMeshes(params: {
     return new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: tex,
-      roughness: 0.54,
-      metalness: 0.36,
+      roughness: 0.72,
+      metalness: 0.20,
     });
   });
 
@@ -1690,8 +1742,8 @@ export function buildArtOfRallyBuildingMeshes(params: {
     return new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: tex,
-      roughness: 0.23,
-      metalness: 0.44,
+      roughness: 0.34,
+      metalness: 0.30,
     });
   });
 

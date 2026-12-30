@@ -11,7 +11,7 @@ import {
   type TerrainSample,
 } from '../physics/surfaces';
 import type { CustomHorizontalCollider } from '../physics/vehiclePhysics';
-import type { GraphicStyle } from '../scene/graphicStyle';
+import { PASTELLO_PALETTE, type GraphicStyle } from '../scene/graphicStyle';
 import type {
   BarrierHullCollisionResult,
   ObstacleCollisionResult,
@@ -1593,12 +1593,12 @@ function buildFreeRoamTerrainMesh(
   const uvs = new Float32Array(vertCount * 2);
   const indices = new Uint32Array((size - 1) * (size - 1) * 6);
 
-  // Exact Art of Rally palette matching realTrack3D.ts
-  const grassLow = new THREE.Color(0x4b6e39);
-  const grassAlpine = new THREE.Color(0x6c7c59);
-  const rockHigh = new THREE.Color(0x7c7d78);
-  const snowPeak = new THREE.Color(0xcdd8e3);
-  const sandShore = new THREE.Color(0xb8a882);
+  // Pastello Scandinavian palette matching realTrack3D.ts
+  const grassLow = new THREE.Color(PASTELLO_PALETTE.grassSageHex);
+  const grassAlpine = new THREE.Color(PASTELLO_PALETTE.grassAlpineHex);
+  const rockHigh = new THREE.Color(PASTELLO_PALETTE.rockWarmHex);
+  const snowPeak = new THREE.Color(PASTELLO_PALETTE.snowSoftHex);
+  const sandShore = new THREE.Color(PASTELLO_PALETTE.sandWarmHex);
   const tmpColor = new THREE.Color();
 
   for (let iy = 0; iy < size; iy++) {

@@ -39,6 +39,7 @@ import {
   type BlockCurbCoverage,
 } from '../tracks/trackRoadFeatures';
 import {
+  getCachedClayCurbTexture,
   getCachedCurbStripeTexture,
   getCachedRacingCurbTexture,
   getCachedStartCheckeredTexture,
@@ -46,7 +47,7 @@ import {
   getCachedTerrainDetailTextureSet,
   type SurfaceTextureSet,
 } from './textures';
-import type { GraphicStyle } from './graphicStyle';
+import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
 import { buildHorizonLandscape } from './horizonLandscape';
 import { buildTrackSceneryRenderer } from './trackSceneryRenderer';
 import {
@@ -918,12 +919,13 @@ export function buildTrackRenderer(
   );
 
   const proCurbTex = getCachedRacingCurbTexture(maxAnisotropy, 1, 1);
+  const clayCurbTex = getCachedClayCurbTexture(maxAnisotropy, 1, 1);
   const minCurbTex = getCachedCurbStripeTexture(1, 1);
   const curbMat = trackBase(
     new THREE.MeshStandardMaterial({
       map: proCurbTex,
-      roughness: 0.6,
-      metalness: 0.05,
+      roughness: 0.78,
+      metalness: 0.02,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -933,54 +935,54 @@ export function buildTrackRenderer(
   const guardrailMat = trackBase(
     new THREE.MeshStandardMaterial({
       color: 0xcbd5e1,
-      roughness: 0.32,
-      metalness: 0.78,
+      roughness: 0.36,
+      metalness: 0.72,
       side: THREE.DoubleSide,
     })
   );
   const guardrailPostMat = trackBase(
     new THREE.MeshStandardMaterial({
       color: 0x64748b,
-      roughness: 0.45,
-      metalness: 0.65,
+      roughness: 0.52,
+      metalness: 0.55,
     })
   );
   const circuitWallMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0xdbe2ea,
-      roughness: 0.78,
-      metalness: 0.08,
+      color: PASTELLO_PALETTE.barrierWhiteNum,
+      roughness: 0.88,
+      metalness: 0.02,
       side: THREE.DoubleSide,
     })
   );
   const shoulderMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.9,
-      metalness: 0.04,
+      color: PASTELLO_PALETTE.shoulderSlateNum,
+      roughness: 0.94,
+      metalness: 0.02,
       side: THREE.DoubleSide,
     })
   );
   const concreteMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0x64748b,
-      roughness: 0.86,
-      metalness: 0.06,
+      color: 0x767d85,
+      roughness: 0.90,
+      metalness: 0.02,
       side: THREE.DoubleSide,
     })
   );
   const concretePlinthMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0x475569,
-      roughness: 0.92,
-      metalness: 0.04,
+      color: 0x5c636b,
+      roughness: 0.94,
+      metalness: 0.02,
     })
   );
   const edgeLineMat = trackBase(
     new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      roughness: 0.65,
-      metalness: 0.02,
+      color: PASTELLO_PALETTE.roadLineHex,
+      roughness: 0.82,
+      metalness: 0.0,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -1259,7 +1261,7 @@ export function buildTrackRenderer(
     const uv = geo.attributes.uv as THREE.BufferAttribute;
     const vertCount = pos.count;
     const colors = new Float32Array(vertCount * 3);
-    const cGrass = new THREE.Color('#3a6127');
+    const cGrass = new THREE.Color(PASTELLO_PALETTE.grassSageHex);
 
     if (isFlatEmpty) {
       const flatY = isIsland ? -0.04 : -0.05;
@@ -1321,9 +1323,9 @@ export function buildTrackRenderer(
     geo.computeVertexNormals();
     const normAttr = geo.attributes.normal as THREE.BufferAttribute;
 
-    const cRock = new THREE.Color('#5a564f');
-    const cAlpineRock = new THREE.Color('#3b434f');
-    const cSnow = new THREE.Color('#f4f8fc');
+    const cRock = new THREE.Color(PASTELLO_PALETTE.rockWarmHex);
+    const cAlpineRock = new THREE.Color(PASTELLO_PALETTE.mountainMistHex);
+    const cSnow = new THREE.Color(PASTELLO_PALETTE.snowSoftHex);
     const cTmp = new THREE.Color();
 
     for (let i = 0; i < vertCount; i++) {
@@ -1823,10 +1825,11 @@ export function buildTrackRenderer(
     }
   }
 
+  let currentGraphicStyle: GraphicStyle = 'motorsport_pro';
   const _baseColor = new THREE.Color();
   const _iceColor = new THREE.Color('#6f96b8');
-  const _snowColor = new THREE.Color('#dce7f2');
-  const _wetAsphaltColor = new THREE.Color('#131c28');
+  const _snowColor = new THREE.Color('#ebeff3');
+  const _wetAsphaltColor = new THREE.Color('#1a2431');
 
   function applyWeatherToMaterial(
     mat: THREE.MeshPhysicalMaterial,
@@ -1835,6 +1838,7 @@ export function buildTrackRenderer(
     env: EnvironmentConfig,
     surfaceWetness: number
   ): void {
+    const isPro = currentGraphicStyle === 'motorsport_pro';
     const spec = getSurfaceSpec(type, level);
     const isFreezing = env.temperatureC < 0;
     const isRaining = env.weather === 'light_rain' || env.weather === 'storm';
@@ -1844,6 +1848,62 @@ export function buildTrackRenderer(
     let roughness = spec.visual.roughness;
     let metalness = spec.visual.metalness;
     let clearcoat = spec.visual.clearcoat;
+
+    const isArgilla = currentGraphicStyle === 'argilla';
+    if (isArgilla) {
+      if (type === 'dry_asphalt') {
+        _baseColor.setHex(ARGILLA_PALETTE.asphaltDryHex);
+        roughness = 0.96;
+        metalness = 0.0;
+        clearcoat = 0.0;
+      } else if (type === 'wet_asphalt') {
+        _baseColor.setHex(ARGILLA_PALETTE.asphaltWetHex);
+        roughness = 0.34;
+        metalness = 0.06;
+        clearcoat = 0.36;
+      } else if (type === 'grass') {
+        _baseColor.setHex(
+          level >= 2 ? ARGILLA_PALETTE.grassMossHex : ARGILLA_PALETTE.grassMeadowHex
+        );
+        roughness = 0.98;
+        metalness = 0.0;
+        clearcoat = 0.0;
+      } else if (type === 'dirt_mud') {
+        _baseColor.setHex(ARGILLA_PALETTE.dirtClayHex);
+        roughness = 0.97;
+        metalness = 0.0;
+        clearcoat = 0.0;
+      } else if (type === 'snow_ice') {
+        _baseColor.setHex(ARGILLA_PALETTE.snowCreamHex);
+        roughness = 0.88;
+        metalness = 0.0;
+        clearcoat = 0.0;
+      }
+    } else if (isPro) {
+      if (type === 'dry_asphalt') {
+        _baseColor.setHex(PASTELLO_PALETTE.asphaltDryHex);
+        roughness = 0.90;
+        metalness = 0.03;
+        clearcoat = 0.0;
+      } else if (type === 'wet_asphalt') {
+        _baseColor.setHex(PASTELLO_PALETTE.asphaltWetHex);
+        roughness = 0.18;
+        metalness = 0.16;
+        clearcoat = 0.72;
+      } else if (type === 'grass') {
+        _baseColor.setHex(level >= 2 ? PASTELLO_PALETTE.grassApronHex : PASTELLO_PALETTE.grassSageHex);
+        roughness = 0.96;
+        metalness = 0.0;
+      } else if (type === 'dirt_mud') {
+        _baseColor.setHex(PASTELLO_PALETTE.dirtWarmHex);
+        roughness = 0.95;
+        metalness = 0.0;
+      } else if (type === 'snow_ice') {
+        _baseColor.setHex(PASTELLO_PALETTE.snowSoftHex);
+        roughness = 0.80;
+        metalness = 0.02;
+      }
+    }
 
     const isNaturallyWet =
       type === 'wet_asphalt' ||
@@ -1885,23 +1945,56 @@ export function buildTrackRenderer(
   }
 
   function setGraphicStyle(style: GraphicStyle): void {
+    currentGraphicStyle = style;
     const isPro = style === 'motorsport_pro';
-    const sets = isPro ? proTextureSets : minimalTextureSets;
+    const isArgilla = style === 'argilla';
+    const sets = isPro || isArgilla ? proTextureSets : minimalTextureSets;
 
     horizonLandscape.setGraphicStyle(style);
     sceneryRig.setGraphicStyle(style, sets.grass);
 
     fieldMat.map = sets.grass.map;
     fieldMat.bumpMap = sets.grass.bumpMap;
-    fieldMat.bumpScale = isPro ? 0.055 : 0.04;
+    fieldMat.bumpScale = isArgilla ? 0.025 : isPro ? 0.03 : 0.04;
+    fieldMat.flatShading = isArgilla;
     fieldMat.needsUpdate = true;
 
-    terrainMat.bumpScale = isPro ? 0.055 : 0.04;
+    terrainMat.bumpScale = isArgilla ? 0.025 : isPro ? 0.03 : 0.04;
+    terrainMat.flatShading = isArgilla;
     terrainMat.needsUpdate = true;
 
-    curbMat.map = isPro ? proCurbTex : minCurbTex;
-    curbMat.roughness = isPro ? 0.6 : 0.65;
+    curbMat.map = isArgilla ? clayCurbTex : isPro ? proCurbTex : minCurbTex;
+    curbMat.roughness = isArgilla ? 0.94 : isPro ? 0.78 : 0.65;
+    curbMat.flatShading = isArgilla;
     curbMat.needsUpdate = true;
+
+    circuitWallMat.color.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.barrierCreamNum
+        : isPro
+        ? PASTELLO_PALETTE.barrierWhiteNum
+        : 0xdbe2ea
+    );
+    circuitWallMat.flatShading = isArgilla;
+    circuitWallMat.needsUpdate = true;
+
+    shoulderMat.color.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.shoulderStoneNum
+        : isPro
+        ? PASTELLO_PALETTE.shoulderSlateNum
+        : 0x334155
+    );
+    shoulderMat.flatShading = isArgilla;
+    shoulderMat.needsUpdate = true;
+
+    edgeLineMat.color.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.roadLineHex
+        : isPro
+        ? PASTELLO_PALETTE.roadLineHex
+        : 0xf8fafc
+    );
 
     for (const type of SURFACE_ORDER) {
       const texSet = sets[type];
@@ -1912,12 +2005,16 @@ export function buildTrackRenderer(
           mat.bumpMap = texSet.bumpMap;
           mat.bumpScale =
             type === 'dry_asphalt' && lvl === 3
-              ? isPro
-                ? 0.1
+              ? isArgilla
+                ? 0.035
+                : isPro
+                ? 0.04
                 : 0.08
+              : isArgilla
+              ? 0.025
               : isPro
-                ? 0.055
-                : 0.04;
+              ? 0.03
+              : 0.04;
           mat.needsUpdate = true;
         }
       }
@@ -1929,6 +2026,7 @@ export function buildTrackRenderer(
     surfaceWetness: number,
     lampsOnFactor: number = 0
   ): void {
+    const isArgilla = currentGraphicStyle === 'argilla';
     applyWeatherToMaterial(fieldMat, 'grass', 1, env, surfaceWetness);
     if (env.weather === 'snow') {
       terrainMat.color.set('#ffffff').lerp(_snowColor, 0.55);
@@ -1936,11 +2034,11 @@ export function buildTrackRenderer(
       terrainMat.clearcoat = 0.08;
     } else if (surfaceWetness > 0.05) {
       terrainMat.color.set('#ffffff').multiplyScalar(1 - surfaceWetness * 0.24);
-      terrainMat.roughness = THREE.MathUtils.lerp(0.91, 0.48, surfaceWetness);
-      terrainMat.clearcoat = surfaceWetness * 0.36;
+      terrainMat.roughness = THREE.MathUtils.lerp(isArgilla ? 0.96 : 0.91, 0.48, surfaceWetness);
+      terrainMat.clearcoat = surfaceWetness * (isArgilla ? 0.2 : 0.36);
     } else {
-      terrainMat.color.set('#ffffff');
-      terrainMat.roughness = 0.91;
+      terrainMat.color.setHex(isArgilla ? 0xf6eedf : 0xffffff);
+      terrainMat.roughness = isArgilla ? 0.97 : 0.91;
       terrainMat.clearcoat = 0.0;
     }
     for (const type of SURFACE_ORDER) {

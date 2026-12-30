@@ -328,62 +328,62 @@ export function buildVehicleVisualRig(
     return geo;
   };
 
-  // Materials
+  // Materials (Pastello Scandinavian matte satin defaults; Minimal Classic restored via setGraphicStyle)
   const paintMat = trackPersist(
     new THREE.MeshPhysicalMaterial({
       color: 0xb91c1c,
-      metalness: 0.52,
-      roughness: 0.25,
-      clearcoat: isSoftwareGl ? 0.25 : 0.88,
-      clearcoatRoughness: 0.14,
+      metalness: 0.08,
+      roughness: 0.62,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.65,
     })
   );
   const darkCarbonMat = trackPersist(
     new THREE.MeshStandardMaterial({
-      color: 0x141820,
-      metalness: 0.14,
-      roughness: 0.78,
+      color: 0x1b2029,
+      metalness: 0.08,
+      roughness: 0.86,
     })
   );
   const dashMat = trackPersist(
     new THREE.MeshStandardMaterial({
-      color: 0x0f131a,
-      metalness: 0.05,
-      roughness: 0.88,
+      color: 0x141922,
+      metalness: 0.04,
+      roughness: 0.90,
     })
   );
   const alloyMat = trackPersist(
     new THREE.MeshStandardMaterial({
-      color: 0xcbd5e1,
-      metalness: 0.88,
-      roughness: 0.2,
+      color: 0xc8cfd8,
+      metalness: 0.56,
+      roughness: 0.36,
     })
   );
   const tireMat = trackPersist(
     new THREE.MeshStandardMaterial({
-      color: 0x17191e,
+      color: 0x1e2126,
       metalness: 0.02,
-      roughness: 0.88,
+      roughness: 0.94,
     })
   );
   const glassMat = trackPersist(
     new THREE.MeshPhysicalMaterial({
-      color: 0x94c2e6,
-      metalness: 0.14,
-      roughness: 0.06,
+      color: 0x4b6882,
+      metalness: 0.12,
+      roughness: 0.16,
       transparent: true,
-      opacity: 0.17,
+      opacity: 0.28,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
   );
   const sideGlassMat = trackPersist(
     new THREE.MeshPhysicalMaterial({
-      color: 0x1e293b,
-      metalness: 0.25,
-      roughness: 0.08,
+      color: 0x16202c,
+      metalness: 0.18,
+      roughness: 0.14,
       transparent: true,
-      opacity: 0.40,
+      opacity: 0.56,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
@@ -427,11 +427,11 @@ export function buildVehicleVisualRig(
   );
   const roofContrastMat = trackPersist(
     new THREE.MeshPhysicalMaterial({
-      color: 0x181e29,
-      metalness: 0.24,
-      roughness: 0.42,
-      clearcoat: isSoftwareGl ? 0.15 : 0.65,
-      clearcoatRoughness: 0.22,
+      color: 0x1f2632,
+      metalness: 0.06,
+      roughness: 0.68,
+      clearcoat: 0.05,
+      clearcoatRoughness: 0.72,
     })
   );
   const liveryAccentMat = trackPersist(
@@ -741,7 +741,7 @@ export function buildVehicleVisualRig(
     wheelAssemblies[id] = { steerGroup, spinGroup, caliperMesh, strutMesh };
   }
 
-  // Contact Shadow Disc
+  // Ground-hugging Contact Shadow Disc (aligned to road slope with polygonOffset so hills never clip it)
   let f1HaloCenterMeshes: THREE.Object3D[] = [];
   let isCockpitMode = false;
   const shadowTex = trackPersist(createContactShadowTexture());
@@ -749,16 +749,17 @@ export function buildVehicleVisualRig(
     new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.80,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
     })
   );
-  const contactShadowMesh = new THREE.Mesh(
-    trackPersist(new THREE.PlaneGeometry(2.6, 5.1)),
-    shadowMat
-  );
-  contactShadowMesh.rotation.x = -Math.PI / 2;
-  contactShadowMesh.renderOrder = 2;
+  const shadowGeo = trackPersist(new THREE.PlaneGeometry(2.65, 5.15));
+  shadowGeo.rotateX(-Math.PI / 2);
+  const contactShadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+  contactShadowMesh.renderOrder = 4;
   root.add(contactShadowMesh);
 
   let currentWidthOffset = 0;
@@ -806,7 +807,7 @@ export function buildVehicleVisualRig(
     const dim = setup.dimensions;
     const shape = setup.bodyShape;
     const brakeSpec = BRAKE_TYPE_SPECS[setup.brakes.brakeType];
-    const isProStyle = currentGraphicStyle === 'motorsport_pro';
+    const isProStyle = currentGraphicStyle !== 'minimal_classic';
     const isSportCar = setup.bodyType === 'sportiva' || setup.bodyType === 'utilitaria';
     const isCommercial = setup.bodyType === 'furgone' || setup.bodyType === 'camion';
     const baseBodyHeightScale =
@@ -2151,8 +2152,19 @@ export function buildVehicleVisualRig(
       tireMat.color.setHex(0x191d24);
       tireMat.roughness = 0.90;
     } else {
-      tireMat.color.setHex(0x17191e);
-      tireMat.roughness = 0.84;
+      tireMat.color.setHex(
+        currentGraphicStyle === 'argilla'
+          ? 0x262422
+          : currentGraphicStyle === 'motorsport_pro'
+          ? 0x1e2126
+          : 0x17191e
+      );
+      tireMat.roughness =
+        currentGraphicStyle === 'argilla'
+          ? 0.96
+          : currentGraphicStyle === 'motorsport_pro'
+          ? 0.94
+          : 0.84;
     }
 
     const key = computeBodyGeometryKey(setup, currentGraphicStyle);
@@ -2165,9 +2177,83 @@ export function buildVehicleVisualRig(
   function setGraphicStyle(style: GraphicStyle): void {
     if (currentGraphicStyle === style) return;
     currentGraphicStyle = style;
-    paintMat.clearcoat = isSoftwareGl
-      ? style === 'motorsport_pro' ? 0.35 : 0.15
-      : style === 'motorsport_pro' ? 0.92 : 0.65;
+    const isPastello = style === 'motorsport_pro';
+    const isArgilla = style === 'argilla';
+    if (isArgilla) {
+      // Velvety ultra-matte painted-model clay finish (zero fake glossy reflections)
+      paintMat.metalness = 0.02;
+      paintMat.roughness = 0.86;
+      paintMat.clearcoat = 0.0;
+      paintMat.clearcoatRoughness = 1.0;
+      paintMat.flatShading = true;
+      paintMat.needsUpdate = true;
+
+      roofContrastMat.metalness = 0.02;
+      roofContrastMat.roughness = 0.88;
+      roofContrastMat.clearcoat = 0.0;
+      roofContrastMat.clearcoatRoughness = 1.0;
+      roofContrastMat.flatShading = true;
+      roofContrastMat.needsUpdate = true;
+
+      glassMat.color.setHex(0x5d7487);
+      glassMat.roughness = 0.55;
+      glassMat.opacity = 0.34;
+      sideGlassMat.color.setHex(0x2d3a46);
+      sideGlassMat.roughness = 0.55;
+      sideGlassMat.opacity = 0.62;
+      alloyMat.metalness = 0.08;
+      alloyMat.roughness = 0.72;
+      shadowMat.opacity = 0.72;
+    } else if (isPastello) {
+      paintMat.metalness = 0.08;
+      paintMat.roughness = 0.62;
+      paintMat.clearcoat = 0.08;
+      paintMat.clearcoatRoughness = 0.65;
+      paintMat.flatShading = false;
+      paintMat.needsUpdate = true;
+
+      roofContrastMat.metalness = 0.06;
+      roofContrastMat.roughness = 0.68;
+      roofContrastMat.clearcoat = 0.05;
+      roofContrastMat.clearcoatRoughness = 0.72;
+      roofContrastMat.flatShading = false;
+      roofContrastMat.needsUpdate = true;
+
+      glassMat.color.setHex(0x4b6882);
+      glassMat.roughness = 0.16;
+      glassMat.opacity = 0.28;
+      sideGlassMat.color.setHex(0x16202c);
+      sideGlassMat.roughness = 0.14;
+      sideGlassMat.opacity = 0.56;
+      alloyMat.metalness = 0.56;
+      alloyMat.roughness = 0.36;
+      shadowMat.opacity = 0.80;
+    } else {
+      // Minimal Classic backup materials (preserved)
+      paintMat.metalness = 0.52;
+      paintMat.roughness = 0.25;
+      paintMat.clearcoat = isSoftwareGl ? 0.15 : 0.65;
+      paintMat.clearcoatRoughness = 0.14;
+      paintMat.flatShading = false;
+      paintMat.needsUpdate = true;
+
+      roofContrastMat.metalness = 0.24;
+      roofContrastMat.roughness = 0.42;
+      roofContrastMat.clearcoat = isSoftwareGl ? 0.15 : 0.65;
+      roofContrastMat.clearcoatRoughness = 0.22;
+      roofContrastMat.flatShading = false;
+      roofContrastMat.needsUpdate = true;
+
+      glassMat.color.setHex(0x94c2e6);
+      glassMat.roughness = 0.06;
+      glassMat.opacity = 0.17;
+      sideGlassMat.color.setHex(0x1e293b);
+      sideGlassMat.roughness = 0.08;
+      sideGlassMat.opacity = 0.40;
+      alloyMat.metalness = 0.88;
+      alloyMat.roughness = 0.20;
+      shadowMat.opacity = 0.62;
+    }
     applySetup(lastAppliedSetup);
   }
 
@@ -2600,6 +2686,14 @@ export function buildVehicleVisualRig(
   const _upAxis = new THREE.Vector3(0, 1, 0);
   const _chassisEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   const _chassisOffsetVec = new THREE.Vector3();
+  const _shadowSlopeQuat = new THREE.Quaternion();
+  const _shadowNormal = new THREE.Vector3();
+  const _wheelFL = new THREE.Vector3();
+  const _wheelFR = new THREE.Vector3();
+  const _wheelRL = new THREE.Vector3();
+  const _wheelRR = new THREE.Vector3();
+  const _edgeFwd = new THREE.Vector3();
+  const _edgeSide = new THREE.Vector3();
 
   function updateFromTelemetry(
     telemetry: VehicleTelemetry,
@@ -2652,6 +2746,13 @@ export function buildVehicleVisualRig(
       wheelAssemblies[id].steerGroup.visible = false;
     }
 
+    let wheelBottomSum = 0;
+    let wheelCount = 0;
+    let hasFL = false;
+    let hasFR = false;
+    let hasRL = false;
+    let hasRR = false;
+
     for (const wt of telemetry.allWheels) {
       const asm = wheelAssemblies[wt.id];
       if (!asm) continue;
@@ -2670,19 +2771,53 @@ export function buildVehicleVisualRig(
       asm.spinGroup.rotation.x = -wt.spinAngleRad;
       asm.strutMesh.scale.y = Math.max(0.55, 1.18 - wt.suspensionCompression * 0.65);
 
-      if (wt.worldY - rWheel < lowestWheelBottomY) {
-        lowestWheelBottomY = wt.worldY - rWheel;
+      const bottomY = wt.worldY - rWheel;
+      wheelBottomSum += bottomY;
+      wheelCount++;
+      if (bottomY < lowestWheelBottomY) {
+        lowestWheelBottomY = bottomY;
+      }
+
+      if (wt.id === 'FL') {
+        _wheelFL.set(wt.worldX, bottomY, wt.worldZ);
+        hasFL = true;
+      } else if (wt.id === 'FR') {
+        _wheelFR.set(wt.worldX, bottomY, wt.worldZ);
+        hasFR = true;
+      } else if (wt.id === 'RL') {
+        _wheelRL.set(wt.worldX, bottomY, wt.worldZ);
+        hasRL = true;
+      } else if (wt.id === 'RR') {
+        _wheelRR.set(wt.worldX, bottomY, wt.worldZ);
+        hasRR = true;
       }
     }
 
+    // Align contact shadow to the road slope defined by wheel contact patches so it never clips on hills
+    const shadowY =
+      wheelCount > 0 ? wheelBottomSum / wheelCount + 0.032 : Math.max(0.025, lowestWheelBottomY + 0.032);
     contactShadowMesh.position.set(
       telemetry.posX + _chassisOffsetVec.x,
-      telemetry.allWheels.length > 0
-        ? lowestWheelBottomY + 0.025
-        : Math.max(0.02, lowestWheelBottomY + 0.025),
+      shadowY,
       telemetry.posZ + _chassisOffsetVec.z
     );
-    contactShadowMesh.rotation.z = telemetry.yawRad;
+    if (hasFL && hasFR && hasRL && hasRR) {
+      _edgeFwd.subVectors(_wheelFL, _wheelRL).add(_wheelFR).sub(_wheelRR).multiplyScalar(0.5);
+      _edgeSide.subVectors(_wheelFR, _wheelFL).add(_wheelRR).sub(_wheelRL).multiplyScalar(0.5);
+      _shadowNormal.crossVectors(_edgeSide, _edgeFwd);
+      if (_shadowNormal.y < 0) _shadowNormal.negate();
+      if (_shadowNormal.lengthSq() > 1e-6) {
+        _shadowNormal.normalize();
+        _shadowSlopeQuat.setFromUnitVectors(_upAxis, _shadowNormal);
+        contactShadowMesh.quaternion.copy(_shadowSlopeQuat).multiply(_yawQuat);
+      } else {
+        contactShadowMesh.rotation.order = 'YXZ';
+        contactShadowMesh.rotation.set(telemetry.pitchRad, telemetry.yawRad, telemetry.rollRad);
+      }
+    } else {
+      contactShadowMesh.rotation.order = 'YXZ';
+      contactShadowMesh.rotation.set(telemetry.pitchRad, telemetry.yawRad, telemetry.rollRad);
+    }
   }
 
   let wiperPhase = 0;

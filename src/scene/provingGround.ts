@@ -15,13 +15,14 @@ import {
   type SurfaceType,
 } from '../physics/surfaces';
 import {
+  getCachedClayCurbTexture,
   getCachedRacingCurbTexture,
   getCachedSurfaceTextureSet,
   createRampStripeTexture,
   createZoneSignTexture,
   type SurfaceTextureSet,
 } from './textures';
-import type { GraphicStyle } from './graphicStyle';
+import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
 import { buildHorizonLandscape } from './horizonLandscape';
 import { TEST_TRACK_FEEDER } from '../tracks/specialTestTracks';
 
@@ -80,8 +81,8 @@ export function buildProvingGround(
   const apronGeo = track(new THREE.PlaneGeometry(2600, 2600));
   const apronMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x33402f,
-      roughness: 0.95,
+      color: PASTELLO_PALETTE.grassApronHex,
+      roughness: 0.96,
       metalness: 0.0,
     })
   );
@@ -143,11 +144,12 @@ export function buildProvingGround(
   // Motorsport Pro Red/White Racing Curbs flanking main runway & zone borders
   const proCurbsGroup = new THREE.Group();
   const proCurbTex = getCachedRacingCurbTexture(maxAnisotropy, 1, 78);
+  const clayCurbTex = getCachedClayCurbTexture(maxAnisotropy, 1, 78);
   const proCurbMat = track(
     new THREE.MeshStandardMaterial({
       map: proCurbTex,
-      roughness: 0.62,
-      metalness: 0.04,
+      roughness: 0.78,
+      metalness: 0.02,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -334,9 +336,9 @@ export function buildProvingGround(
   const feederCenterX = (TEST_TRACK_FEEDER.startX + TEST_TRACK_FEEDER.endX) * 0.5;
   const feederAsphaltMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x2a313b,
-      roughness: 0.84,
-      metalness: 0.06,
+      color: PASTELLO_PALETTE.asphaltDryHex,
+      roughness: 0.90,
+      metalness: 0.03,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -422,11 +424,32 @@ export function buildProvingGround(
   function setGraphicStyle(style: GraphicStyle): void {
     currentStyle = style;
     const isPro = style === 'motorsport_pro';
-    proCurbsGroup.visible = isPro;
-    apronMat.color.setHex(isPro ? 0x33402f : 0x3b4436);
+    const isArgilla = style === 'argilla';
+    proCurbsGroup.visible = isPro || isArgilla;
+    proCurbMat.map = isArgilla ? clayCurbTex : proCurbTex;
+    proCurbMat.roughness = isArgilla ? 0.94 : 0.78;
+    proCurbMat.flatShading = isArgilla;
+    proCurbMat.needsUpdate = true;
+    apronMat.color.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.grassMeadowHex
+        : isPro
+        ? PASTELLO_PALETTE.grassApronHex
+        : 0x3b4436
+    );
+    apronMat.flatShading = isArgilla;
+    apronMat.needsUpdate = true;
+    feederAsphaltMat.color.setHex(
+      isArgilla
+        ? ARGILLA_PALETTE.asphaltDryHex
+        : isPro
+        ? PASTELLO_PALETTE.asphaltDryHex
+        : 0x2a313b
+    );
+    feederAsphaltMat.roughness = isArgilla ? 0.96 : isPro ? 0.90 : 0.84;
     horizonLandscape.setGraphicStyle(style);
     for (const zone of PROVING_GROUND_ZONES) {
-      const texSet = (isPro ? proTextureSets : minimalTextureSets)[zone.type];
+      const texSet = (isPro || isArgilla ? proTextureSets : minimalTextureSets)[zone.type];
       const mat = zoneMaterials[zone.type];
       if (mat.map !== texSet.map) {
         mat.map = texSet.map;
@@ -448,8 +471,9 @@ export function buildProvingGround(
     const isFreezing = env.temperatureC < 0;
     const isRaining = env.weather === 'light_rain' || env.weather === 'storm';
     const isSnowing = env.weather === 'snow';
-    const activeSets = currentStyle === 'motorsport_pro' ? proTextureSets : minimalTextureSets;
     const isPro = currentStyle === 'motorsport_pro';
+    const isArgilla = currentStyle === 'argilla';
+    const activeSets = isPro || isArgilla ? proTextureSets : minimalTextureSets;
 
     for (const zone of PROVING_GROUND_ZONES) {
       const activeType = config.globalOverride ?? zone.type;
@@ -468,6 +492,63 @@ export function buildProvingGround(
       let roughness = spec.visual.roughness;
       let metalness = spec.visual.metalness;
       let clearcoat = spec.visual.clearcoat;
+
+      if (isArgilla) {
+        // Argilla & Painted Wood: warm tactile matte finish, zero fake gloss
+        if (activeType === 'dry_asphalt') {
+          _baseColor.setHex(ARGILLA_PALETTE.asphaltDryHex);
+          roughness = 0.96;
+          metalness = 0.0;
+          clearcoat = 0.0;
+        } else if (activeType === 'wet_asphalt') {
+          _baseColor.setHex(ARGILLA_PALETTE.asphaltWetHex);
+          roughness = 0.34;
+          metalness = 0.06;
+          clearcoat = 0.36;
+        } else if (activeType === 'grass') {
+          _baseColor.setHex(
+            activeLevel >= 2 ? ARGILLA_PALETTE.grassMossHex : ARGILLA_PALETTE.grassMeadowHex
+          );
+          roughness = 0.98;
+          metalness = 0.0;
+          clearcoat = 0.0;
+        } else if (activeType === 'dirt_mud') {
+          _baseColor.setHex(ARGILLA_PALETTE.dirtClayHex);
+          roughness = 0.97;
+          metalness = 0.0;
+          clearcoat = 0.0;
+        } else if (activeType === 'snow_ice') {
+          _baseColor.setHex(ARGILLA_PALETTE.snowCreamHex);
+          roughness = 0.88;
+          metalness = 0.0;
+          clearcoat = 0.0;
+        }
+      } else if (isPro) {
+        // Pastello Scandinavian matte tones (physics coefficients untouched)
+        if (activeType === 'dry_asphalt') {
+          _baseColor.setHex(PASTELLO_PALETTE.asphaltDryHex);
+          roughness = 0.90;
+          metalness = 0.03;
+          clearcoat = 0.0;
+        } else if (activeType === 'wet_asphalt') {
+          _baseColor.setHex(PASTELLO_PALETTE.asphaltWetHex);
+          roughness = 0.18;
+          metalness = 0.16;
+          clearcoat = 0.72;
+        } else if (activeType === 'grass') {
+          _baseColor.setHex(activeLevel >= 2 ? PASTELLO_PALETTE.grassApronHex : PASTELLO_PALETTE.grassSageHex);
+          roughness = 0.96;
+          metalness = 0.0;
+        } else if (activeType === 'dirt_mud') {
+          _baseColor.setHex(PASTELLO_PALETTE.dirtWarmHex);
+          roughness = 0.95;
+          metalness = 0.0;
+        } else if (activeType === 'snow_ice') {
+          _baseColor.setHex(PASTELLO_PALETTE.snowSoftHex);
+          roughness = 0.80;
+          metalness = 0.02;
+        }
+      }
 
       const isNaturallyWet =
         activeType === 'wet_asphalt' ||

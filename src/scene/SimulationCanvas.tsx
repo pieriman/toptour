@@ -807,7 +807,7 @@ export function SimulationCanvas({
     vehicleRigRef.current?.setGraphicStyle(graphicStyle);
     if (rendererRef.current && !isXboxEdgeBrowser()) {
       rendererRef.current.toneMappingExposure =
-        graphicStyle === 'motorsport_pro' ? 1.12 : 1.04;
+        graphicStyle === 'motorsport_pro' || graphicStyle === 'argilla' ? 1.22 : 1.04;
     }
     if (physicsRef.current) {
       const wetness = physicsRef.current.getTelemetrySnapshot().surfaceWetness;
@@ -2178,8 +2178,8 @@ export function SimulationCanvas({
     activeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
     activeRenderer.toneMappingExposure = isXboxBrowser
       ? 1.0
-      : graphicStyleRef.current === 'motorsport_pro'
-        ? 1.12
+      : graphicStyleRef.current === 'motorsport_pro' || graphicStyleRef.current === 'argilla'
+        ? 1.22
         : 1.04;
     activeRenderer.setClearColor(0xcbd9e8, 1);
     activeRenderer.setPixelRatio(
@@ -2215,8 +2215,8 @@ export function SimulationCanvas({
       activeRenderer.setSize(activeRenderSize.width, activeRenderSize.height, false);
       activeRenderer.toneMappingExposure = isXboxBrowser
         ? 1.0
-        : graphicStyleRef.current === 'motorsport_pro'
-          ? 1.12
+        : graphicStyleRef.current === 'motorsport_pro' || graphicStyleRef.current === 'argilla'
+          ? 1.22
           : 1.04;
     };
     activeRenderer.domElement.addEventListener('webglcontextlost', handleContextLost);
@@ -2238,7 +2238,17 @@ export function SimulationCanvas({
       scene.environment = null;
     }
 
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x475569, isXboxBrowser ? 0.98 : 0.85);
+    const hemiLight = new THREE.HemisphereLight(
+      0xc2dbf0,
+      0x636c68,
+      isXboxBrowser
+        ? 0.92
+        : graphicStyleRef.current === 'argilla'
+        ? 0.96
+        : graphicStyleRef.current === 'motorsport_pro'
+        ? 0.88
+        : 0.85
+    );
     scene.add(hemiLight);
 
     const xboxFillLight = isXboxBrowser
@@ -2250,20 +2260,20 @@ export function SimulationCanvas({
       scene.add(xboxFillLight);
     }
 
-    const sunLight = new THREE.DirectionalLight(0xfff8eb, 2.2);
+    const sunLight = new THREE.DirectionalLight(0xfff6e5, 2.65);
     sunLight.position.set(48, 76, 42);
     sunLight.castShadow = !isSoftwareGl && !isXboxBrowser;
     sunLight.shadow.mapSize.set(isSoftwareGl ? 1024 : 2048, isSoftwareGl ? 1024 : 2048);
     sunLight.shadow.camera.near = 8;
     sunLight.shadow.camera.far = 220;
-    const d = 52;
+    const d = 46;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
     sunLight.shadow.camera.bottom = -d;
-    sunLight.shadow.bias = -0.0002;
-    sunLight.shadow.normalBias = 0.04;
-    sunLight.shadow.radius = 1.5;
+    sunLight.shadow.bias = -0.00032;
+    sunLight.shadow.normalBias = 0.028;
+    sunLight.shadow.radius = 2.2;
     scene.add(sunLight);
     scene.add(sunLight.target);
 

@@ -4,12 +4,13 @@ import {
   type EnvironmentConfig,
 } from '../physics/environment';
 import {
+  getCachedClayCurbTexture,
   getCachedCurbStripeTexture,
   getCachedRacingCurbTexture,
   getCachedStartCheckeredTexture,
   getCachedSurfaceTextureSet,
 } from '../scene/textures';
-import type { GraphicStyle } from '../scene/graphicStyle';
+import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from '../scene/graphicStyle';
 import {
   compileRealWorldTrack,
   evaluateNaturalTerrainHeightOnly,
@@ -1390,11 +1391,11 @@ function buildTerrainAndWaterMeshes(
   const uvs = new Float32Array(vertCount * 2);
   const indices = new Uint32Array(segsX * segsZ * 6);
 
-  const grassLow = new THREE.Color(0x4b6e39);
-  const grassAlpine = new THREE.Color(0x6c7c59);
-  const rockHigh = new THREE.Color(0x7c7d78);
-  const snowPeak = new THREE.Color(0xcdd8e3);
-  const sandShore = new THREE.Color(0xb8a882);
+  const grassLow = new THREE.Color(PASTELLO_PALETTE.grassSageHex);
+  const grassAlpine = new THREE.Color(PASTELLO_PALETTE.grassAlpineHex);
+  const rockHigh = new THREE.Color(PASTELLO_PALETTE.rockWarmHex);
+  const snowPeak = new THREE.Color(PASTELLO_PALETTE.snowSoftHex);
+  const sandShore = new THREE.Color(PASTELLO_PALETTE.sandWarmHex);
   const tmpColor = new THREE.Color();
 
   let ptr = 0;
@@ -2369,10 +2370,15 @@ function buildRallySideStreetsAndBarricades(
         ? new THREE.MeshStandardMaterial({
             map: tex.map,
             bumpMap: tex.bumpMap,
-            bumpScale: 0.04,
-            color: style === 'motorsport_pro' ? 0x3b414c : 0x454c57,
-            roughness: 0.84,
-            metalness: 0.04,
+            bumpScale: style === 'argilla' ? 0.05 : style === 'motorsport_pro' ? 0.025 : 0.04,
+            color:
+              style === 'argilla'
+                ? ARGILLA_PALETTE.asphaltDryHex
+                : style === 'motorsport_pro'
+                ? PASTELLO_PALETTE.asphaltDryHex
+                : 0x454c57,
+            roughness: style === 'argilla' ? 0.96 : style === 'motorsport_pro' ? 0.90 : 0.84,
+            metalness: style === 'argilla' ? 0.0 : style === 'motorsport_pro' ? 0.03 : 0.04,
             polygonOffset: true,
             polygonOffsetFactor: -0.5,
             polygonOffsetUnits: -0.5,
@@ -2512,7 +2518,7 @@ function createManholeCoverTexture(shape: 'round' | 'square'): THREE.CanvasTextu
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#3c424c';
+  ctx.fillStyle = '#4e5662';
   ctx.fillRect(0, 0, size, size);
 
   if (shape === 'round') {
@@ -2521,23 +2527,23 @@ function createManholeCoverTexture(shape: 'round' | 'square'): THREE.CanvasTextu
     // Outer cast-iron rim
     ctx.beginPath();
     ctx.arc(cx, cy, 60, 0, Math.PI * 2);
-    ctx.fillStyle = '#2c3138';
+    ctx.fillStyle = '#3b424d';
     ctx.fill();
     ctx.lineWidth = 4;
-    ctx.strokeStyle = '#5b6472';
+    ctx.strokeStyle = '#6f7988';
     ctx.stroke();
 
     // Inner ribbed disc
     ctx.beginPath();
     ctx.arc(cx, cy, 50, 0, Math.PI * 2);
-    ctx.fillStyle = '#484f5a';
+    ctx.fillStyle = '#5a6370';
     ctx.fill();
     ctx.lineWidth = 2.5;
-    ctx.strokeStyle = '#232830';
+    ctx.strokeStyle = '#313740';
     ctx.stroke();
 
     // Waffle cast-iron grip ribs
-    ctx.strokeStyle = '#2d333c';
+    ctx.strokeStyle = '#3e4551';
     ctx.lineWidth = 2;
     for (let i = -38; i <= 38; i += 10) {
       ctx.beginPath();
@@ -2552,23 +2558,23 @@ function createManholeCoverTexture(shape: 'round' | 'square'): THREE.CanvasTextu
     // Center medallion ring
     ctx.beginPath();
     ctx.arc(cx, cy, 14, 0, Math.PI * 2);
-    ctx.fillStyle = '#3b414a';
+    ctx.fillStyle = '#4b525e';
     ctx.fill();
-    ctx.strokeStyle = '#6c7685';
+    ctx.strokeStyle = '#808b9c';
     ctx.lineWidth = 2;
     ctx.stroke();
     // Pick holes
-    ctx.fillStyle = '#111419';
+    ctx.fillStyle = '#1f242c';
     ctx.fillRect(cx - 32, cy - 4, 8, 8);
     ctx.fillRect(cx + 24, cy - 4, 8, 8);
   } else {
     // Square metallic street grate
-    ctx.fillStyle = '#323842';
+    ctx.fillStyle = '#434b56';
     ctx.fillRect(4, 4, size - 8, size - 8);
-    ctx.strokeStyle = '#5e6877';
+    ctx.strokeStyle = '#737e8f';
     ctx.lineWidth = 5;
     ctx.strokeRect(8, 8, size - 16, size - 16);
-    ctx.fillStyle = '#151921';
+    ctx.fillStyle = '#202630';
     for (let row = 0; row < 5; row++) {
       for (let col = 0; col < 2; col++) {
         ctx.fillRect(20 + col * 48, 18 + row * 19, 38, 10);
@@ -2832,11 +2838,16 @@ function buildRoadImperfectionsRig(
     patchMat = new THREE.MeshStandardMaterial({
       map: tex.map,
       bumpMap: tex.bumpMap,
-      bumpScale: 0.045,
-      color: currentStyle === 'motorsport_pro' ? 0x3b414c : 0x454c57,
+      bumpScale: currentStyle === 'argilla' ? 0.05 : currentStyle === 'motorsport_pro' ? 0.025 : 0.045,
+      color:
+        currentStyle === 'argilla'
+          ? ARGILLA_PALETTE.asphaltDryHex
+          : currentStyle === 'motorsport_pro'
+          ? PASTELLO_PALETTE.asphaltDryHex
+          : 0x454c57,
       vertexColors: true,
-      roughness: 0.80,
-      metalness: 0.05,
+      roughness: currentStyle === 'argilla' ? 0.95 : currentStyle === 'motorsport_pro' ? 0.88 : 0.80,
+      metalness: currentStyle === 'argilla' ? 0.0 : currentStyle === 'motorsport_pro' ? 0.03 : 0.05,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -2866,11 +2877,29 @@ function buildRoadImperfectionsRig(
 
   const applyWetness = (wetness: number, style: GraphicStyle) => {
     if (!patchMat) return;
-    const dryCol = style === 'motorsport_pro' ? 0x3b414c : 0x454c57;
-    const wetCol = 0x1e2b3c;
+    const isPro = style === 'motorsport_pro';
+    const isArgilla = style === 'argilla';
+    const dryCol = isArgilla
+      ? ARGILLA_PALETTE.asphaltDryHex
+      : isPro
+      ? PASTELLO_PALETTE.asphaltDryHex
+      : 0x454c57;
+    const wetCol = isArgilla
+      ? ARGILLA_PALETTE.asphaltWetHex
+      : isPro
+      ? PASTELLO_PALETTE.asphaltWetHex
+      : 0x1e2b3c;
     patchMat.color.setHex(dryCol).lerp(new THREE.Color(wetCol), wetness * 0.85);
-    patchMat.roughness = THREE.MathUtils.lerp(0.80, 0.16, wetness);
-    patchMat.metalness = THREE.MathUtils.lerp(0.05, 0.28, wetness);
+    patchMat.roughness = THREE.MathUtils.lerp(
+      isArgilla ? 0.95 : isPro ? 0.88 : 0.80,
+      isArgilla ? 0.34 : 0.16,
+      wetness
+    );
+    patchMat.metalness = THREE.MathUtils.lerp(
+      isArgilla ? 0.0 : isPro ? 0.03 : 0.05,
+      isArgilla ? 0.06 : 0.24,
+      wetness
+    );
   };
 
   const applySettings = (settings: RoadImperfectionSettings) => {
@@ -2914,6 +2943,9 @@ export function buildRealTrackSceneRig(
 
   let asphaltMat: THREE.MeshStandardMaterial | null = null;
   let dirtMat: THREE.MeshStandardMaterial | null = null;
+  let curbMatRef: THREE.MeshStandardMaterial | null = null;
+  let edgeLineMatRef: THREE.MeshStandardMaterial | null = null;
+  let terrainMatRef: THREE.MeshStandardMaterial | null = null;
   const disposableObjects: Array<{ geometry?: THREE.BufferGeometry; material?: THREE.Material | THREE.Material[] }> = [];
   const disposableTextures: THREE.Texture[] = [];
 
@@ -2938,6 +2970,9 @@ export function buildRealTrackSceneRig(
     disposableTextures.length = 0;
     asphaltMat = null;
     dirtMat = null;
+    curbMatRef = null;
+    edgeLineMatRef = null;
+    terrainMatRef = null;
     imperfectionController = null;
     streetLampRefs = null;
     poiSignsGroup = null;
@@ -3064,17 +3099,21 @@ export function buildRealTrackSceneRig(
     const curbsGeo = buildCurbsGeometry(compiled);
     if (curbsGeo) {
       const curbTex =
-        compiled.scenario === 'track'
+        currentStyle === 'argilla'
+          ? getCachedClayCurbTexture(maxAnisotropy, 1, 1)
+          : currentStyle === 'motorsport_pro' || compiled.scenario === 'track'
           ? getCachedRacingCurbTexture(maxAnisotropy, 1, 1)
           : getCachedCurbStripeTexture(1, 1);
       const curbMat = new THREE.MeshStandardMaterial({
         map: curbTex,
-        roughness: 0.72,
-        metalness: 0.05,
+        roughness: currentStyle === 'argilla' ? 0.94 : currentStyle === 'motorsport_pro' ? 0.78 : 0.72,
+        metalness: currentStyle === 'argilla' ? 0.0 : currentStyle === 'motorsport_pro' ? 0.02 : 0.05,
+        flatShading: currentStyle === 'argilla',
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
       });
+      curbMatRef = curbMat;
       const curbMesh = new THREE.Mesh(curbsGeo, curbMat);
       curbMesh.receiveShadow = true;
       trackAndRegister(curbMesh);
@@ -3084,14 +3123,20 @@ export function buildRealTrackSceneRig(
     const edgeLinesGeo = buildRoadEdgeLinesGeometry(compiled);
     if (edgeLinesGeo) {
       const edgeLineMat = new THREE.MeshStandardMaterial({
-        color: 0xeef2f6,
-        roughness: 0.78,
+        color:
+          currentStyle === 'argilla'
+            ? ARGILLA_PALETTE.roadLineHex
+            : currentStyle === 'motorsport_pro'
+            ? PASTELLO_PALETTE.roadLineHex
+            : 0xeef2f6,
+        roughness: 0.82,
         metalness: 0.0,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
         depthWrite: false,
       });
+      edgeLineMatRef = edgeLineMat;
       const edgeLinesMesh = new THREE.Mesh(edgeLinesGeo, edgeLineMat);
       edgeLinesMesh.name = 'real_track_edge_lines';
       edgeLinesMesh.receiveShadow = true;
@@ -3140,6 +3185,12 @@ export function buildRealTrackSceneRig(
       maxAnisotropy,
       isSoftwareGl
     );
+    if (terrainMesh.material instanceof THREE.MeshStandardMaterial) {
+      terrainMatRef = terrainMesh.material;
+      terrainMatRef.flatShading = currentStyle === 'argilla';
+      terrainMatRef.roughness = currentStyle === 'argilla' ? 0.97 : 0.92;
+      terrainMatRef.needsUpdate = true;
+    }
     trackAndRegister(terrainMesh);
     for (const wm of waterMeshes) {
       trackAndRegister(wm);
@@ -3227,6 +3278,33 @@ export function buildRealTrackSceneRig(
     },
     setGraphicStyle(style: GraphicStyle) {
       currentStyle = style;
+      const isArgilla = style === 'argilla';
+      const isPro = style === 'motorsport_pro';
+      if (curbMatRef) {
+        curbMatRef.map = isArgilla
+          ? getCachedClayCurbTexture(maxAnisotropy, 1, 1)
+          : isPro || currentCompiled?.scenario === 'track'
+          ? getCachedRacingCurbTexture(maxAnisotropy, 1, 1)
+          : getCachedCurbStripeTexture(1, 1);
+        curbMatRef.roughness = isArgilla ? 0.94 : isPro ? 0.78 : 0.72;
+        curbMatRef.metalness = isArgilla ? 0.0 : isPro ? 0.02 : 0.05;
+        curbMatRef.flatShading = isArgilla;
+        curbMatRef.needsUpdate = true;
+      }
+      if (edgeLineMatRef) {
+        edgeLineMatRef.color.setHex(
+          isArgilla
+            ? ARGILLA_PALETTE.roadLineHex
+            : isPro
+            ? PASTELLO_PALETTE.roadLineHex
+            : 0xeef2f6
+        );
+      }
+      if (terrainMatRef) {
+        terrainMatRef.flatShading = isArgilla;
+        terrainMatRef.roughness = isArgilla ? 0.97 : 0.92;
+        terrainMatRef.needsUpdate = true;
+      }
       applyWetnessMaterials(currentWetness);
     },
     setRoadImperfectionSettings(settings: RoadImperfectionSettings) {

@@ -173,7 +173,11 @@ export function VehicleShowroom3D({
     renderer.setSize(initRenderSize.width, initRenderSize.height, false);
     renderer.setClearColor(0x070b12, 1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = isXboxBrowser ? 1.0 : 1.14;
+    renderer.toneMappingExposure = isXboxBrowser
+      ? 1.0
+      : graphicStyleRef.current === 'motorsport_pro' || graphicStyleRef.current === 'argilla'
+      ? 1.22
+      : 1.14;
     renderer.shadowMap.enabled = !isSoftwareGl && !isXboxBrowser;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
@@ -192,6 +196,12 @@ export function VehicleShowroom3D({
       const roomEnv = new RoomEnvironment();
       envTarget = pmrem.fromScene(roomEnv, 0.04);
       scene.environment = envTarget.texture;
+      scene.environmentIntensity =
+        graphicStyleRef.current === 'argilla'
+          ? 0.42
+          : graphicStyleRef.current === 'motorsport_pro'
+          ? 0.68
+          : 0.85;
       roomEnv.dispose();
       pmrem.dispose();
     } else {
@@ -216,11 +226,21 @@ export function VehicleShowroom3D({
     controls.update();
     controlsRef.current = controls;
 
-    // 3-Point Automotive Studio Lighting
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, isXboxBrowser ? 1.1 : 0.72);
+    // 3-Point Automotive Studio Lighting (stronger warm key vs cool shadow fill for matte Pastello paint)
+    const hemi = new THREE.HemisphereLight(
+      0xc7dcf5,
+      0x141b26,
+      isXboxBrowser
+        ? 1.0
+        : graphicStyleRef.current === 'argilla'
+        ? 0.68
+        : graphicStyleRef.current === 'motorsport_pro'
+        ? 0.52
+        : 0.72
+    );
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.25);
+    const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.55);
     keyLight.position.set(6.5, 9.5, 6.0);
     keyLight.castShadow = !isSoftwareGl && !isXboxBrowser;
     if (!isSoftwareGl) {
@@ -235,11 +255,11 @@ export function VehicleShowroom3D({
     }
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0x7dd3fc, 0.95);
+    const fillLight = new THREE.DirectionalLight(0x7ca7d9, 0.72);
     fillLight.position.set(-7.5, 4.2, -3.5);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xe0f2fe, 1.35);
+    const rimLight = new THREE.DirectionalLight(0xdcebf9, 1.15);
     rimLight.position.set(0.5, 4.5, -8.5);
     scene.add(rimLight);
 

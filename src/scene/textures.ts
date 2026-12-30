@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { SurfaceType } from '../physics/surfaces';
-import type { GraphicStyle } from './graphicStyle';
+import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
 
 function mulberry32(seed: number): () => number {
   let t = seed >>> 0;
@@ -33,7 +33,7 @@ export function createSurfaceTextureSet(
   bumpCanvas.height = size;
   const bCtx = bumpCanvas.getContext('2d')!;
 
-  const isPro = style === 'motorsport_pro';
+  const isPro = style !== 'minimal_classic';
 
   const rng = mulberry32(
     (type === 'dry_asphalt'
@@ -49,185 +49,211 @@ export function createSurfaceTextureSet(
 
   // Neutral grayscale/tinted base so material.color modulates level intensity cleanly
   if (type === 'dry_asphalt' || type === 'wet_asphalt') {
-    cCtx.fillStyle = isPro
-      ? type === 'wet_asphalt'
-        ? '#aeb8c4'
-        : '#b7bec9'
-      : '#c8cdd6';
-    cCtx.fillRect(0, 0, size, size);
-    bCtx.fillStyle = '#808080';
-    bCtx.fillRect(0, 0, size, size);
+    if (isPro) {
+      // Pastello Scandinavian matte asphalt: calm smooth tone, subtle micro-grain (no harsh TV-static speckle)
+      cCtx.fillStyle = type === 'wet_asphalt' ? '#aebbd0' : '#dce0e6';
+      cCtx.fillRect(0, 0, size, size);
+      bCtx.fillStyle = '#808080';
+      bCtx.fillRect(0, 0, size, size);
 
-    // Aggregate speckle (denser and higher contrast in Motorsport Pro)
-    const count = isPro ? 11000 : 6500;
-    for (let i = 0; i < count; i++) {
-      const x = rng() * size;
-      const y = rng() * size;
-      const r = isPro ? 0.7 + rng() * 2.4 : 0.8 + rng() * 2.2;
-      const v = isPro
-        ? Math.floor(118 + rng() * 116)
-        : Math.floor(155 + rng() * 85);
-      cCtx.fillStyle = `rgb(${v},${v},${v})`;
-      cCtx.fillRect(x, y, r, r);
-
-      const bv = isPro
-        ? Math.floor(60 + rng() * 170)
-        : Math.floor(90 + rng() * 130);
-      bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-      bCtx.fillRect(x, y, r, r);
-    }
-
-    if (type === 'wet_asphalt') {
-      // Smooth dark puddle patches for specular reflection contrast
-      const puddles = isPro ? 26 : 18;
-      for (let i = 0; i < puddles; i++) {
+      // Very soft painterly tonal variation
+      for (let i = 0; i < 38; i++) {
         const x = rng() * size;
         const y = rng() * size;
-        const rx = (isPro ? 32 : 28) + rng() * 68;
-        const ry = (isPro ? 24 : 22) + rng() * 58;
-        const rot = rng() * Math.PI;
-
-        const grad = cCtx.createRadialGradient(x, y, 4, x, y, Math.max(rx, ry));
-        grad.addColorStop(0, isPro ? 'rgba(42, 62, 86, 0.72)' : 'rgba(90, 115, 145, 0.55)');
-        grad.addColorStop(0.75, isPro ? 'rgba(65, 92, 122, 0.36)' : 'rgba(90, 115, 145, 0.18)');
-        grad.addColorStop(1, 'rgba(90, 115, 145, 0)');
+        const r = 42 + rng() * 96;
+        const shade = Math.floor(178 + rng() * 34);
+        const grad = cCtx.createRadialGradient(x, y, 4, x, y, r);
+        grad.addColorStop(0, `rgba(${shade},${shade + 2},${shade + 5},0.16)`);
+        grad.addColorStop(1, `rgba(${shade},${shade + 2},${shade + 5},0)`);
         cCtx.fillStyle = grad;
         cCtx.beginPath();
-        cCtx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+        cCtx.arc(x, y, r, 0, Math.PI * 2);
         cCtx.fill();
+      }
 
-        // Flatten bump inside water puddles so specular sheen gleams
-        const bGrad = bCtx.createRadialGradient(x, y, 4, x, y, Math.max(rx, ry));
-        bGrad.addColorStop(0, 'rgba(128, 128, 128, 0.96)');
-        bGrad.addColorStop(1, 'rgba(128, 128, 128, 0)');
-        bCtx.fillStyle = bGrad;
-        bCtx.beginPath();
-        bCtx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
-        bCtx.fill();
+      // Fine subtle aggregate (low contrast so it reads as matte bitumen, never noisy)
+      for (let i = 0; i < 2400; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const r = 1.0 + rng() * 2.0;
+        const v = Math.floor(168 + rng() * 44);
+        cCtx.fillStyle = `rgba(${v},${v},${v},0.32)`;
+        cCtx.fillRect(x, y, r, r);
+
+        const bv = Math.floor(110 + rng() * 36);
+        bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        bCtx.fillRect(x, y, r, r);
+      }
+
+      if (type === 'wet_asphalt') {
+        for (let i = 0; i < 22; i++) {
+          const x = rng() * size;
+          const y = rng() * size;
+          const rx = 38 + rng() * 72;
+          const ry = 28 + rng() * 62;
+          const rot = rng() * Math.PI;
+
+          const grad = cCtx.createRadialGradient(x, y, 6, x, y, Math.max(rx, ry));
+          grad.addColorStop(0, 'rgba(34, 52, 74, 0.62)');
+          grad.addColorStop(0.7, 'rgba(58, 82, 112, 0.28)');
+          grad.addColorStop(1, 'rgba(58, 82, 112, 0)');
+          cCtx.fillStyle = grad;
+          cCtx.beginPath();
+          cCtx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+          cCtx.fill();
+
+          const bGrad = bCtx.createRadialGradient(x, y, 6, x, y, Math.max(rx, ry));
+          bGrad.addColorStop(0, 'rgba(128, 128, 128, 0.96)');
+          bGrad.addColorStop(1, 'rgba(128, 128, 128, 0)');
+          bCtx.fillStyle = bGrad;
+          bCtx.beginPath();
+          bCtx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+          bCtx.fill();
+        }
+      } else {
+        // Soft twin tire track polish bands
+        for (const gx of [size * 0.34, size * 0.66]) {
+          const gGrad = cCtx.createLinearGradient(gx - 48, 0, gx + 48, 0);
+          gGrad.addColorStop(0, 'rgba(32, 38, 48, 0)');
+          gGrad.addColorStop(0.5, 'rgba(32, 38, 48, 0.14)');
+          gGrad.addColorStop(1, 'rgba(32, 38, 48, 0)');
+          cCtx.fillStyle = gGrad;
+          cCtx.fillRect(gx - 48, 0, 96, size);
+        }
+        // Crisp warm-white proving-ground dashes
+        cCtx.fillStyle = 'rgba(244, 242, 236, 0.50)';
+        cCtx.fillRect(size * 0.494, 24, 6, 86);
+        cCtx.fillRect(size * 0.494, 280, 6, 86);
       }
     } else {
-      if (isPro) {
-        // Subtle twin racing rubber groove lines in dark bitumen
-        for (const gx of [size * 0.34, size * 0.66]) {
-          const gGrad = cCtx.createLinearGradient(gx - 42, 0, gx + 42, 0);
-          gGrad.addColorStop(0, 'rgba(30, 34, 42, 0)');
-          gGrad.addColorStop(0.5, 'rgba(30, 34, 42, 0.24)');
-          gGrad.addColorStop(1, 'rgba(30, 34, 42, 0)');
-          cCtx.fillStyle = gGrad;
-          cCtx.fillRect(gx - 42, 0, 84, size);
-        }
+      // Minimal backup (preserved untouched)
+      cCtx.fillStyle = '#c8cdd6';
+      cCtx.fillRect(0, 0, size, size);
+      bCtx.fillStyle = '#808080';
+      bCtx.fillRect(0, 0, size, size);
+
+      for (let i = 0; i < 6500; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const r = 0.8 + rng() * 2.2;
+        const v = Math.floor(155 + rng() * 85);
+        cCtx.fillStyle = `rgb(${v},${v},${v})`;
+        cCtx.fillRect(x, y, r, r);
+
+        const bv = Math.floor(90 + rng() * 130);
+        bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        bCtx.fillRect(x, y, r, r);
       }
-      // Subtle proving-ground lane dashes on dry asphalt
-      cCtx.fillStyle = isPro ? 'rgba(248, 250, 252, 0.32)' : 'rgba(255, 255, 255, 0.22)';
-      cCtx.fillRect(size * 0.495, 24, 5, 86);
-      cCtx.fillRect(size * 0.495, 280, 5, 86);
+
+      if (type === 'wet_asphalt') {
+        for (let i = 0; i < 18; i++) {
+          const x = rng() * size;
+          const y = rng() * size;
+          const rx = 28 + rng() * 68;
+          const ry = 22 + rng() * 58;
+          const rot = rng() * Math.PI;
+
+          const grad = cCtx.createRadialGradient(x, y, 4, x, y, Math.max(rx, ry));
+          grad.addColorStop(0, 'rgba(90, 115, 145, 0.55)');
+          grad.addColorStop(0.75, 'rgba(90, 115, 145, 0.18)');
+          grad.addColorStop(1, 'rgba(90, 115, 145, 0)');
+          cCtx.fillStyle = grad;
+          cCtx.beginPath();
+          cCtx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+          cCtx.fill();
+
+          const bGrad = bCtx.createRadialGradient(x, y, 4, x, y, Math.max(rx, ry));
+          bGrad.addColorStop(0, 'rgba(128, 128, 128, 0.96)');
+          bGrad.addColorStop(1, 'rgba(128, 128, 128, 0)');
+          bCtx.fillStyle = bGrad;
+          bCtx.beginPath();
+          bCtx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+          bCtx.fill();
+        }
+      } else {
+        cCtx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+        cCtx.fillRect(size * 0.495, 24, 5, 86);
+        cCtx.fillRect(size * 0.495, 280, 5, 86);
+      }
     }
   } else if (type === 'dirt_mud') {
-    cCtx.fillStyle = isPro ? '#c7b8a6' : '#d4c8ba';
+    cCtx.fillStyle = isPro ? '#dbc8b2' : '#d4c8ba';
     cCtx.fillRect(0, 0, size, size);
     bCtx.fillStyle = '#808080';
     bCtx.fillRect(0, 0, size, size);
 
     if (isPro) {
-      // Longitudinal tire ruts / wheel tracks in dirt
+      // Smooth warm clay wheel tracks (no gritty speckling)
       for (const rx of [size * 0.30, size * 0.70]) {
-        const rutGrad = cCtx.createLinearGradient(rx - 36, 0, rx + 36, 0);
-        rutGrad.addColorStop(0, 'rgba(110, 92, 74, 0)');
-        rutGrad.addColorStop(0.5, 'rgba(92, 74, 58, 0.42)');
-        rutGrad.addColorStop(1, 'rgba(110, 92, 74, 0)');
+        const rutGrad = cCtx.createLinearGradient(rx - 40, 0, rx + 40, 0);
+        rutGrad.addColorStop(0, 'rgba(120, 96, 72, 0)');
+        rutGrad.addColorStop(0.5, 'rgba(112, 88, 66, 0.28)');
+        rutGrad.addColorStop(1, 'rgba(120, 96, 72, 0)');
         cCtx.fillStyle = rutGrad;
-        cCtx.fillRect(rx - 36, 0, 72, size);
-
-        const bRutGrad = bCtx.createLinearGradient(rx - 32, 0, rx + 32, 0);
-        bRutGrad.addColorStop(0, 'rgba(128,128,128,0)');
-        bRutGrad.addColorStop(0.5, 'rgba(65,65,65,0.65)');
-        bRutGrad.addColorStop(1, 'rgba(128,128,128,0)');
-        bCtx.fillStyle = bRutGrad;
-        bCtx.fillRect(rx - 32, 0, 64, size);
+        cCtx.fillRect(rx - 40, 0, 80, size);
       }
     }
 
     // Organic soil patches
-    for (let i = 0; i < (isPro ? 65 : 45); i++) {
+    for (let i = 0; i < (isPro ? 42 : 45); i++) {
       const x = rng() * size;
       const y = rng() * size;
-      const r = 18 + rng() * 52;
-      const shade = Math.floor(135 + rng() * 85);
+      const r = (isPro ? 32 : 18) + rng() * 58;
+      const shade = Math.floor((isPro ? 162 : 135) + rng() * (isPro ? 46 : 85));
       const grad = cCtx.createRadialGradient(x, y, 2, x, y, r);
-      grad.addColorStop(0, `rgba(${shade}, ${shade - 9}, ${shade - 18}, ${isPro ? 0.55 : 0.45})`);
+      grad.addColorStop(0, `rgba(${shade}, ${shade - 10}, ${shade - 22}, ${isPro ? 0.34 : 0.45})`);
       grad.addColorStop(1, 'rgba(180,170,160,0)');
       cCtx.fillStyle = grad;
       cCtx.beginPath();
       cCtx.arc(x, y, r, 0, Math.PI * 2);
       cCtx.fill();
     }
-    for (let i = 0; i < (isPro ? 7800 : 5000); i++) {
+    const speckCount = isPro ? 1600 : 5000;
+    for (let i = 0; i < speckCount; i++) {
       const x = rng() * size;
       const y = rng() * size;
-      const s = 1 + rng() * 3.2;
-      const v = Math.floor(90 + rng() * 145);
-      cCtx.fillStyle = `rgba(${v},${v - 6},${v - 12},${isPro ? 0.65 : 0.55})`;
+      const s = 1.2 + rng() * 3.0;
+      const v = Math.floor((isPro ? 140 : 90) + rng() * (isPro ? 62 : 145));
+      cCtx.fillStyle = `rgba(${v},${v - 8},${v - 16},${isPro ? 0.30 : 0.55})`;
       cCtx.fillRect(x, y, s, s);
       bCtx.fillStyle = `rgb(${v},${v},${v})`;
       bCtx.fillRect(x, y, s, s);
     }
   } else if (type === 'snow_ice') {
-    cCtx.fillStyle = isPro ? '#e4eff9' : '#edf3f8';
+    cCtx.fillStyle = isPro ? '#e6eef5' : '#edf3f8';
     cCtx.fillRect(0, 0, size, size);
     bCtx.fillStyle = '#888888';
     bCtx.fillRect(0, 0, size, size);
 
     if (isPro) {
-      // Soft icy frost pools
-      for (let i = 0; i < 24; i++) {
+      for (let i = 0; i < 20; i++) {
         const x = rng() * size;
         const y = rng() * size;
-        const r = 24 + rng() * 64;
-        const grad = cCtx.createRadialGradient(x, y, 2, x, y, r);
-        grad.addColorStop(0, 'rgba(150, 198, 238, 0.36)');
-        grad.addColorStop(1, 'rgba(220, 238, 252, 0)');
+        const r = 34 + rng() * 76;
+        const grad = cCtx.createRadialGradient(x, y, 4, x, y, r);
+        grad.addColorStop(0, 'rgba(176, 206, 232, 0.28)');
+        grad.addColorStop(1, 'rgba(230, 238, 245, 0)');
         cCtx.fillStyle = grad;
         cCtx.beginPath();
         cCtx.arc(x, y, r, 0, Math.PI * 2);
         cCtx.fill();
       }
-      // Jagged crystalline ice cracks
-      for (let i = 0; i < 42; i++) {
-        let cx = rng() * size;
-        let cy = rng() * size;
-        cCtx.strokeStyle = rng() > 0.45 ? 'rgba(255, 255, 255, 0.82)' : 'rgba(148, 196, 236, 0.62)';
-        cCtx.lineWidth = 1.1 + rng() * 1.4;
-        bCtx.strokeStyle = 'rgba(72, 72, 72, 0.55)';
-        bCtx.lineWidth = 1.5;
-        cCtx.beginPath();
-        bCtx.beginPath();
-        cCtx.moveTo(cx, cy);
-        bCtx.moveTo(cx, cy);
-        for (let s = 0; s < 5; s++) {
-          cx += (rng() - 0.5) * 38;
-          cy += (rng() - 0.5) * 38;
-          cCtx.lineTo(cx, cy);
-          bCtx.lineTo(cx, cy);
-        }
-        cCtx.stroke();
-        bCtx.stroke();
-      }
     }
 
-    // Crystalline streaks & frost drifts
-    for (let i = 0; i < 140; i++) {
+    // Soft frost drifts
+    for (let i = 0; i < (isPro ? 90 : 140); i++) {
       const x = rng() * size;
       const y = rng() * size;
-      const len = 30 + rng() * 90;
-      const angle = (rng() - 0.5) * 0.4;
-      cCtx.strokeStyle = rng() > 0.5 ? 'rgba(255,255,255,0.62)' : 'rgba(165,200,232,0.52)';
-      cCtx.lineWidth = 1.5 + rng() * 3;
+      const len = 36 + rng() * 96;
+      const angle = (rng() - 0.5) * 0.36;
+      cCtx.strokeStyle = rng() > 0.5 ? 'rgba(255,255,255,0.52)' : 'rgba(175,204,228,0.38)';
+      cCtx.lineWidth = (isPro ? 2.4 : 1.5) + rng() * 3.2;
       cCtx.beginPath();
       cCtx.moveTo(x, y);
       cCtx.lineTo(x + Math.cos(angle) * len, y + Math.sin(angle) * len);
       cCtx.stroke();
 
-      bCtx.strokeStyle = rng() > 0.5 ? 'rgba(165,165,165,0.45)' : 'rgba(105,105,105,0.45)';
+      bCtx.strokeStyle = rng() > 0.5 ? 'rgba(155,155,155,0.32)' : 'rgba(115,115,115,0.32)';
       bCtx.lineWidth = 2;
       bCtx.beginPath();
       bCtx.moveTo(x, y);
@@ -236,36 +262,82 @@ export function createSurfaceTextureSet(
     }
   } else {
     // Grass
-    cCtx.fillStyle = isPro ? '#adc49e' : '#bfd1b4';
-    cCtx.fillRect(0, 0, size, size);
-    bCtx.fillStyle = '#808080';
-    bCtx.fillRect(0, 0, size, size);
-
     if (isPro) {
-      // Subtle mowed turf bands
-      cCtx.fillStyle = 'rgba(72, 102, 58, 0.14)';
+      // Scandinavian matte sage & olive meadow with gentle broad mowing stripes
+      cCtx.fillStyle = '#dbe6d0';
+      cCtx.fillRect(0, 0, size, size);
+      bCtx.fillStyle = '#808080';
+      bCtx.fillRect(0, 0, size, size);
+
+      cCtx.fillStyle = 'rgba(92, 117, 77, 0.14)';
       cCtx.fillRect(0, 0, size * 0.5, size);
-    }
 
-    for (let i = 0; i < (isPro ? 11500 : 9000); i++) {
-      const x = rng() * size;
-      const y = rng() * size;
-      const h = 4 + rng() * 8;
-      const tilt = (rng() - 0.5) * 3;
-      const v = Math.floor((isPro ? 130 : 145) + rng() * 95);
-      cCtx.strokeStyle = `rgb(${v - 22},${v},${v - 30})`;
-      cCtx.lineWidth = 1.3;
-      cCtx.beginPath();
-      cCtx.moveTo(x, y);
-      cCtx.lineTo(x + tilt, y - h);
-      cCtx.stroke();
+      // Soft painterly warm/cool turf washes
+      for (let i = 0; i < 48; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const r = 36 + rng() * 82;
+        const isWarm = rng() > 0.45;
+        const grad = cCtx.createRadialGradient(x, y, 4, x, y, r);
+        grad.addColorStop(
+          0,
+          isWarm ? 'rgba(138, 156, 108, 0.24)' : 'rgba(96, 122, 82, 0.22)'
+        );
+        grad.addColorStop(1, 'rgba(130, 146, 104, 0)');
+        cCtx.fillStyle = grad;
+        cCtx.beginPath();
+        cCtx.arc(x, y, r, 0, Math.PI * 2);
+        cCtx.fill();
+      }
 
-      const bv = Math.floor(95 + rng() * 120);
-      bCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
-      bCtx.beginPath();
-      bCtx.moveTo(x, y);
-      bCtx.lineTo(x + tilt, y - h);
-      bCtx.stroke();
+      // Delicate low-contrast blades so ground feels velvety matte, never noisy
+      for (let i = 0; i < 1800; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const h = 4 + rng() * 7;
+        const tilt = (rng() - 0.5) * 2.5;
+        const v = Math.floor(172 + rng() * 38);
+        cCtx.strokeStyle = `rgba(${v - 14},${v},${v - 22},0.35)`;
+        cCtx.lineWidth = 1.6;
+        cCtx.beginPath();
+        cCtx.moveTo(x, y);
+        cCtx.lineTo(x + tilt, y - h);
+        cCtx.stroke();
+
+        const bv = Math.floor(114 + rng() * 28);
+        bCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
+        bCtx.beginPath();
+        bCtx.moveTo(x, y);
+        bCtx.lineTo(x + tilt, y - h);
+        bCtx.stroke();
+      }
+    } else {
+      // Minimal backup (preserved untouched)
+      cCtx.fillStyle = '#bfd1b4';
+      cCtx.fillRect(0, 0, size, size);
+      bCtx.fillStyle = '#808080';
+      bCtx.fillRect(0, 0, size, size);
+
+      for (let i = 0; i < 9000; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const h = 4 + rng() * 8;
+        const tilt = (rng() - 0.5) * 3;
+        const v = Math.floor(145 + rng() * 95);
+        cCtx.strokeStyle = `rgb(${v - 22},${v},${v - 30})`;
+        cCtx.lineWidth = 1.3;
+        cCtx.beginPath();
+        cCtx.moveTo(x, y);
+        cCtx.lineTo(x + tilt, y - h);
+        cCtx.stroke();
+
+        const bv = Math.floor(95 + rng() * 120);
+        bCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
+        bCtx.beginPath();
+        bCtx.moveTo(x, y);
+        bCtx.lineTo(x + tilt, y - h);
+        bCtx.stroke();
+      }
     }
   }
 
@@ -291,16 +363,35 @@ export function createRacingCurbTexture(maxAnisotropy: number): THREE.CanvasText
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
+  // Clean coral-red & warm off-white matte blocks (Pastello Scandinavian palette)
   for (let i = 0; i < 4; i++) {
-    ctx.fillStyle = i % 2 === 0 ? '#dc2626' : '#f8fafc';
+    ctx.fillStyle = i % 2 === 0 ? PASTELLO_PALETTE.curbCoralHex : PASTELLO_PALETTE.curbWhiteHex;
     ctx.fillRect(0, i * 64, 64, 64);
-    // Crisp dark edge seam between curb blocks
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
-    ctx.fillRect(0, i * 64, 64, 3);
+    ctx.fillStyle = 'rgba(28, 32, 38, 0.10)';
+    ctx.fillRect(0, i * 64, 64, 2);
   }
-  // Subtle rubber scuffing near track inner lip
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
-  ctx.fillRect(0, 0, 8, 256);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+export function createClayCurbTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  // Warm brick-red & cream painted-clay blocks (Argilla palette)
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = i % 2 === 0 ? ARGILLA_PALETTE.curbBrickHex : ARGILLA_PALETTE.curbCreamHex;
+    ctx.fillRect(0, i * 64, 64, 64);
+    ctx.fillStyle = 'rgba(42, 34, 26, 0.08)';
+    ctx.fillRect(0, i * 64, 64, 2);
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -406,13 +497,54 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
 
-  const grad = ctx.createRadialGradient(128, 128, 24, 128, 128, 124);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.36)');
-  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  // Soft wide underbody penumbra ellipse
+  ctx.save();
+  ctx.translate(128, 128);
+  ctx.scale(0.84, 1.0);
+  const outer = ctx.createRadialGradient(0, 0, 20, 0, 0, 122);
+  outer.addColorStop(0, 'rgba(10, 14, 22, 0.88)');
+  outer.addColorStop(0.55, 'rgba(10, 14, 22, 0.54)');
+  outer.addColorStop(0.82, 'rgba(10, 14, 22, 0.16)');
+  outer.addColorStop(1, 'rgba(10, 14, 22, 0)');
+  ctx.fillStyle = outer;
+  ctx.beginPath();
+  ctx.arc(0, 0, 122, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Tight darker core directly beneath chassis sill
+  ctx.save();
+  ctx.translate(128, 128);
+  ctx.scale(0.62, 0.84);
+  const core = ctx.createRadialGradient(0, 0, 10, 0, 0, 96);
+  core.addColorStop(0, 'rgba(6, 9, 14, 0.72)');
+  core.addColorStop(0.68, 'rgba(6, 9, 14, 0.36)');
+  core.addColorStop(1, 'rgba(6, 9, 14, 0)');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(0, 0, 96, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle grounded wheel contact ambient-occlusion pools (4 corners)
+  const wheels: Array<[number, number]> = [
+    [66, 56],
+    [190, 56],
+    [66, 200],
+    [190, 200],
+  ];
+  for (const [wx, wy] of wheels) {
+    const wg = ctx.createRadialGradient(wx, wy, 2, wx, wy, 30);
+    wg.addColorStop(0, 'rgba(4, 6, 10, 0.72)');
+    wg.addColorStop(0.55, 'rgba(4, 6, 10, 0.28)');
+    wg.addColorStop(1, 'rgba(4, 6, 10, 0)');
+    ctx.fillStyle = wg;
+    ctx.beginPath();
+    ctx.arc(wx, wy, 30, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -423,6 +555,7 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
 
 const surfaceTextureCache = new Map<string, SurfaceTextureSet>();
 const racingCurbTextureCache = new Map<string, THREE.CanvasTexture>();
+const clayCurbTextureCache = new Map<string, THREE.CanvasTexture>();
 const curbStripeTextureCache = new Map<string, THREE.CanvasTexture>();
 const waterTileTextureCache = new Map<string, THREE.CanvasTexture>();
 let cachedStartCheckeredTexture: THREE.CanvasTexture | null = null;
@@ -434,11 +567,12 @@ export function getCachedSurfaceTextureSet(
   repeatX = 9,
   repeatY = 44
 ): SurfaceTextureSet {
-  const key = `${type}|${style}|${repeatX}|${repeatY}`;
+  const effectiveStyle: GraphicStyle = style === 'argilla' ? 'motorsport_pro' : style;
+  const key = `${type}|${effectiveStyle}|${repeatX}|${repeatY}`;
   let entry = surfaceTextureCache.get(key);
   if (!entry) {
     // Reuse rendered canvases from an existing repeat variant if already drawn
-    const basePrefix = `${type}|${style}|`;
+    const basePrefix = `${type}|${effectiveStyle}|`;
     let baseEntry: SurfaceTextureSet | undefined;
     for (const [k, v] of surfaceTextureCache.entries()) {
       if (k.startsWith(basePrefix)) {
@@ -493,6 +627,32 @@ export function getCachedRacingCurbTexture(
     }
     tex.repeat.set(repeatX, repeatY);
     racingCurbTextureCache.set(key, tex);
+  } else if (maxAnisotropy > tex.anisotropy) {
+    tex.anisotropy = maxAnisotropy;
+  }
+  return tex;
+}
+
+export function getCachedClayCurbTexture(
+  maxAnisotropy: number,
+  repeatX = 1,
+  repeatY = 1
+): THREE.CanvasTexture {
+  const key = `${repeatX}|${repeatY}`;
+  let tex = clayCurbTextureCache.get(key);
+  if (!tex) {
+    const existing = clayCurbTextureCache.values().next().value as THREE.CanvasTexture | undefined;
+    if (existing) {
+      tex = new THREE.CanvasTexture(existing.image as HTMLCanvasElement);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = maxAnisotropy;
+    } else {
+      tex = createClayCurbTexture(maxAnisotropy);
+    }
+    tex.repeat.set(repeatX, repeatY);
+    clayCurbTextureCache.set(key, tex);
   } else if (maxAnisotropy > tex.anisotropy) {
     tex.anisotropy = maxAnisotropy;
   }

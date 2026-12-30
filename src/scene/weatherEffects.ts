@@ -199,13 +199,16 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
   const targetHemiGround = new THREE.Color('#475569');
   const targetSunDir = new THREE.Vector3(0.49, 0.76, 0.42).normalize();
   const targetMoonDir = new THREE.Vector3(-0.49, 0.55, -0.42).normalize();
+  const _tmpColA = new THREE.Color();
+  const _tmpColB = new THREE.Color();
+  const _tmpColC = new THREE.Color();
   let simClock = 0;
   let lastWallTimeMs = 0;
   let cachedNow = new Date();
 
   function setGraphicStyle(style: GraphicStyle): void {
     currentStyle = style;
-    skyDome.visible = style === 'motorsport_pro';
+    skyDome.visible = style !== 'minimal_classic';
   }
 
   function update(
@@ -233,10 +236,11 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
     const spec = WEATHER_CATALOG[env.weather];
     const damp = 1 - Math.exp(-(solar.mode === 'manual' ? 10.0 : 3.4) * dt);
     const isPro = currentStyle === 'motorsport_pro';
+    const isArgilla = currentStyle === 'argilla';
 
     // Center sky dome around active focus point
     skyDome.position.set(carX, 0, carZ);
-    skyDome.visible = isPro;
+    skyDome.visible = isPro || isArgilla;
 
     // 1. Dynamic Sky, Fog, Stars, Moon & Sun Lighting
     targetSunDir.set(solar.sunDiscDir.x, solar.sunDiscDir.y, solar.sunDiscDir.z).normalize();
@@ -244,12 +248,38 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
     skyDomeUniforms.uSunDir.value.lerp(targetSunDir, damp).normalize();
     skyDomeUniforms.uMoonDir.value.lerp(targetMoonDir, damp).normalize();
 
-    if (isPro) {
+    if (isArgilla) {
+      // Argilla & Painted Wood: bright sunny warmth, crisp yet soft readable shadows, matte clay ambiance
+      const gf = solar.goldenFactor;
+      const nf = solar.nightFactor;
+      const isOvercast = env.weather === 'fog' || env.weather === 'storm' || env.weather === 'light_rain';
+
       targetZenith.set(solar.zenithHex);
       targetHorizon.set(solar.horizonHex);
       targetGround.set(solar.groundHex);
       targetSunGlow.set(solar.sunGlowHex);
       targetSunTint.set(solar.sunTintHex);
+
+      if (!isOvercast) {
+        const noonZenith = _tmpColA.set('#4d96d6');
+        const noonHorizon = _tmpColB.set('#f2e5cf');
+        const noonSun = _tmpColC.set('#fff3da');
+        targetZenith.lerp(noonZenith, (1 - nf) * (1 - gf) * 0.72);
+        targetHorizon.lerp(noonHorizon, (1 - nf) * (1 - gf) * 0.70);
+        targetSunTint.lerp(noonSun, (1 - nf) * (1 - gf) * 0.78);
+
+        if (gf > 0.01) {
+          targetHorizon.lerp(_tmpColB.set('#f5be88'), gf * 0.68);
+          targetZenith.lerp(_tmpColA.set('#5e7aa8'), gf * 0.45);
+          targetSunTint.lerp(_tmpColC.set('#ffb870'), gf * 0.70);
+        }
+      }
+
+      if (nf > 0.01) {
+        targetZenith.lerp(_tmpColA.set('#0b182e'), nf * 0.80);
+        targetHorizon.lerp(_tmpColB.set('#1a2a46'), nf * 0.78);
+        targetSunTint.lerp(_tmpColC.set('#96b7e0'), nf * 0.62);
+      }
 
       skyDomeUniforms.uZenithColor.value.lerp(targetZenith, damp);
       skyDomeUniforms.uHorizonColor.value.lerp(targetHorizon, damp);
@@ -262,15 +292,77 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
       targetSkyColor.copy(targetHorizon);
       currentSkyColor.lerp(targetSkyColor, damp);
       sunLight.color.lerp(targetSunTint, damp);
+
+      // Generous warm sky-cream & earthy ground bounce so faceted clay stays sunlit and never black
+      targetHemiSky.set(solar.hemiSkyHex);
+      targetHemiSky.lerp(_tmpColA.set('#e8e4da'), (1 - nf) * (1 - gf) * 0.70);
+      if (gf > 0.01) targetHemiSky.lerp(_tmpColB.set('#d4b8a0'), gf * 0.56);
+      if (nf > 0.01) targetHemiSky.lerp(_tmpColC.set('#334a70'), nf * 0.78);
+      targetHemiGround.set('#807462').lerp(_tmpColC.set('#2c2d30'), nf * 0.82);
+    } else if (isPro) {
+      // Scandinavian Pastello 24h sky & directional contrast (keeps real astronomical sun/moon positions intact)
+      const gf = solar.goldenFactor;
+      const nf = solar.nightFactor;
+      const isOvercast = env.weather === 'fog' || env.weather === 'storm' || env.weather === 'light_rain';
+
+      targetZenith.set(solar.zenithHex);
+      targetHorizon.set(solar.horizonHex);
+      targetGround.set(solar.groundHex);
+      targetSunGlow.set(solar.sunGlowHex);
+      targetSunTint.set(solar.sunTintHex);
+
+      if (!isOvercast) {
+        // Noon: fresh airy Scandinavian cerulean sky
+        const noonZenith = _tmpColA.set('#4490d8');
+        const noonHorizon = _tmpColB.set('#dcebf7');
+        const noonSun = _tmpColC.set('#fff6e5');
+        targetZenith.lerp(noonZenith, (1 - nf) * (1 - gf) * 0.72);
+        targetHorizon.lerp(noonHorizon, (1 - nf) * (1 - gf) * 0.65);
+        targetSunTint.lerp(noonSun, (1 - nf) * (1 - gf) * 0.75);
+
+        // Alba / Tramonto: soft golden-peach horizon & warm amber sun
+        if (gf > 0.01) {
+          targetHorizon.lerp(_tmpColB.set('#f6c496'), gf * 0.62);
+          targetZenith.lerp(_tmpColA.set('#5574a8'), gf * 0.48);
+          targetSunTint.lerp(_tmpColC.set('#ffbe78'), gf * 0.68);
+        }
+      }
+
+      // Notte: velvety readable midnight blue sky + cool moonlight
+      if (nf > 0.01) {
+        targetZenith.lerp(_tmpColA.set('#08152b'), nf * 0.80);
+        targetHorizon.lerp(_tmpColB.set('#142542'), nf * 0.78);
+        targetSunTint.lerp(_tmpColC.set('#8ab0e3'), nf * 0.65);
+      }
+
+      skyDomeUniforms.uZenithColor.value.lerp(targetZenith, damp);
+      skyDomeUniforms.uHorizonColor.value.lerp(targetHorizon, damp);
+      skyDomeUniforms.uGroundColor.value.lerp(targetGround, damp);
+      skyDomeUniforms.uSunGlowColor.value.lerp(targetSunGlow, damp);
+      skyDomeUniforms.uSunStrength.value += (solar.sunStrength - skyDomeUniforms.uSunStrength.value) * damp;
+      skyDomeUniforms.uMoonStrength.value += (solar.moonStrength - skyDomeUniforms.uMoonStrength.value) * damp;
+      skyDomeUniforms.uStarsOpacity.value += (solar.starsOpacity - skyDomeUniforms.uStarsOpacity.value) * damp;
+
+      targetSkyColor.copy(targetHorizon);
+      currentSkyColor.lerp(targetSkyColor, damp);
+      sunLight.color.lerp(targetSunTint, damp);
+
+      // Airy blue-cream sky bounce by day; deeper indigo bounce at night so headlights & lamps shine clearly
+      targetHemiSky.set(solar.hemiSkyHex);
+      targetHemiSky.lerp(_tmpColA.set('#c2dbf0'), (1 - nf) * (1 - gf) * 0.68);
+      if (gf > 0.01) targetHemiSky.lerp(_tmpColB.set('#9ca9c9'), gf * 0.60);
+      if (nf > 0.01) targetHemiSky.lerp(_tmpColC.set('#2c456e'), nf * 0.78);
+      targetHemiGround.set('#636c68').lerp(_tmpColC.set('#26303c'), nf * 0.85);
     } else {
+      // Minimal Classic backup (preserved untouched)
       targetSkyColor.set(solar.mode === 'standard' ? spec.skyHex : solar.horizonHex);
       currentSkyColor.lerp(targetSkyColor, damp);
       targetSunTint.set(solar.sunTintHex);
       sunLight.color.lerp(targetSunTint, damp);
+      targetHemiSky.set(solar.hemiSkyHex);
+      targetHemiGround.set(solar.hemiGroundHex);
     }
 
-    targetHemiSky.set(solar.hemiSkyHex);
-    targetHemiGround.set(solar.hemiGroundHex);
     hemiLight.color.lerp(targetHemiSky, damp);
     hemiLight.groundColor.lerp(targetHemiGround, damp);
 
@@ -283,24 +375,71 @@ export function buildWeatherEffectsRig(isSoftwareGl: boolean): WeatherEffectsRig
       scene.fog.far += (spec.fogFar - scene.fog.far) * damp;
     }
 
-    const baseWeatherEnvInt =
-      env.weather === 'storm'
-        ? 0.45
-        : env.weather === 'light_rain'
-          ? 0.68
-          : env.weather === 'fog'
-            ? 0.72
-            : 1.0;
-    const targetEnvInt =
-      THREE.MathUtils.lerp(baseWeatherEnvInt, 0.11, solar.nightFactor) *
-      (1 - solar.goldenFactor * 0.24);
-    scene.environmentIntensity += (targetEnvInt - scene.environmentIntensity) * damp;
+    if (isArgilla) {
+      // Tactile matte clay: low PMREM (no fake glossy sheen) + generous warm hemi bounce + soft directional sun
+      const argillaEnvBase =
+        env.weather === 'storm'
+          ? 0.18
+          : env.weather === 'light_rain'
+            ? 0.24
+            : env.weather === 'fog'
+              ? 0.30
+              : 0.34;
+      const targetEnvInt =
+        THREE.MathUtils.lerp(argillaEnvBase, 0.06, solar.nightFactor) *
+        (1 - solar.goldenFactor * 0.18);
+      scene.environmentIntensity += (targetEnvInt - scene.environmentIntensity) * damp;
 
-    const sunBoost = isPro && env.weather === 'sunny' ? 1.15 : 1.0;
-    const targetSunInt = spec.sunIntensity * sunBoost * solar.sunIntensityMult;
-    const targetHemiInt = spec.hemiIntensity * solar.hemiIntensityMult;
-    sunLight.intensity += (targetSunInt - sunLight.intensity) * damp;
-    hemiLight.intensity += (targetHemiInt - hemiLight.intensity) * damp;
+      const daySunBoost = env.weather === 'sunny' ? 1.24 : env.weather === 'snow' ? 1.14 : 1.04;
+      const dayHemiScale = env.weather === 'sunny' ? 1.04 : env.weather === 'fog' ? 1.12 : 0.98;
+      const argillaSunBoost = THREE.MathUtils.lerp(daySunBoost, 0.58, solar.nightFactor);
+      const argillaHemiScale = THREE.MathUtils.lerp(dayHemiScale, 0.40, solar.nightFactor);
+      const targetSunInt = spec.sunIntensity * argillaSunBoost * solar.sunIntensityMult;
+      const targetHemiInt = spec.hemiIntensity * argillaHemiScale * solar.hemiIntensityMult;
+      sunLight.intensity += (targetSunInt - sunLight.intensity) * damp;
+      hemiLight.intensity += (targetHemiInt - hemiLight.intensity) * damp;
+    } else if (isPro) {
+      // Balanced airy PMREM & hemi bounce by day; smooth readable night darkening
+      const pastelloEnvBase =
+        env.weather === 'storm'
+          ? 0.28
+          : env.weather === 'light_rain'
+            ? 0.38
+            : env.weather === 'fog'
+              ? 0.46
+              : 0.50;
+      const targetEnvInt =
+        THREE.MathUtils.lerp(pastelloEnvBase, 0.06, solar.nightFactor) *
+        (1 - solar.goldenFactor * 0.20);
+      scene.environmentIntensity += (targetEnvInt - scene.environmentIntensity) * damp;
+
+      const daySunBoost = env.weather === 'sunny' ? 1.22 : env.weather === 'snow' ? 1.12 : 1.02;
+      const dayHemiScale = env.weather === 'sunny' ? 0.90 : env.weather === 'fog' ? 1.02 : 0.86;
+      const pastelloSunBoost = THREE.MathUtils.lerp(daySunBoost, 0.55, solar.nightFactor);
+      const pastelloHemiScale = THREE.MathUtils.lerp(dayHemiScale, 0.38, solar.nightFactor);
+      const targetSunInt = spec.sunIntensity * pastelloSunBoost * solar.sunIntensityMult;
+      const targetHemiInt = spec.hemiIntensity * pastelloHemiScale * solar.hemiIntensityMult;
+      sunLight.intensity += (targetSunInt - sunLight.intensity) * damp;
+      hemiLight.intensity += (targetHemiInt - hemiLight.intensity) * damp;
+    } else {
+      const baseWeatherEnvInt =
+        env.weather === 'storm'
+          ? 0.45
+          : env.weather === 'light_rain'
+            ? 0.68
+            : env.weather === 'fog'
+              ? 0.72
+              : 1.0;
+      const targetEnvInt =
+        THREE.MathUtils.lerp(baseWeatherEnvInt, 0.11, solar.nightFactor) *
+        (1 - solar.goldenFactor * 0.24);
+      scene.environmentIntensity += (targetEnvInt - scene.environmentIntensity) * damp;
+
+      const targetSunInt = spec.sunIntensity * solar.sunIntensityMult;
+      const targetHemiInt = spec.hemiIntensity * solar.hemiIntensityMult;
+      sunLight.intensity += (targetSunInt - sunLight.intensity) * damp;
+      hemiLight.intensity += (targetHemiInt - hemiLight.intensity) * damp;
+    }
 
     // Position DirectionalLight physically along the sun (or moon at night) vector so 3D shadows rotate & stretch!
     const dist = 105;

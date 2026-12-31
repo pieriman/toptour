@@ -8,6 +8,7 @@ export interface WorkshopParamDoc {
 export type WorkshopParamDocKey =
   | 'body_template'
   | 'body_variant'
+  | 'body_archetype'
   | 'paint_color'
   | 'axle_count'
   | 'track_width'
@@ -58,6 +59,12 @@ export const PARAMETER_HELP: Record<WorkshopParamDocKey, WorkshopParamDoc> = {
     what: 'Definisce il design aerodinamico esterno e la massa della scocca (monoscocca Formula aperta, Prototipo LMP, Monovolume o Camper mansardato).',
     effect: 'Formula / Prototipo riducono drasticamente peso telaio e sezione frontale; Monovolume e Camper aumentano abitabilità e superficie laterale al vento.',
     example: 'Formula 1 GP usa monoscocca aperta; Multipla usa muso a doppio gradino.',
+  },
+  body_archetype: {
+    title: 'Archetipo Carrozzeria (12 sagome scolpite)',
+    what: 'Sceglie la forma 3D scolpita del veicolo usata dagli stili Plastica Opaca e Hot Wheels (da Bolla Classica e Microcar Pod fino a Camion Dakar, F1 Sigaro, F1/Formula E e Le Mans Hypercar).',
+    effect: 'Pura estetica parametrica 3D: ogni sagoma si adatta automaticamente a passo, carreggiata, altezza, luce da terra, numero di assi, ruote e colore. "Auto" rileva la sagoma migliore dal preset.',
+    example: 'Lo stile Minimal continua sempre a usare la scocca originale semplificata come backup.',
   },
   paint_color: {
     title: 'Colore Vernice Carrozzeria',

@@ -379,7 +379,7 @@ export function resolveEffectiveSurfaceSpec(
 
   const isRainWetted =
     (isRaining || surfaceWetness > 0.2) &&
-    (baseSpec.type === 'dry_asphalt' || baseSpec.type === 'grass');
+    (baseSpec.type === 'dry_asphalt' || baseSpec.type === 'grass' || baseSpec.type === 'gravel');
 
   if (isFreezing && (isNaturallyWet || isRainWetted)) {
     const iceSeverity = isNaturallyWet ? 1.0 : Math.min(1.0, Math.max(isRaining ? 0.72 : 0, surfaceWetness * 1.15));
@@ -447,6 +447,19 @@ export function resolveEffectiveSurfaceSpec(
           : SURFACE_CATALOG.dirt_mud.levels[2];
       return {
         surface: blendSurfaceSpecs(baseSpec, mudTarget, surfaceWetness),
+        isBlackIce: false,
+      };
+    }
+    if (baseSpec.type === 'gravel') {
+      const wetFactor = Math.min(1, surfaceWetness);
+      return {
+        surface: {
+          ...baseSpec,
+          peakGripMu: Math.max(0.38, baseSpec.peakGripMu * (1 - wetFactor * 0.14)),
+          lateralGripRatio: Math.max(0.68, baseSpec.lateralGripRatio * (1 - wetFactor * 0.08)),
+          rollingResistanceCoeff: baseSpec.rollingResistanceCoeff * (1 + wetFactor * 0.22),
+          slipPeakFactor: baseSpec.slipPeakFactor + wetFactor * 0.12,
+        },
         isBlackIce: false,
       };
     }

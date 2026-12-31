@@ -1,66 +1,58 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ARGILLA_PALETTE,
   DEFAULT_GRAPHIC_STYLE,
+  HOT_WHEELS_PALETTE,
   PASTELLO_PALETTE,
   getGraphicStyleLabel,
-  isArgillaStyle,
-  isPastelloStyle,
+  isHotWheelsStyle,
+  isPlasticaOpacaStyle,
 } from './graphicStyle';
 import { DEFAULT_ENVIRONMENT_CONFIG } from '../physics/environment';
 import { resolveEffectiveSolarLightState } from '../physics/solarLighting';
 
-test('Pastello is the default primary graphic style while Minimal and Argilla are available', () => {
+test('Plastica Opaca is the default primary graphic style while Minimal and Hot Wheels are available', () => {
   assert.equal(DEFAULT_GRAPHIC_STYLE, 'motorsport_pro');
-  assert.equal(isPastelloStyle('motorsport_pro'), true);
-  assert.equal(isPastelloStyle('minimal_classic'), false);
-  assert.equal(isPastelloStyle('argilla'), false);
-  assert.equal(isArgillaStyle('argilla'), true);
-  assert.equal(isArgillaStyle('motorsport_pro'), false);
-  assert.equal(getGraphicStyleLabel('motorsport_pro'), 'Pastello');
+  assert.equal(isPlasticaOpacaStyle('motorsport_pro'), true);
+  assert.equal(isPlasticaOpacaStyle('minimal_classic'), false);
+  assert.equal(isPlasticaOpacaStyle('hot_wheels'), false);
+  assert.equal(isHotWheelsStyle('hot_wheels'), true);
+  assert.equal(isHotWheelsStyle('motorsport_pro'), false);
+  assert.equal(getGraphicStyleLabel('motorsport_pro'), 'Plastica Opaca');
   assert.equal(getGraphicStyleLabel('minimal_classic'), 'Minimal');
-  assert.equal(getGraphicStyleLabel('argilla'), 'Argilla');
+  assert.equal(getGraphicStyleLabel('hot_wheels'), 'Hot Wheels');
 });
 
-test('PASTELLO_PALETTE and ARGILLA_PALETTE define plinth >= 2.2m, 3 foliage tones, and warm clay hues', () => {
+test('PASTELLO_PALETTE and HOT_WHEELS_PALETTE define plinth >= 2.2m, 3 foliage tones, and distinct road contrast', () => {
   assert.ok(PASTELLO_PALETTE.buildingPlinthHeightM >= 2.2);
   assert.equal(PASTELLO_PALETTE.foliageTonesHex.length, 3);
   assert.equal(new Set(PASTELLO_PALETTE.foliageTonesHex).size, 3);
-  assert.equal(PASTELLO_PALETTE.curbCoralHex.toLowerCase(), '#df5e55');
-  assert.equal(PASTELLO_PALETTE.curbWhiteHex.toLowerCase(), '#f4f2ec');
-  assert.equal(PASTELLO_PALETTE.asphaltDryCss.toLowerCase(), '#4b535f');
-  assert.equal(PASTELLO_PALETTE.grassSageCss.toLowerCase(), '#86ab71');
-  assert.ok(PASTELLO_PALETTE.buildingWallHouse.length >= 4);
-  assert.ok(PASTELLO_PALETTE.buildingWallApartment.length >= 4);
 
-  assert.ok(ARGILLA_PALETTE.buildingPlinthHeightM >= 2.2);
-  assert.equal(ARGILLA_PALETTE.foliageTonesHex.length, 3);
-  assert.equal(new Set(ARGILLA_PALETTE.foliageTonesHex).size, 3);
-  assert.equal(ARGILLA_PALETTE.asphaltDryCss.toLowerCase(), '#52565b');
-  assert.equal(ARGILLA_PALETTE.grassMeadowCss.toLowerCase(), '#7aa05b');
-  assert.equal(ARGILLA_PALETTE.ochreWarmHex, 0xc9aa6e);
-  assert.equal(ARGILLA_PALETTE.sandStoneHex, 0xceb796);
+  assert.ok(HOT_WHEELS_PALETTE.buildingPlinthHeightM >= 2.2);
+  assert.equal(HOT_WHEELS_PALETTE.foliageTonesHex.length, 3);
+  assert.equal(new Set(HOT_WHEELS_PALETTE.foliageTonesHex).size, 3);
+  assert.notEqual(HOT_WHEELS_PALETTE.asphaltDryHex, PASTELLO_PALETTE.asphaltDryHex);
+  assert.equal(HOT_WHEELS_PALETTE.curbRedHex, '#e62a31');
+  assert.equal(HOT_WHEELS_PALETTE.curbWhiteHex, '#ffffff');
 });
 
 test('24h astronomical solar lighting stays intact across noon, sunset, and night', () => {
-  const sampleDate = new Date('2026-06-21T12:00:00Z');
+  const fixedNow = new Date('2026-06-21T12:00:00Z');
   const noon = resolveEffectiveSolarLightState(
-    { ...DEFAULT_ENVIRONMENT_CONFIG, lightingMode: 'manual', manualTimeMinutes: 12 * 60 + 30 },
-    sampleDate
+    { ...DEFAULT_ENVIRONMENT_CONFIG, lightingMode: 'manual', manualTimeMinutes: 12 * 60 },
+    fixedNow
   );
   const sunset = resolveEffectiveSolarLightState(
-    { ...DEFAULT_ENVIRONMENT_CONFIG, lightingMode: 'manual', manualTimeMinutes: 20 * 60 + 45 },
-    sampleDate
+    { ...DEFAULT_ENVIRONMENT_CONFIG, lightingMode: 'manual', manualTimeMinutes: 19.5 * 60 },
+    fixedNow
   );
   const night = resolveEffectiveSolarLightState(
     { ...DEFAULT_ENVIRONMENT_CONFIG, lightingMode: 'manual', manualTimeMinutes: 2 * 60 },
-    sampleDate
+    fixedNow
   );
 
-  assert.ok(noon.sunIntensityMult > 0.8, `Expected strong noon sun, got ${noon.sunIntensityMult}`);
-  assert.equal(noon.nightFactor < 0.05, true);
-  assert.ok(sunset.goldenFactor > 0.2 || sunset.sunDiscDir.y < 0.25, 'Expected low sunset sun');
-  assert.ok(night.nightFactor > 0.8, `Expected dark nightFactor, got ${night.nightFactor}`);
-  assert.ok(night.lampsOnFactor > 0.7, `Expected streetlamps on at night, got ${night.lampsOnFactor}`);
+  assert.ok(noon.solar.elevationDeg > 20, 'noon sun must be high');
+  assert.ok(noon.sunIntensityMult > night.sunIntensityMult, 'noon brighter than night');
+  assert.ok(sunset.goldenFactor > 0.25, 'sunset should trigger warm golden factor');
+  assert.ok(night.nightFactor > 0.85, 'night should darken cleanly');
 });

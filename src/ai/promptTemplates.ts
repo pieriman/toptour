@@ -287,6 +287,7 @@ REGOLE RIGIDE DI SCHEMA E INTERVALLI (NON USARE ALTRI VALORI!):
   - tireSectionWidthMm: 125..425
 - setup.bodyShape:
   - bodyVariant: "standard" | "formula" | "prototype" | "monovolume" | "camper_van"
+  - bodyArchetype: opzionale (se omesso viene rilevato automaticamente) — uno tra "bubble_classic" | "hatchback" | "sedan_fastback" | "suv_crossover" | "multipla_mpv" | "coupe_gt" | "micro_pod" | "van_camper" | "truck_cab" | "formula_cigar" | "formula_wing" | "lemans_prototype"
   - hoodWidthRatio: 0.35..1.08
   - hoodHeightM: 0.00..0.95 (0 per frontale piatto furgone/camion)
   - hoodLengthM: 0.00..1.85
@@ -363,7 +364,7 @@ REGOLE RIGIDE DI SCHEMA E VALORI AMMESSI:
   - Spline libera: "connector" (richiede connector: { endLocalX, endLocalY, endLocalZ, endYawDeltaRad, handleInM, handleOutM })
 - blocks[].entryY: numero tra -32 e 84 (quota metri)
 - blocks[].roadWidthM e entryWidthM: 8 | 13 | 18
-- blocks[].surfaceType: "dry_asphalt" | "wet_asphalt" | "dirt_mud" | "snow_ice" | "grass"
+- blocks[].surfaceType: "dry_asphalt" | "wet_asphalt" | "dirt_mud" | "gravel" | "snow_ice" | "grass"
 - blocks[].surfaceLevel: 1 | 2 | 3 (1=grip basso/scivoloso, 2=standard, 3=alto/perfetto)
 - blocks[].hasCurbs: boolean
 - blocks[].isStart: true sul primo blocco di partenza

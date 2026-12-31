@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { SurfaceType } from '../physics/surfaces';
-import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
+import { HOT_WHEELS_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
 
 function mulberry32(seed: number): () => number {
   let t = seed >>> 0;
@@ -42,6 +42,8 @@ export function createSurfaceTextureSet(
       ? 202
       : type === 'dirt_mud'
       ? 303
+      : type === 'gravel'
+      ? 606
       : type === 'snow_ice'
       ? 404
       : 505) + (isPro ? 1000 : 0)
@@ -208,16 +210,66 @@ export function createSurfaceTextureSet(
       cCtx.arc(x, y, r, 0, Math.PI * 2);
       cCtx.fill();
     }
-    const speckCount = isPro ? 1600 : 5000;
+    const speckCount = isPro ? 1800 : 5000;
     for (let i = 0; i < speckCount; i++) {
       const x = rng() * size;
       const y = rng() * size;
       const s = 1.2 + rng() * 3.0;
-      const v = Math.floor((isPro ? 140 : 90) + rng() * (isPro ? 62 : 145));
-      cCtx.fillStyle = `rgba(${v},${v - 8},${v - 16},${isPro ? 0.30 : 0.55})`;
+      const v = Math.floor((isPro ? 132 : 90) + rng() * (isPro ? 62 : 145));
+      cCtx.fillStyle = `rgba(${v},${v - 10},${v - 18},${isPro ? 0.34 : 0.55})`;
       cCtx.fillRect(x, y, s, s);
       bCtx.fillStyle = `rgb(${v},${v},${v})`;
       bCtx.fillRect(x, y, s, s);
+    }
+  } else if (type === 'gravel') {
+    // Matte sandy-gray compacted/loose gravel with crisp stony aggregate
+    cCtx.fillStyle = isPro ? '#dedad0' : '#d6d2c7';
+    cCtx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#7e7e7e';
+    bCtx.fillRect(0, 0, size, size);
+
+    // Subtle wheel track bands for road-like readability
+    if (isPro) {
+      for (const rx of [size * 0.30, size * 0.70]) {
+        const gGrad = cCtx.createLinearGradient(rx - 38, 0, rx + 38, 0);
+        gGrad.addColorStop(0, 'rgba(130, 120, 102, 0)');
+        gGrad.addColorStop(0.5, 'rgba(118, 108, 92, 0.20)');
+        gGrad.addColorStop(1, 'rgba(130, 120, 102, 0)');
+        cCtx.fillStyle = gGrad;
+        cCtx.fillRect(rx - 38, 0, 76, size);
+      }
+    }
+
+    // Soft dusty tonal patches
+    for (let i = 0; i < 36; i++) {
+      const x = rng() * size;
+      const y = rng() * size;
+      const r = 26 + rng() * 64;
+      const v = Math.floor(178 + rng() * 44);
+      const grad = cCtx.createRadialGradient(x, y, 2, x, y, r);
+      grad.addColorStop(0, `rgba(${v}, ${v - 4}, ${v - 10}, 0.28)`);
+      grad.addColorStop(1, 'rgba(200,195,185,0)');
+      cCtx.fillStyle = grad;
+      cCtx.beginPath();
+      cCtx.arc(x, y, r, 0, Math.PI * 2);
+      cCtx.fill();
+    }
+
+    // Crisp granular pebbles & crushed limestone flecks
+    const stoneCount = isPro ? 3600 : 5200;
+    for (let i = 0; i < stoneCount; i++) {
+      const x = rng() * size;
+      const y = rng() * size;
+      const w = 1.6 + rng() * 3.8;
+      const h = 1.4 + rng() * 3.2;
+      const v = Math.floor(110 + rng() * 125);
+      const warmShift = Math.floor((rng() - 0.5) * 16);
+      cCtx.fillStyle = `rgba(${Math.min(255, v + warmShift)},${v},${Math.max(0, v - 8)},0.68)`;
+      cCtx.fillRect(x, y, w, h);
+
+      const bv = Math.floor(70 + rng() * 165);
+      bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      bCtx.fillRect(x, y, w, h);
     }
   } else if (type === 'snow_ice') {
     cCtx.fillStyle = isPro ? '#e6eef5' : '#edf3f8';
@@ -263,48 +315,62 @@ export function createSurfaceTextureSet(
   } else {
     // Grass
     if (isPro) {
-      // Scandinavian matte sage & olive meadow with gentle broad mowing stripes
-      cCtx.fillStyle = '#dbe6d0';
+      // Tactile modeling-felt / flocked diorama turf with gentle broad mowing stripes
+      cCtx.fillStyle = '#d4e2c7';
       cCtx.fillRect(0, 0, size, size);
       bCtx.fillStyle = '#808080';
       bCtx.fillRect(0, 0, size, size);
 
-      cCtx.fillStyle = 'rgba(92, 117, 77, 0.14)';
+      cCtx.fillStyle = 'rgba(78, 108, 66, 0.14)';
       cCtx.fillRect(0, 0, size * 0.5, size);
 
       // Soft painterly warm/cool turf washes
       for (let i = 0; i < 48; i++) {
         const x = rng() * size;
         const y = rng() * size;
-        const r = 36 + rng() * 82;
+        const r = 34 + rng() * 78;
         const isWarm = rng() > 0.45;
         const grad = cCtx.createRadialGradient(x, y, 4, x, y, r);
         grad.addColorStop(
           0,
-          isWarm ? 'rgba(138, 156, 108, 0.24)' : 'rgba(96, 122, 82, 0.22)'
+          isWarm ? 'rgba(138, 162, 106, 0.24)' : 'rgba(84, 114, 72, 0.24)'
         );
-        grad.addColorStop(1, 'rgba(130, 146, 104, 0)');
+        grad.addColorStop(1, 'rgba(126, 146, 100, 0)');
         cCtx.fillStyle = grad;
         cCtx.beginPath();
         cCtx.arc(x, y, r, 0, Math.PI * 2);
         cCtx.fill();
       }
 
-      // Delicate low-contrast blades so ground feels velvety matte, never noisy
-      for (let i = 0; i < 1800; i++) {
+      // Fine modeling-felt / flock stipple clumps so turf never looks flat digital green
+      for (let i = 0; i < 3800; i++) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const rad = 1.1 + rng() * 2.2;
+        const v = Math.floor(156 + rng() * 58);
+        cCtx.fillStyle = `rgba(${v - 16},${v},${v - 24},0.34)`;
+        cCtx.fillRect(x, y, rad, rad);
+
+        const bv = Math.floor(104 + rng() * 48);
+        bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        bCtx.fillRect(x, y, rad, rad);
+      }
+
+      // Delicate low-contrast flocked blades
+      for (let i = 0; i < 1600; i++) {
         const x = rng() * size;
         const y = rng() * size;
         const h = 4 + rng() * 7;
-        const tilt = (rng() - 0.5) * 2.5;
-        const v = Math.floor(172 + rng() * 38);
-        cCtx.strokeStyle = `rgba(${v - 14},${v},${v - 22},0.35)`;
-        cCtx.lineWidth = 1.6;
+        const tilt = (rng() - 0.5) * 2.8;
+        const v = Math.floor(168 + rng() * 42);
+        cCtx.strokeStyle = `rgba(${v - 14},${v},${v - 22},0.38)`;
+        cCtx.lineWidth = 1.5;
         cCtx.beginPath();
         cCtx.moveTo(x, y);
         cCtx.lineTo(x + tilt, y - h);
         cCtx.stroke();
 
-        const bv = Math.floor(114 + rng() * 28);
+        const bv = Math.floor(112 + rng() * 32);
         bCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
         bCtx.beginPath();
         bCtx.moveTo(x, y);
@@ -379,17 +445,17 @@ export function createRacingCurbTexture(maxAnisotropy: number): THREE.CanvasText
   return tex;
 }
 
-export function createClayCurbTexture(maxAnisotropy: number): THREE.CanvasTexture {
+export function createHotWheelsCurbTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
-  // Warm brick-red & cream painted-clay blocks (Argilla palette)
+  // Vivid glossy toy-track crimson red & pure crisp white stripes (Hot Wheels palette)
   for (let i = 0; i < 4; i++) {
-    ctx.fillStyle = i % 2 === 0 ? ARGILLA_PALETTE.curbBrickHex : ARGILLA_PALETTE.curbCreamHex;
+    ctx.fillStyle = i % 2 === 0 ? HOT_WHEELS_PALETTE.curbRedHex : HOT_WHEELS_PALETTE.curbWhiteHex;
     ctx.fillRect(0, i * 64, 64, 64);
-    ctx.fillStyle = 'rgba(42, 34, 26, 0.08)';
+    ctx.fillStyle = 'rgba(12, 16, 22, 0.14)';
     ctx.fillRect(0, i * 64, 64, 2);
   }
 
@@ -426,14 +492,14 @@ export function createZoneSignTexture(
   ctx.strokeRect(18, 32, 988, 192);
 
   ctx.fillStyle = '#f8fafc';
-  ctx.font = '700 62px "Chakra Petch", sans-serif';
+  ctx.font = '700 54px "Chakra Petch", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(zoneTitle, 512, 106);
+  ctx.fillText(zoneTitle, 512, 104, 936);
 
   ctx.fillStyle = accentHex;
-  ctx.font = '600 34px "JetBrains Mono", monospace';
-  ctx.fillText(subtitle, 512, 178);
+  ctx.font = '600 32px "JetBrains Mono", monospace';
+  ctx.fillText(subtitle, 512, 178, 936);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -555,7 +621,7 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
 
 const surfaceTextureCache = new Map<string, SurfaceTextureSet>();
 const racingCurbTextureCache = new Map<string, THREE.CanvasTexture>();
-const clayCurbTextureCache = new Map<string, THREE.CanvasTexture>();
+const hotWheelsCurbTextureCache = new Map<string, THREE.CanvasTexture>();
 const curbStripeTextureCache = new Map<string, THREE.CanvasTexture>();
 const waterTileTextureCache = new Map<string, THREE.CanvasTexture>();
 let cachedStartCheckeredTexture: THREE.CanvasTexture | null = null;
@@ -567,7 +633,7 @@ export function getCachedSurfaceTextureSet(
   repeatX = 9,
   repeatY = 44
 ): SurfaceTextureSet {
-  const effectiveStyle: GraphicStyle = style === 'argilla' ? 'motorsport_pro' : style;
+  const effectiveStyle: GraphicStyle = style === 'hot_wheels' ? 'motorsport_pro' : style;
   const key = `${type}|${effectiveStyle}|${repeatX}|${repeatY}`;
   let entry = surfaceTextureCache.get(key);
   if (!entry) {
@@ -633,15 +699,15 @@ export function getCachedRacingCurbTexture(
   return tex;
 }
 
-export function getCachedClayCurbTexture(
+export function getCachedHotWheelsCurbTexture(
   maxAnisotropy: number,
   repeatX = 1,
   repeatY = 1
 ): THREE.CanvasTexture {
   const key = `${repeatX}|${repeatY}`;
-  let tex = clayCurbTextureCache.get(key);
+  let tex = hotWheelsCurbTextureCache.get(key);
   if (!tex) {
-    const existing = clayCurbTextureCache.values().next().value as THREE.CanvasTexture | undefined;
+    const existing = hotWheelsCurbTextureCache.values().next().value as THREE.CanvasTexture | undefined;
     if (existing) {
       tex = new THREE.CanvasTexture(existing.image as HTMLCanvasElement);
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -649,10 +715,10 @@ export function getCachedClayCurbTexture(
       tex.wrapT = THREE.RepeatWrapping;
       tex.anisotropy = maxAnisotropy;
     } else {
-      tex = createClayCurbTexture(maxAnisotropy);
+      tex = createHotWheelsCurbTexture(maxAnisotropy);
     }
     tex.repeat.set(repeatX, repeatY);
-    clayCurbTextureCache.set(key, tex);
+    hotWheelsCurbTextureCache.set(key, tex);
   } else if (maxAnisotropy > tex.anisotropy) {
     tex.anisotropy = maxAnisotropy;
   }
@@ -819,4 +885,67 @@ export function getCachedTerrainDetailTextureSet(
   return cachedTerrainDetailTextureSet;
 }
 
+/**
+ * Builds a single-draw-call flocked/sponge diorama tree canopy from 4 overlapping smooth spheres.
+ * Origin sits cleanly at base y = 0 so trunks anchor seamlessly beneath it.
+ */
+export function createDioramaTreeCrownGeometry(
+  scaleRadius = 1.0,
+  baseY = 2.0,
+  heightStretch = 1.0
+): THREE.BufferGeometry {
+  const lobes: Array<[number, number, number, number]> = [
+    [0.0, 2.55, 0.0, 1.55],
+    [-0.95, 1.55, 0.55, 1.25],
+    [0.98, 1.65, -0.45, 1.22],
+    [0.12, 1.48, -0.98, 1.15],
+  ];
+  const parts: THREE.BufferGeometry[] = [];
+  let totalVerts = 0;
+  let totalIndices = 0;
 
+  for (const [lx, ly, lz, lr] of lobes) {
+    const s = new THREE.SphereGeometry(lr * scaleRadius, 11, 8);
+    s.scale(1.04, 0.94 * heightStretch, 1.02);
+    s.translate(lx * scaleRadius, baseY + ly * scaleRadius * heightStretch, lz * scaleRadius);
+    s.computeVertexNormals();
+    const pos = s.getAttribute('position');
+    totalVerts += pos.count;
+    totalIndices += s.index ? s.index.count : pos.count;
+    parts.push(s);
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const indices = new Uint32Array(totalIndices);
+
+  let vOff = 0;
+  let iOff = 0;
+  for (const p of parts) {
+    const pos = p.getAttribute('position');
+    const norm = p.getAttribute('normal');
+    positions.set(pos.array as Float32Array, vOff * 3);
+    normals.set(norm.array as Float32Array, vOff * 3);
+    if (p.index) {
+      const src = p.index.array;
+      for (let k = 0; k < src.length; k++) {
+        indices[iOff + k] = src[k] + vOff;
+      }
+      iOff += src.length;
+    } else {
+      for (let k = 0; k < pos.count; k++) {
+        indices[iOff + k] = vOff + k;
+      }
+      iOff += pos.count;
+    }
+    vOff += pos.count;
+    p.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}

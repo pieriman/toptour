@@ -41,7 +41,7 @@ export interface CompiledTrackStation {
   miterScale: number;
   widthM: number;
   halfW: number;
-  surface: 'dry_asphalt' | 'dirt_mud';
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
   roadClass: string;
   streetName?: string;
   isBridge: boolean;
@@ -79,7 +79,7 @@ export interface CompiledRoadSegment {
   maxZ: number;
   halfW0: number;
   halfW1: number;
-  surface: 'dry_asphalt' | 'dirt_mud';
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
   tanY: number;
   isBridge: boolean;
   isOverpass: boolean;
@@ -173,7 +173,7 @@ export interface CompiledSideStreet {
   junctionAnchor: { x: number; y: number; z: number };
   widthM: number;
   halfW: number;
-  surface: 'dry_asphalt' | 'dirt_mud';
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
   barricade: {
     cx: number;
     cy: number;
@@ -372,7 +372,7 @@ function buildInputSamples(data: RealWorldTrackData): {
     z: number;
     rawElevationM: number;
     widthM: number;
-    surface: 'dry_asphalt' | 'dirt_mud';
+    surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
     roadClass: string;
     streetName?: string;
     isBridge: boolean;
@@ -388,7 +388,7 @@ function buildInputSamples(data: RealWorldTrackData): {
     z: number;
     rawElevationM: number;
     widthM: number;
-    surface: 'dry_asphalt' | 'dirt_mud';
+    surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
     roadClass: string;
     streetName?: string;
     isBridge: boolean;
@@ -798,7 +798,7 @@ export function compileRealWorldTrack(data: RealWorldTrackData): CompiledRealWor
     rightZ: number;
     widthM: number;
     rawElevationM: number;
-    surface: 'dry_asphalt' | 'dirt_mud';
+    surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
     roadClass: string;
     streetName?: string;
     isBridge: boolean;
@@ -3385,7 +3385,7 @@ export function sampleCompiledRoadLayerAt(
         normalX: nx,
         normalY: ny,
         normalZ: nz,
-        surfaceType: 'dirt_mud',
+        surfaceType: 'gravel',
         surfaceLevel: 1,
       };
     }
@@ -3450,7 +3450,7 @@ export function createRealWorldGroundSampler(
   getImperfectionSettings?: () => RoadImperfectionSettings,
   getSurfaceWetness?: () => number
 ): (x: number, z: number, yHint: number, speedMs: number) => TerrainSample {
-  const baseGravel = getSurfaceSpec('dirt_mud', 1);
+  const baseGravel = getSurfaceSpec('gravel', 1);
   const trackSandRunoffSpec = {
     ...baseGravel,
     label: 'Ghiaia / Sabbia',

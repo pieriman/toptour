@@ -114,7 +114,8 @@ test('classifyFreeRoamRoadSurface maps paved vs unpaved tracks accurately', () =
   assert.equal(classifyFreeRoamRoadSurface({ class: 'primary' }), 'dry_asphalt');
   assert.equal(classifyFreeRoamRoadSurface({ class: 'residential', surface: 'asphalt' }), 'dry_asphalt');
   assert.equal(classifyFreeRoamRoadSurface({ class: 'track' }), 'dirt_mud');
-  assert.equal(classifyFreeRoamRoadSurface({ class: 'unclassified', surface: 'gravel' }), 'dirt_mud');
+  assert.equal(classifyFreeRoamRoadSurface({ class: 'unclassified', surface: 'gravel' }), 'gravel');
+  assert.equal(classifyFreeRoamRoadSurface({ class: 'track', surface: 'fine_gravel' }), 'gravel');
   assert.equal(classifyFreeRoamRoadSurface({ class: 'service', surface: 'dirt' }), 'dirt_mud');
 });
 

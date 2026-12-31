@@ -79,8 +79,8 @@ import {
 } from '../tracks/trackPresets';
 import { exportTrackToJson, parseTrackFromJson } from '../tracks/trackStorage';
 
-test('surface dictionary contains all 5 surface types with 3 calibrated levels each', () => {
-  assert.equal(SURFACE_ORDER.length, 5);
+test('surface dictionary contains all 6 surface types with 3 calibrated levels each', () => {
+  assert.equal(SURFACE_ORDER.length, 6);
   for (const type of SURFACE_ORDER) {
     const info = SURFACE_CATALOG[type];
     assert.ok(info, `Missing surface ${type}`);
@@ -105,8 +105,22 @@ test('surface dictionary contains all 5 surface types with 3 calibrated levels e
   assert.ok(SURFACE_CATALOG.snow_ice.levels[3].peakGripMu < 0.12);
   assert.ok(SURFACE_CATALOG.snow_ice.levels[3].rollingResistanceCoeff < 0.01);
 
-  // Deep wet mud level 3 has the highest rolling resistance
+  // Deep wet mud level 3 has the highest rolling resistance and stays matte
   assert.ok(SURFACE_CATALOG.dirt_mud.levels[3].rollingResistanceCoeff > 0.15);
+  assert.ok(SURFACE_CATALOG.dirt_mud.levels[3].visual.roughness >= 0.82);
+  assert.ok(SURFACE_CATALOG.dirt_mud.levels[3].visual.clearcoat <= 0.06);
+
+  // Gravel levels step down in grip and up in rolling resistance
+  assert.ok(
+    SURFACE_CATALOG.gravel.levels[1].peakGripMu >
+      SURFACE_CATALOG.gravel.levels[2].peakGripMu &&
+      SURFACE_CATALOG.gravel.levels[2].peakGripMu >
+        SURFACE_CATALOG.gravel.levels[3].peakGripMu
+  );
+  assert.ok(
+    SURFACE_CATALOG.gravel.levels[1].rollingResistanceCoeff <
+      SURFACE_CATALOG.gravel.levels[3].rollingResistanceCoeff
+  );
 });
 
 test('aquaplaning on wet asphalt level 3 degrades tire grip significantly above 60 km/h', () => {
@@ -3040,7 +3054,7 @@ test('Phase 7: Road petrol redlines (6400 RPM), 3-mode transmission (Eco/Standar
 
   // 5. minimapModel geometry and projection accuracy
   const pgData = getProvingGroundMinimapData();
-  assert.equal(pgData.zones.length, 5);
+  assert.equal(pgData.zones.length, 6);
   assert.equal(pgData.ramps.length, 2);
 
   const trackGeom = buildTrackMinimapGeometry(PRESET_MIXED_CIRCUIT);

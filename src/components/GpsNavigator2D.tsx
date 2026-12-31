@@ -164,16 +164,23 @@ export function GpsNavigator2D({
         }
         const lw = Math.max(expanded ? 2.4 : 1.5, r.widthM * pxPerM * (expanded ? 0.95 : 0.72));
         ctx.lineWidth = lw + 1.4;
-        ctx.strokeStyle = r.surface === 'dirt_mud' ? '#4a3723' : '#1b2638';
+        ctx.strokeStyle =
+          r.surface === 'dirt_mud'
+            ? '#4a3723'
+            : r.surface === 'gravel'
+              ? '#5c5346'
+              : '#1b2638';
         ctx.stroke();
 
         ctx.lineWidth = lw;
         ctx.strokeStyle =
           r.surface === 'dirt_mud'
-            ? '#c08e52'
-            : r.roadClass === 'motorway' || r.roadClass === 'trunk' || r.roadClass === 'primary'
-              ? '#e2e8f0'
-              : '#94a3b8';
+            ? '#8b6239'
+            : r.surface === 'gravel'
+              ? '#c9bda4'
+              : r.roadClass === 'motorway' || r.roadClass === 'trunk' || r.roadClass === 'primary'
+                ? '#e2e8f0'
+                : '#94a3b8';
         ctx.stroke();
       }
 

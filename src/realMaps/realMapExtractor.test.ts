@@ -111,8 +111,19 @@ test('estimateRoadWidthM applies >= 1.35x scaling with 8.5m absolute floor and 1
   assert.equal(fixedFloored.scaledWidthM, 8.5);
 });
 
-test('classifyRealRoadSurface maps unpaved OSM tags and respects manual overrides', () => {
-  for (const tag of ['compacted', 'dirt', 'gravel', 'unpaved', 'fine_gravel', 'earth', 'mud']) {
+test('classifyRealRoadSurface maps gravel and unpaved OSM tags and respects manual overrides', () => {
+  for (const tag of ['compacted', 'gravel', 'fine_gravel', 'pebblestone']) {
+    assert.equal(
+      classifyRealRoadSurface({
+        osmSurface: tag,
+        roadUse: 'road',
+        roadClass: 'unclassified',
+        preference: 'auto_osm',
+      }),
+      'gravel'
+    );
+  }
+  for (const tag of ['dirt', 'unpaved', 'earth', 'mud']) {
     assert.equal(
       classifyRealRoadSurface({
         osmSurface: tag,
@@ -494,7 +505,7 @@ test('extractRealWorldTrackData batches Open-Meteo Elevation <= 80 points and me
   assert.equal(extracted.config.name, 'Test Stelvio Reale');
   assert.ok(extracted.points.length > 80);
   assert.ok(extracted.points.some((p) => p.surface === 'dry_asphalt'));
-  assert.ok(extracted.points.some((p) => p.surface === 'dirt_mud'));
+  assert.ok(extracted.points.some((p) => p.surface === 'gravel'));
   assert.ok(extracted.points.some((p) => p.isBridge));
   assert.ok(extracted.stats.totalLengthM > 1500);
   assert.ok(extracted.stats.elevationGainM > 50);

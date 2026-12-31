@@ -225,7 +225,7 @@ export function classifyRealRoadSurface(params: {
   roadUse: string;
   roadClass: string;
   preference: RealMapSurfacePreference;
-}): 'dry_asphalt' | 'dirt_mud' {
+}): 'dry_asphalt' | 'dirt_mud' | 'gravel' {
   if (params.preference === 'asphalt') return 'dry_asphalt';
   if (params.preference === 'dirt') return 'dirt_mud';
 
@@ -233,13 +233,17 @@ export function classifyRealRoadSurface(params: {
   const use = params.roadUse.trim().toLowerCase();
 
   if (
-    use === 'track' ||
     s === 'compacted' ||
-    s === 'dirt' ||
     s === 'gravel' ||
-    s === 'unpaved' ||
     s === 'fine_gravel' ||
-    s === 'pebblestone' ||
+    s === 'pebblestone'
+  ) {
+    return 'gravel';
+  }
+  if (
+    use === 'track' ||
+    s === 'dirt' ||
+    s === 'unpaved' ||
     s === 'earth' ||
     s === 'ground' ||
     s === 'mud' ||
@@ -919,7 +923,7 @@ export function computeRealWorldTrackStats(params: {
         if (slopePct > maxSlopePct) maxSlopePct = slopePct;
       }
 
-      if (prev.surface === 'dirt_mud') dirtLen += segHoriz;
+      if (prev.surface === 'dirt_mud' || prev.surface === 'gravel') dirtLen += segHoriz;
       else asphaltLen += segHoriz;
     }
   }

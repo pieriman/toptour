@@ -15,6 +15,21 @@ export type TireWidth = 'narrow' | 'medium' | 'wide';
 export type SuspensionSetup = 'comfort' | 'street' | 'sport';
 export type AeroLevel = 'none' | 'medium' | 'high' | 'extreme' | 'formula';
 export type BodyVariant = 'standard' | 'formula' | 'prototype' | 'monovolume' | 'camper_van';
+export const BODY_ARCHETYPE_OPTIONS = [
+  'bubble_classic',
+  'hatchback',
+  'sedan_fastback',
+  'suv_crossover',
+  'multipla_mpv',
+  'coupe_gt',
+  'micro_pod',
+  'van_camper',
+  'truck_cab',
+  'formula_cigar',
+  'formula_wing',
+  'lemans_prototype',
+] as const;
+export type BodyArchetypeId = (typeof BODY_ARCHETYPE_OPTIONS)[number];
 export type GarageCategory = 'reali' | 'elettriche' | 'epoca' | 'prototipi' | 'esperimenti';
 export type ShiftMode = 'eco' | 'standard' | 'sport' | 'manual';
 
@@ -90,6 +105,8 @@ export interface VehicleDimensions {
 
 export interface VehicleBodyShape {
   bodyVariant?: BodyVariant;
+  /** Optional explicit 3D sculpted body archetype (Plastica Opaca & Hot Wheels). Undefined = auto-detect. */
+  bodyArchetype?: BodyArchetypeId;
   hoodWidthRatio: number; // 0.35 .. 1.08 relative to trackWidth
   hoodHeightM: number; // 0.00 .. 0.95 m (0 = flat nose van/truck/bus)
   hoodLengthM: number; // 0.00 .. 1.85 m (0 = flat nose van/truck/bus)
@@ -4011,6 +4028,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       dry_asphalt: 1.24,
       wet_asphalt: 0.58,
       dirt_mud: 0.68,
+      gravel: 0.66,
       snow_ice: 0.28,
       grass: 0.85,
     },
@@ -4018,6 +4036,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       dry_asphalt: 0.85,
       wet_asphalt: 0.80,
       dirt_mud: 0.95,
+      gravel: 0.92,
       snow_ice: 0.78,
       grass: 0.90,
     },
@@ -4031,6 +4050,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       dry_asphalt: 1.0,
       wet_asphalt: 1.0,
       dirt_mud: 1.0,
+      gravel: 1.0,
       snow_ice: 1.0,
       grass: 1.0,
     },
@@ -4038,6 +4058,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       dry_asphalt: 1.0,
       wet_asphalt: 1.0,
       dirt_mud: 1.0,
+      gravel: 1.0,
       snow_ice: 1.0,
       grass: 1.0,
     },
@@ -4051,6 +4072,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       dry_asphalt: 0.85,
       wet_asphalt: 0.92,
       dirt_mud: 1.38,
+      gravel: 1.34,
       snow_ice: 1.22,
       grass: 1.30,
     },
@@ -4058,6 +4080,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       dry_asphalt: 1.18,
       wet_asphalt: 1.15,
       dirt_mud: 1.10,
+      gravel: 1.14,
       snow_ice: 1.10,
       grass: 1.12,
     },
@@ -4071,6 +4094,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       dry_asphalt: 0.91,
       wet_asphalt: 1.08,
       dirt_mud: 1.08,
+      gravel: 1.12,
       snow_ice: 1.72,
       grass: 1.06,
     },
@@ -4078,6 +4102,7 @@ export const TIRE_COMPOUND_PROFILES: Record<TireCompound, TireCompoundProfile> =
       dry_asphalt: 1.08,
       wet_asphalt: 1.06,
       dirt_mud: 1.05,
+      gravel: 1.08,
       snow_ice: 1.12,
       grass: 1.05,
     },

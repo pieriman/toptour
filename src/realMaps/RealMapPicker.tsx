@@ -381,9 +381,11 @@ export function RealMapPicker({
       const b = pts[i];
       const color = a.isBridge
         ? '#22d3ee'
-        : a.surface === 'dirt_mud'
-          ? '#f59e0b'
-          : '#38bdf8';
+        : a.surface === 'gravel'
+          ? '#d6c7a9'
+          : a.surface === 'dirt_mud'
+            ? '#a16207'
+            : '#38bdf8';
       L.polyline(
         [
           [a.lat, a.lon],

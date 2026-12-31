@@ -81,13 +81,20 @@ export function mapRealSurfaceToGame1(
   ) {
     surfaceType = 'wet_asphalt';
   } else if (
+    s === 'gravel' ||
+    s === 'ghiaia' ||
+    s === 'fine_gravel' ||
+    s === 'compacted' ||
+    s === 'pebblestone' ||
+    s === 'strada_bianca'
+  ) {
+    surfaceType = 'gravel';
+  } else if (
     s === 'dirt_mud' ||
     s === 'dirt' ||
     s === 'mud' ||
-    s === 'gravel' ||
     s === 'sterrato' ||
     s === 'fango' ||
-    s === 'ghiaia' ||
     s === 'sand' ||
     s === 'unpaved' ||
     s === 'cobblestone' ||

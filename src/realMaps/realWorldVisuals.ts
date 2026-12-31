@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from '../scene/graphicStyle';
+import { HOT_WHEELS_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from '../scene/graphicStyle';
 import {
+  createDioramaTreeCrownGeometry,
   getCachedSurfaceTextureSet,
   getCachedTerrainDetailTextureSet,
 } from '../scene/textures';
@@ -138,19 +139,19 @@ export function createRealAsphaltMaterial(
   style: GraphicStyle
 ): THREE.MeshStandardMaterial {
   const isPro = style === 'motorsport_pro';
-  const isArgilla = style === 'argilla';
+  const isHotWheels = style === 'hot_wheels';
   const tex = getCachedSurfaceTextureSet('dry_asphalt', maxAnisotropy, style, 1, 1);
   return new THREE.MeshStandardMaterial({
     map: tex.map,
     bumpMap: tex.bumpMap,
-    bumpScale: isArgilla ? 0.055 : isPro ? 0.025 : 0.045,
-    color: isArgilla
-      ? ARGILLA_PALETTE.asphaltDryHex
+    bumpScale: isHotWheels ? 0.032 : isPro ? 0.025 : 0.045,
+    color: isHotWheels
+      ? HOT_WHEELS_PALETTE.asphaltDryHex
       : isPro
       ? PASTELLO_PALETTE.asphaltDryHex
       : 0x454c57,
-    roughness: isArgilla ? 0.96 : isPro ? 0.90 : 0.84,
-    metalness: isArgilla ? 0.0 : isPro ? 0.03 : 0.04,
+    roughness: isHotWheels ? 0.62 : isPro ? 0.90 : 0.84,
+    metalness: isHotWheels ? 0.06 : isPro ? 0.03 : 0.04,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -161,14 +162,33 @@ export function createRealDirtMaterial(
   maxAnisotropy: number,
   style: GraphicStyle
 ): THREE.MeshStandardMaterial {
-  const isArgilla = style === 'argilla';
+  const isHotWheels = style === 'hot_wheels';
   const tex = getCachedSurfaceTextureSet('dirt_mud', maxAnisotropy, style, 1, 1);
   return new THREE.MeshStandardMaterial({
     map: tex.map,
     bumpMap: tex.bumpMap,
-    bumpScale: isArgilla ? 0.065 : 0.075,
-    color: isArgilla ? ARGILLA_PALETTE.dirtClayHex : 0x8a6443,
-    roughness: isArgilla ? 0.97 : 0.95,
+    bumpScale: isHotWheels ? 0.075 : 0.085,
+    color: isHotWheels ? 0x4b331f : 0x563b25,
+    roughness: isHotWheels ? 0.94 : 0.96,
+    metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+}
+
+export function createRealGravelMaterial(
+  maxAnisotropy: number,
+  style: GraphicStyle
+): THREE.MeshStandardMaterial {
+  const isHotWheels = style === 'hot_wheels';
+  const tex = getCachedSurfaceTextureSet('gravel', maxAnisotropy, style, 1, 1);
+  return new THREE.MeshStandardMaterial({
+    map: tex.map,
+    bumpMap: tex.bumpMap,
+    bumpScale: isHotWheels ? 0.085 : 0.095,
+    color: isHotWheels ? 0xb5a78c : 0xc4b79c,
+    roughness: 0.96,
     metalness: 0.0,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -205,36 +225,45 @@ export function applyRealRoadWetnessMaterials(
   asphaltMat: THREE.MeshStandardMaterial | null,
   dirtMat: THREE.MeshStandardMaterial | null,
   wetness: number,
-  style: GraphicStyle
+  style: GraphicStyle,
+  gravelMat?: THREE.MeshStandardMaterial | null
 ): void {
   const isPro = style === 'motorsport_pro';
-  const isArgilla = style === 'argilla';
+  const isHotWheels = style === 'hot_wheels';
   if (asphaltMat) {
-    const dryCol = isArgilla
-      ? ARGILLA_PALETTE.asphaltDryHex
+    const dryCol = isHotWheels
+      ? HOT_WHEELS_PALETTE.asphaltDryHex
       : isPro
       ? PASTELLO_PALETTE.asphaltDryHex
       : 0x454c57;
-    const wetCol = isArgilla
-      ? ARGILLA_PALETTE.asphaltWetHex
+    const wetCol = isHotWheels
+      ? HOT_WHEELS_PALETTE.asphaltWetHex
       : isPro
       ? PASTELLO_PALETTE.asphaltWetHex
       : 0x1e2b3c;
     asphaltMat.color.setHex(dryCol).lerp(new THREE.Color(wetCol), wetness * 0.85);
     asphaltMat.roughness = THREE.MathUtils.lerp(
-      isArgilla ? 0.96 : isPro ? 0.90 : 0.84,
-      isArgilla ? 0.34 : 0.16,
+      isHotWheels ? 0.62 : isPro ? 0.90 : 0.84,
+      isHotWheels ? 0.14 : 0.16,
       wetness
     );
     asphaltMat.metalness = THREE.MathUtils.lerp(
-      isArgilla ? 0.0 : isPro ? 0.03 : 0.04,
-      isArgilla ? 0.06 : 0.22,
+      isHotWheels ? 0.06 : isPro ? 0.03 : 0.04,
+      isHotWheels ? 0.24 : 0.22,
       wetness
     );
   }
   if (dirtMat) {
-    dirtMat.color.setHex(isArgilla ? ARGILLA_PALETTE.dirtClayHex : 0x8a6443);
-    dirtMat.roughness = THREE.MathUtils.lerp(isArgilla ? 0.97 : 0.95, 0.45, wetness);
+    const dryDirt = isHotWheels ? 0x4b331f : 0x563b25;
+    const wetDirt = 0x26170c;
+    dirtMat.color.setHex(dryDirt).lerp(new THREE.Color(wetDirt), wetness * 0.72);
+    dirtMat.roughness = THREE.MathUtils.lerp(isHotWheels ? 0.94 : 0.96, 0.80, wetness);
+  }
+  if (gravelMat) {
+    const dryGravel = isHotWheels ? 0xb5a78c : 0xc4b79c;
+    const wetGravel = 0x6f6454;
+    gravelMat.color.setHex(dryGravel).lerp(new THREE.Color(wetGravel), wetness * 0.68);
+    gravelMat.roughness = THREE.MathUtils.lerp(0.96, 0.82, wetness);
   }
 }
 
@@ -511,12 +540,12 @@ export function buildAltitudeVegetationFromPlacements(
     }
   }
 
-  // 2. Multi-tone Deciduous Broadleaf (120..1000m)
+  // 2. Multi-tone Flocked Diorama Broadleaf (120..1000m) — 4-sphere modeling sponge canopy
   if (broadleafs.length > 0) {
     const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 2.8, 6);
     const trunkMat = new THREE.MeshStandardMaterial({ color: PASTELLO_PALETTE.foliageTrunkHex, roughness: 0.95 });
-    const crownGeo = new THREE.DodecahedronGeometry(2.45, 0);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93, metalness: 0.0, flatShading: true });
+    const crownGeo = createDioramaTreeCrownGeometry(1.38, -2.15, 0.96);
+    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0.0, flatShading: false });
 
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, broadleafs.length);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, broadleafs.length);
@@ -529,7 +558,7 @@ export function buildAltitudeVegetationFromPlacements(
       trunks.setMatrixAt(i, dummy.matrix);
 
       dummy.position.set(t.x, t.y + 4.3 * t.scale, t.z);
-      dummy.scale.set(t.scale, t.scale * 1.15, t.scale);
+      dummy.scale.set(t.scale, t.scale * 1.05, t.scale);
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
 
@@ -656,7 +685,7 @@ export const ROAD_CENTER_LINE_Y_OFFSET_M = 0.022;
 
 export function shouldDrawRoadCenterLine(
   widthM: number,
-  surface: 'dry_asphalt' | 'dirt_mud' | string,
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel' | string,
   scenario: 'circuit' | 'rally' | 'track' | 'free_roam'
 ): boolean {
   if (scenario === 'track') return false;
@@ -682,7 +711,7 @@ export interface CenterLineSample {
   y: number;
   z: number;
   widthM: number;
-  surface: 'dry_asphalt' | 'dirt_mud' | string;
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel' | string;
 }
 
 /**

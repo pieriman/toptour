@@ -239,6 +239,8 @@ export function computeTireAcousticMix(telemetry: VehicleTelemetry): TireAcousti
 
   let wetCount = 0;
   let dirtCount = 0;
+  let gravelCount = 0;
+  let gravelRoughSum = 0;
   let mudLevel3Count = 0;
   let snowCount = 0;
   let grassCount = 0;
@@ -248,12 +250,17 @@ export function computeTireAcousticMix(telemetry: VehicleTelemetry): TireAcousti
     else if (w.surfaceType === 'dirt_mud') {
       dirtCount++;
       if (w.surfaceLevel === 3) mudLevel3Count++;
+    } else if (w.surfaceType === 'gravel') {
+      gravelCount++;
+      gravelRoughSum += w.surfaceLevel;
     } else if (w.surfaceType === 'snow_ice') snowCount++;
     else if (w.surfaceType === 'grass') grassCount++;
   }
 
   const wetShare = wetCount / 4;
   const dirtShare = dirtCount / 4;
+  const gravelShare = gravelCount / 4;
+  const avgGravelLevel = gravelCount > 0 ? gravelRoughSum / gravelCount : 1;
   const mudShare = mudLevel3Count / 4;
   const snowShare = snowCount / 4;
   const grassShare = grassCount / 4;
@@ -265,9 +272,21 @@ export function computeTireAcousticMix(telemetry: VehicleTelemetry): TireAcousti
   const wetSprayFreq = 820 + speedKmh * 13 + peakAqua * 450;
 
   const rollDemand = Math.min(1, speedKmh / 62);
-  const gravelGain =
-    dirtShare * Math.min(0.36, 0.08 * rollDemand + overallIntensity * 0.28) * (1 - mudShare * 0.35);
-  const gravelFreq = 360 + speedFactor * 240 + overallIntensity * 220;
+  const gravelLayerGain =
+    gravelShare *
+    Math.min(
+      0.44,
+      (0.11 + (avgGravelLevel - 1) * 0.065) * rollDemand + overallIntensity * 0.26
+    );
+  const dirtCrunchGain =
+    dirtShare *
+    Math.min(0.24, 0.055 * rollDemand + overallIntensity * 0.18) *
+    (1 - mudShare * 0.45);
+  const gravelGain = Math.min(0.46, gravelLayerGain + dirtCrunchGain);
+  const gravelFreq =
+    gravelShare >= dirtShare
+      ? 680 + (avgGravelLevel - 1) * 145 + speedFactor * 280 + overallIntensity * 260
+      : 340 + speedFactor * 220 + overallIntensity * 190;
 
   const mudSquelchGain =
     mudShare * Math.min(0.34, 0.07 * rollDemand + overallIntensity * 0.26);

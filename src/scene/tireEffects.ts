@@ -2,9 +2,161 @@ import * as THREE from 'three';
 import { type EnvironmentConfig } from '../physics/environment';
 import { ALL_WHEEL_IDS, type AllWheelId, type VehicleTelemetry } from '../physics/vehiclePhysics';
 
+import type { SurfaceLevel, SurfaceType } from '../physics/surfaces';
+
 export const MAX_SKID_CONNECT_DIST_M = 1.2;
 export const MAX_SKID_Y_JUMP_M = 0.35;
 export const SKID_GROUND_OFFSET_M = 0.025;
+export const MAX_SKID_SEGMENTS = 6400;
+
+export interface WheelTrackMarkStyle {
+  emit: boolean;
+  r: number;
+  g: number;
+  b: number;
+  alpha: number;
+  minStepDistM: number;
+  widthScale: number;
+}
+
+export function resolveWheelTrackMarkStyle(params: {
+  surfaceType: SurfaceType;
+  surfaceLevel: SurfaceLevel;
+  isBlackIce: boolean;
+  surfaceWetness: number;
+  isSnowingWeather: boolean;
+  isRainingWeather: boolean;
+  hasLoad: boolean;
+  isMovingOrSpinning: boolean;
+  slipExcess: number;
+  frictionKw: number;
+}): WheelTrackMarkStyle {
+  const {
+    surfaceType,
+    surfaceLevel,
+    isBlackIce,
+    surfaceWetness,
+    isSnowingWeather,
+    isRainingWeather,
+    hasLoad,
+    isMovingOrSpinning,
+    slipExcess,
+    frictionKw,
+  } = params;
+
+  const noMark: WheelTrackMarkStyle = {
+    emit: false,
+    r: 0.05,
+    g: 0.06,
+    b: 0.08,
+    alpha: 0,
+    minStepDistM: 0.22,
+    widthScale: 1.0,
+  };
+
+  if (!hasLoad || !isMovingOrSpinning || isBlackIce) return noMark;
+
+  // Dry asphalt: black rubber marks ONLY on lockup, wheelspin, or strong drift
+  const isDryAsphalt =
+    surfaceType === 'dry_asphalt' && surfaceWetness < 0.25 && !isSnowingWeather;
+  if (isDryAsphalt) {
+    if (slipExcess >= 0.22 && frictionKw >= 3.2) {
+      const powerIntensity = Math.min(1, (frictionKw - 3.2) / 18);
+      const slipIntensity = Math.min(1, (slipExcess - 0.22) / 0.45);
+      const intensity = Math.max(powerIntensity, slipIntensity);
+      return {
+        emit: true,
+        r: 0.05,
+        g: 0.06,
+        b: 0.08,
+        alpha: 0.46 + intensity * 0.42,
+        minStepDistM: 0.22,
+        widthScale: 1.0,
+      };
+    }
+    return noMark;
+  }
+
+  const effectiveWet = Math.max(
+    surfaceWetness,
+    isRainingWeather ? 0.55 : 0
+  );
+
+  // Dirt / Mud: continuous matte dark earth tracks scaled dynamically by wetness/level
+  if (surfaceType === 'dirt_mud') {
+    const levelWet = surfaceLevel === 1 ? 0.15 : surfaceLevel === 2 ? 0.58 : 0.95;
+    const wetness = Math.min(1, Math.max(levelWet, effectiveWet));
+    const slipBoost = Math.min(1, slipExcess * 1.4);
+    // Dry dusty earth -> wet brown -> deep near-cocoa mud
+    const r = 0.30 - wetness * 0.19;
+    const g = 0.21 - wetness * 0.14;
+    const b = 0.13 - wetness * 0.09;
+    const alpha = Math.min(0.84, 0.28 + wetness * 0.40 + slipBoost * 0.16);
+    return {
+      emit: true,
+      r,
+      g,
+      b,
+      alpha,
+      minStepDistM: 0.26,
+      widthScale: 1.04 + wetness * 0.10,
+    };
+  }
+
+  // Grass: soil ruts emerging under crushed/torn turf (subtle dry Lv.1, clear brown Lv.2, deep mud Lv.3/rain)
+  if (surfaceType === 'grass') {
+    const levelWet = surfaceLevel === 1 ? 0.12 : surfaceLevel === 2 ? 0.56 : 0.92;
+    const wetness = Math.min(1, Math.max(levelWet, effectiveWet));
+    const slipBoost = Math.min(1, slipExcess * 1.3);
+    if (wetness < 0.2 && slipExcess < 0.12) {
+      // Barely hinted dry grass compression / faint soil trail
+      return {
+        emit: true,
+        r: 0.28,
+        g: 0.26,
+        b: 0.14,
+        alpha: 0.18 + slipBoost * 0.16,
+        minStepDistM: 0.32,
+        widthScale: 0.98,
+      };
+    }
+    const r = 0.34 - wetness * 0.20;
+    const g = 0.24 - wetness * 0.15;
+    const b = 0.14 - wetness * 0.09;
+    const alpha = Math.min(0.78, 0.24 + wetness * 0.38 + slipBoost * 0.16);
+    return {
+      emit: true,
+      r,
+      g,
+      b,
+      alpha,
+      minStepDistM: 0.28,
+      widthScale: 1.02 + wetness * 0.08,
+    };
+  }
+
+  // Gravel: subtle packed/darkened tracks along loose aggregate
+  if (surfaceType === 'gravel') {
+    const levelLoose = surfaceLevel === 1 ? 0.25 : surfaceLevel === 2 ? 0.55 : 0.85;
+    const wetness = Math.min(1, effectiveWet);
+    const slipBoost = Math.min(1, slipExcess * 1.35);
+    const r = 0.44 - wetness * 0.18 - levelLoose * 0.06;
+    const g = 0.40 - wetness * 0.17 - levelLoose * 0.06;
+    const b = 0.33 - wetness * 0.15 - levelLoose * 0.05;
+    const alpha = Math.min(0.62, 0.16 + levelLoose * 0.18 + wetness * 0.12 + slipBoost * 0.18);
+    return {
+      emit: true,
+      r,
+      g,
+      b,
+      alpha,
+      minStepDistM: 0.30,
+      widthScale: 1.02,
+    };
+  }
+
+  return noMark;
+}
 
 export interface TireEffectsRig {
   group: THREE.Group;
@@ -19,8 +171,6 @@ export interface TireEffectsRig {
   dispose: () => void;
 }
 
-const MAX_SKID_SEGMENTS = 320;
-const SKID_LIFETIME_SEC = 14.0;
 const MAX_PARTICLES = 260;
 
 export function computeTireSkidGroundY(wheelWorldY: number, wheelRadiusM: number): number {
@@ -126,9 +276,6 @@ export function buildTireEffectsRig(
   skidMesh.renderOrder = 3;
   group.add(skidMesh);
 
-  const segBirthTime = new Float32Array(MAX_SKID_SEGMENTS);
-  const segBaseAlpha = new Float32Array(MAX_SKID_SEGMENTS);
-  const segActive = new Uint8Array(MAX_SKID_SEGMENTS);
   let skidHead = 0;
 
   const prevWheelTrack: Record<
@@ -250,7 +397,6 @@ export function buildTireEffectsRig(
   let emitAccum = 0;
 
   function clear(): void {
-    segActive.fill(0);
     skidPositions.fill(0);
     skidColors.fill(0);
     skidHead = 0;
@@ -339,6 +485,9 @@ export function buildTireEffectsRig(
     y1: number,
     z1: number,
     halfWidth: number,
+    r: number,
+    g: number,
+    b: number,
     alpha: number
   ): boolean {
     if (!shouldConnectSkidPoints(x0, y0, z0, x1, y1, z1)) return false;
@@ -370,15 +519,11 @@ export function buildTireEffectsRig(
     skidPositions[vBase + 10] = y1;
     skidPositions[vBase + 11] = z1 + nz * halfWidth;
 
-    segBirthTime[s] = simTime;
-    segBaseAlpha[s] = alpha;
-    segActive[s] = 1;
-
     const cBase = s * 16;
     for (let k = 0; k < 4; k++) {
-      skidColors[cBase + k * 4 + 0] = 0.06;
-      skidColors[cBase + k * 4 + 1] = 0.07;
-      skidColors[cBase + k * 4 + 2] = 0.09;
+      skidColors[cBase + k * 4 + 0] = r;
+      skidColors[cBase + k * 4 + 1] = g;
+      skidColors[cBase + k * 4 + 2] = b;
       skidColors[cBase + k * 4 + 3] = alpha;
     }
 
@@ -400,26 +545,8 @@ export function buildTireEffectsRig(
     let skidPosDirty = false;
     let skidColDirty = false;
 
-    // 1. Update existing skidmark fade & prune > 12s
-    for (let s = 0; s < MAX_SKID_SEGMENTS; s++) {
-      if (segActive[s] === 0) continue;
-      const age = simTime - segBirthTime[s];
-      let alpha = 0;
-      if (age >= SKID_LIFETIME_SEC) {
-        segActive[s] = 0;
-        alpha = 0;
-      } else {
-        const lifeRem = 1 - age / SKID_LIFETIME_SEC;
-        alpha = segBaseAlpha[s] * Math.pow(lifeRem, 1.35);
-      }
-      const cBase = s * 16;
-      for (let k = 0; k < 4; k++) {
-        skidColors[cBase + k * 4 + 3] = alpha;
-      }
-      skidColDirty = true;
-    }
-
-    // 2. Emit new skidmarks & surface-specific tire particles
+    // 1. Marks are persistent for the full session (circular buffer overwrites oldest after 6,400 segments)
+    // Emit new tire marks & surface-specific particles
     if (!isPaused) {
       const carJumpXZ = prevCarPos.init
         ? Math.hypot(telemetry.posX - prevCarPos.x, telemetry.posZ - prevCarPos.z)
@@ -476,21 +603,27 @@ export function buildTireEffectsRig(
           : fallbackGroundY;
         const exactRoadFloorY = Number.isFinite(sampledGroundY) ? sampledGroundY : fallbackGroundY;
 
-        // Rubber skidmarks: dry asphalt + slip + dissipated friction power (>= 3.2 kW)
-        // Each segment is an independent quad <= 1.2m anchored to exact groundHeight + 0.025m
-        const emitSkid =
-          hasLoad &&
-          isMovingOrSpinning &&
-          isDryAsphalt &&
-          slipExcess >= 0.22 &&
-          frictionKw >= 3.2;
+        // Tire track mark rules:
+        // - Dry asphalt: black rubber marks ONLY on lockup, wheelspin, or strong drift
+        // - Dirt/Mud: continuous matte dark earth tracks scaled by wetness/level
+        // - Grass: continuous soil ruts emerging beneath crushed turf
+        // - Gravel: packed/darkened aggregate tracks
+        const markStyle = resolveWheelTrackMarkStyle({
+          surfaceType: w.surfaceType,
+          surfaceLevel: w.surfaceLevel,
+          isBlackIce: w.isBlackIce,
+          surfaceWetness: telemetry.surfaceWetness,
+          isSnowingWeather,
+          isRainingWeather,
+          hasLoad,
+          isMovingOrSpinning,
+          slipExcess,
+          frictionKw,
+        });
 
-        if (emitSkid) {
+        if (markStyle.emit) {
           const groundY = exactRoadFloorY + SKID_GROUND_OFFSET_M;
-          const powerIntensity = Math.min(1, (frictionKw - 3.2) / 18);
-          const slipIntensity = Math.min(1, (slipExcess - 0.22) / 0.45);
-          const intensity = Math.max(powerIntensity, slipIntensity);
-          const alpha = 0.46 + intensity * 0.42;
+          const markHalfW = halfTireW * markStyle.widthScale;
 
           if (!tracker.active) {
             tracker.active = true;
@@ -505,7 +638,7 @@ export function buildTireEffectsRig(
               tracker.x = w.worldX;
               tracker.y = groundY;
               tracker.z = w.worldZ;
-            } else if (dist >= 0.22) {
+            } else if (dist >= markStyle.minStepDistM) {
               if (
                 emitSkidSegment(
                   tracker.x,
@@ -514,8 +647,11 @@ export function buildTireEffectsRig(
                   w.worldX,
                   groundY,
                   w.worldZ,
-                  halfTireW,
-                  alpha
+                  markHalfW,
+                  markStyle.r,
+                  markStyle.g,
+                  markStyle.b,
+                  markStyle.alpha
                 )
               ) {
                 skidPosDirty = true;
@@ -526,7 +662,7 @@ export function buildTireEffectsRig(
               tracker.y = groundY;
               tracker.z = w.worldZ;
             } else if (wheelLinearSpeed > 3.5 && simTime - tracker.lastStampTime >= 0.14) {
-              // Localized standstill burnout patch along tire heading (no cross-gap bridging)
+              // Localized standstill burnout/spin patch along tire heading (no cross-gap bridging)
               const stampHalfL = 0.20;
               const sx0 = w.worldX - fwdX * stampHalfL;
               const sz0 = w.worldZ - fwdZ * stampHalfL;
@@ -538,7 +674,21 @@ export function buildTireEffectsRig(
               const sy1 =
                 (getGroundHeightAt ? getGroundHeightAt(sx1, sz1, exactRoadFloorY) : exactRoadFloorY) +
                 SKID_GROUND_OFFSET_M;
-              if (emitSkidSegment(sx0, sy0, sz0, sx1, sy1, sz1, halfTireW, alpha)) {
+              if (
+                emitSkidSegment(
+                  sx0,
+                  sy0,
+                  sz0,
+                  sx1,
+                  sy1,
+                  sz1,
+                  markHalfW,
+                  markStyle.r,
+                  markStyle.g,
+                  markStyle.b,
+                  markStyle.alpha
+                )
+              ) {
                 skidPosDirty = true;
                 skidColDirty = true;
                 tracker.lastStampTime = simTime;
@@ -586,6 +736,11 @@ export function buildTireEffectsRig(
           w.surfaceType === 'dirt_mud' &&
           (speedMs > 2.0 || wheelLinearSpeed > 2.8);
 
+        const emitGravel =
+          hasLoad &&
+          w.surfaceType === 'gravel' &&
+          (speedMs > 2.0 || wheelLinearSpeed > 2.8);
+
         const emitGrassFlecks =
           hasLoad &&
           w.surfaceType === 'grass' &&
@@ -610,7 +765,13 @@ export function buildTireEffectsRig(
 
         if (
           shouldEmitParticles &&
-          (emitWaterSplash || emitDrySmoke || emitWetSpray || emitDirtMud || emitGrassFlecks || emitSnowPowder)
+          (emitWaterSplash ||
+            emitDrySmoke ||
+            emitWetSpray ||
+            emitDirtMud ||
+            emitGravel ||
+            emitGrassFlecks ||
+            emitSnowPowder)
         ) {
           const floorY = exactRoadFloorY + 0.015;
           const contactY = exactRoadFloorY + 0.07;
@@ -762,6 +923,59 @@ export function buildTireEffectsRig(
                   isDeepMud ? 0.08 : 0.14,
                   Math.min(0.68, 0.36 + intensity * 0.30),
                   9.4,
+                  floorY
+                );
+              }
+            }
+          } else if (emitGravel) {
+            const spinFactor = Math.min(1, Math.max(slipExcess * 1.15, speedDelta / 8));
+            const speedFactor = Math.min(1, speedMs / 24);
+            const intensity = Math.min(1, Math.max(speedFactor * 0.85, spinFactor));
+            const dampFactor = Math.max(0.25, 1 - telemetry.surfaceWetness * 0.65);
+
+            // Pale dust plume scaled by gravel level (Lv.1 light, Lv.2-3 prominent unless soaked)
+            const dustAlpha =
+              (w.surfaceLevel === 1 ? 0.22 : w.surfaceLevel === 2 ? 0.38 : 0.34) *
+              dampFactor *
+              (0.45 + intensity * 0.65);
+            spawnParticle(
+              spawnX,
+              contactY,
+              spawnZ,
+              vx * 0.62 + (Math.random() - 0.5) * 0.9,
+              0.55 + Math.random() * 0.72 + intensity * (w.surfaceLevel === 2 ? 0.72 : 0.45),
+              vz * 0.62 + (Math.random() - 0.5) * 0.9,
+              w.surfaceLevel === 1 ? 0.48 + Math.random() * 0.24 : 0.72 + Math.random() * 0.35,
+              0.26,
+              (w.surfaceLevel === 1 ? 0.92 : 1.48) + intensity * 0.62,
+              0.83,
+              0.78,
+              0.68,
+              Math.min(0.46, dustAlpha),
+              0.65,
+              floorY
+            );
+
+            // Lv.3 coarse loose gravel (or aggressive slip on Lv.2): kicked-up pebbles/stones
+            if (w.surfaceLevel === 3 || (w.surfaceLevel === 2 && spinFactor > 0.35)) {
+              const pebbleCount = !isSoftwareGl && w.surfaceLevel === 3 && intensity > 0.32 ? 2 : 1;
+              for (let p = 0; p < pebbleCount; p++) {
+                const isLightStone = Math.random() > 0.45;
+                spawnParticle(
+                  spawnX + (Math.random() - 0.5) * 0.20,
+                  contactY + 0.02,
+                  spawnZ + (Math.random() - 0.5) * 0.20,
+                  vx * (1.05 + Math.random() * 0.35) + (Math.random() - 0.5) * 2.1,
+                  1.45 + intensity * 2.3 + Math.random() * 1.4,
+                  vz * (1.05 + Math.random() * 0.35) + (Math.random() - 0.5) * 2.1,
+                  0.32 + Math.random() * 0.20,
+                  0.10 + Math.random() * 0.05,
+                  0.14 + Math.random() * 0.06,
+                  isLightStone ? 0.64 : 0.40,
+                  isLightStone ? 0.60 : 0.38,
+                  isLightStone ? 0.53 : 0.35,
+                  Math.min(0.82, 0.52 + intensity * 0.30),
+                  9.8,
                   floorY
                 );
               }

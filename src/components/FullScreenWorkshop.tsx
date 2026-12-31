@@ -69,6 +69,7 @@ import {
   sectionWidthToTireWidthTier,
   type AeroLevel,
   type AxleCount,
+  type BodyArchetypeId,
   type BodyVariant,
   type BrakeConfig,
   type BrakeType,
@@ -89,6 +90,7 @@ import {
   normalizeAidLevel,
   type AidLevel,
 } from '../physics/vehicleConfig';
+import { resolveCarArchetype } from '../scene/sculptedCarBuilder';
 
 export type FullScreenWorkshopTab =
   | 'body'
@@ -134,6 +136,21 @@ const BODY_VARIANTS: { id: BodyVariant; label: string }[] = [
   { id: 'prototype', label: 'Prototipo LMP' },
   { id: 'monovolume', label: 'Monovolume' },
   { id: 'camper_van', label: 'Camper Mans.' },
+];
+
+const BODY_ARCHETYPE_UI_ITEMS: { id: BodyArchetypeId; label: string; hint: string }[] = [
+  { id: 'bubble_classic', label: 'Bolla Classica', hint: "500 '70 / City" },
+  { id: 'hatchback', label: 'Hatchback', hint: 'Seg. B / C' },
+  { id: 'sedan_fastback', label: 'Berlina', hint: 'Seg. D–F / EV' },
+  { id: 'suv_crossover', label: 'SUV 4×4', hint: 'Crossover' },
+  { id: 'multipla_mpv', label: 'Monovolume', hint: 'Multipla / MPV' },
+  { id: 'coupe_gt', label: 'Coupé GT', hint: 'Sport / GT3' },
+  { id: 'micro_pod', label: 'Microcar Pod', hint: 'Tipo Ami' },
+  { id: 'van_camper', label: 'Furgone / Camper', hint: 'Van / Mansarda' },
+  { id: 'truck_cab', label: 'Camion / Dakar', hint: '2–4 Assi' },
+  { id: 'formula_cigar', label: 'F1 Sigaro', hint: "Anni '50/'60" },
+  { id: 'formula_wing', label: 'F1 / Formula E', hint: 'Ali & Halo' },
+  { id: 'lemans_prototype', label: 'Hypercar LMH', hint: 'Le Mans 24h' },
 ];
 
 const ENGINE_TYPES: EngineType[] = [
@@ -1397,6 +1414,87 @@ export function FullScreenWorkshop({
                   </div>
                 </div>
 
+                {/* Sculpted 3D Body Archetype Selector (12 sagome — Plastica Opaca & Hot Wheels) */}
+                {(() => {
+                  const explicitArch = setup.bodyShape.bodyArchetype;
+                  const resolvedArch = resolveCarArchetype({
+                    ...setup,
+                    bodyShape: { ...setup.bodyShape, bodyArchetype: undefined },
+                  });
+                  const resolvedLabel =
+                    BODY_ARCHETYPE_UI_ITEMS.find((i) => i.id === resolvedArch)?.label ?? resolvedArch;
+                  return (
+                    <div className="flex flex-col gap-2 rounded-xl border border-slate-700/80 bg-slate-900/55 p-3">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                        <div className="flex items-center gap-1.5">
+                          <span>Archetipo Carrozzeria (12 sagome)</span>
+                          <HelpBadgeButton
+                            docKey="body_archetype"
+                            openDoc={openDoc}
+                            onToggle={toggleDoc}
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="hidden sm:inline text-[10px] font-medium normal-case tracking-normal text-slate-400">
+                            Plastica Opaca &amp; Hot Wheels
+                          </span>
+                          <SingleResetButton
+                            isModified={explicitArch !== baseline.bodyShape.bodyArchetype}
+                            onReset={() =>
+                              patchBodyShape({ bodyArchetype: baseline.bodyShape.bodyArchetype })
+                            }
+                            label="Archetipo Carrozzeria"
+                            testId="reset-body-archetype"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="body-archetype-auto"
+                          onClick={() => patchBodyShape({ bodyArchetype: undefined })}
+                          className={`flex flex-col items-start px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                            !explicitArch
+                              ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                              : 'bg-slate-950/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <span className="text-[11px] font-bold leading-tight">Automatico</span>
+                          <span className="text-[10px] text-slate-400 leading-tight truncate w-full">
+                            Rileva: {resolvedLabel}
+                          </span>
+                        </button>
+                        {BODY_ARCHETYPE_UI_ITEMS.map((item) => {
+                          const active = explicitArch === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              data-testid={`body-archetype-${item.id}`}
+                              onClick={() => patchBodyShape({ bodyArchetype: item.id })}
+                              className={`flex flex-col items-start px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-sky-500/25 border-sky-400 text-white'
+                                  : 'bg-slate-950/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                              }`}
+                            >
+                              <span className="text-[11px] font-bold leading-tight truncate w-full">
+                                {item.label}
+                              </span>
+                              <span className="text-[10px] text-slate-400 leading-tight truncate w-full">
+                                {item.hint}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {openDoc === 'body_archetype' && (
+                        <InlineHelpCard docKey="body_archetype" onClose={closeDoc} />
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* Axle Count */}
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -1724,6 +1822,7 @@ export function FullScreenWorkshop({
                       const dryPct = Math.round((prof.gripBySurface.dry_asphalt / 1.4) * 100);
                       const wetPct = Math.round((prof.gripBySurface.wet_asphalt / 1.2) * 100);
                       const mudPct = Math.round((prof.gripBySurface.dirt_mud / 1.45) * 100);
+                      const gravelPct = Math.round((prof.gripBySurface.gravel / 1.45) * 100);
                       const icePct = Math.round((prof.gripBySurface.snow_ice / 1.75) * 100);
 
                       return (
@@ -1795,6 +1894,21 @@ export function FullScreenWorkshop({
                             </div>
 
                             <div>
+                              <div className="flex justify-between text-slate-400">
+                                <span>Ghiaia</span>
+                                <span className="font-mono-num text-slate-200">
+                                  {prof.gripBySurface.gravel.toFixed(2)}×
+                                </span>
+                              </div>
+                              <div className="h-1 bg-slate-800 rounded overflow-hidden mt-0.5">
+                                <div
+                                  className="h-full bg-stone-300"
+                                  style={{ width: `${Math.min(100, gravelPct)}%` }}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="col-span-2">
                               <div className="flex justify-between text-slate-400">
                                 <span>Neve / Ghiaccio</span>
                                 <span className="font-mono-num text-slate-200">

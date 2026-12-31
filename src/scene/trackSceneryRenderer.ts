@@ -16,8 +16,12 @@ import {
   type TrackBiome,
   type TrackSceneryItem,
 } from '../tracks/trackModel';
-import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
-import { getCachedWaterTileTexture, type SurfaceTextureSet } from './textures';
+import { HOT_WHEELS_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
+import {
+  createDioramaTreeCrownGeometry,
+  getCachedWaterTileTexture,
+  type SurfaceTextureSet,
+} from './textures';
 
 export interface TrackSceneryRig {
   group: THREE.Group;
@@ -420,6 +424,7 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
   crownLowGeo.translate(0, 4.0, 0);
   const crownHighGeo = trackBase(new THREE.ConeGeometry(1.5, 3.6, 6));
   crownHighGeo.translate(0, 6.0, 0);
+  const dioramaCrownGeo = trackBase(createDioramaTreeCrownGeometry(1.32, 1.35, 1.0));
 
   const boulderGeo = trackBase(createFacetedBoulderGeo());
   const cottageWallGeo = trackBase(new THREE.BoxGeometry(6.2, 2.8, 5.0));
@@ -490,9 +495,9 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
   const pineMat = trackBase(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.93,
+      roughness: 0.94,
       metalness: 0.0,
-      flatShading: true,
+      flatShading: false,
     })
   );
   const rockMat = trackBase(
@@ -824,8 +829,15 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
 
     if (treeTransforms.length > 0) {
       addInstanced(trunkGeo, trunkMat, treeTransforms, true);
-      const lowInst = addInstanced(crownLowGeo, pineMat, treeTransforms, true);
+      const isMinimal = currentGraphicStyle === 'minimal_classic';
+      const lowInst = addInstanced(
+        isMinimal ? crownLowGeo : dioramaCrownGeo,
+        pineMat,
+        treeTransforms,
+        true
+      );
       const highInst = addInstanced(crownHighGeo, pineMat, treeTransforms, true);
+      if (highInst) highInst.visible = isMinimal;
       pineLowInst = lowInst;
       pineHighInst = highInst;
       applyFoliageTonePalette(currentGraphicStyle);
@@ -923,8 +935,14 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
 
   function applyFoliageTonePalette(style: GraphicStyle): void {
     if (!pineLowInst || !pineHighInst) return;
+    const isMinimal = style === 'minimal_classic';
+    pineLowInst.geometry = isMinimal ? crownLowGeo : dioramaCrownGeo;
+    pineHighInst.visible = isMinimal;
+    pineMat.flatShading = isMinimal;
+    pineMat.roughness = style === 'hot_wheels' ? 0.88 : 0.94;
+    pineMat.needsUpdate = true;
     const tones =
-      style === 'argilla' ? ARGILLA_PALETTE.foliageTonesHex : PASTELLO_PALETTE.foliageTonesHex;
+      style === 'hot_wheels' ? HOT_WHEELS_PALETTE.foliageTonesHex : PASTELLO_PALETTE.foliageTonesHex;
     const toneColor = new THREE.Color();
     for (let i = 0; i < pineLowInst.count; i++) {
       toneColor.setHex(tones[i % tones.length]);
@@ -938,42 +956,45 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
   function setGraphicStyle(style: GraphicStyle, grassTexSet: SurfaceTextureSet): void {
     currentGraphicStyle = style;
     const isPro = style === 'motorsport_pro';
-    const isArgilla = style === 'argilla';
+    const isHotWheels = style === 'hot_wheels';
     islandGrassMat.map = grassTexSet.map;
     islandGrassMat.bumpMap = grassTexSet.bumpMap;
-    islandGrassMat.bumpScale = isArgilla ? 0.02 : isPro ? 0.03 : 0.05;
-    islandGrassMat.flatShading = isArgilla;
+    islandGrassMat.bumpScale = isHotWheels ? 0.04 : isPro ? 0.035 : 0.05;
+    islandGrassMat.flatShading = false;
     islandGrassMat.needsUpdate = true;
 
-    cottageWallMat.color.setHex(isArgilla ? ARGILLA_PALETTE.buildingWallHouse[1] : 0xf2e9dc);
-    cottageWallMat.flatShading = isArgilla;
+    cottageWallMat.color.setHex(isHotWheels ? 0xf5efe4 : 0xf2e9dc);
+    cottageWallMat.flatShading = false;
     cottageWallMat.needsUpdate = true;
 
-    pitBodyMat.color.setHex(isArgilla ? ARGILLA_PALETTE.buildingWallHouse[2] : 0xebe6dc);
-    pitBodyMat.flatShading = isArgilla;
+    pitBodyMat.color.setHex(isHotWheels ? 0xf8fafc : 0xebe6dc);
+    pitBodyMat.flatShading = false;
     pitBodyMat.needsUpdate = true;
 
-    cityWallMat.color.setHex(isArgilla ? ARGILLA_PALETTE.buildingWallHouse[0] : 0xe6dfd3);
+    pitDoorMat.color.setHex(isHotWheels ? 0x3c4554 : isPro ? 0x55606e : 0x2a313b);
+    pitDoorMat.roughness = isHotWheels ? 0.32 : isPro ? 0.80 : 0.70;
+    pitDoorMat.metalness = isHotWheels ? 0.45 : isPro ? 0.02 : 0.18;
+    pitDoorMat.needsUpdate = true;
+
+    cityWallMat.color.setHex(isHotWheels ? 0xf1ece3 : 0xe6dfd3);
     cityPlinthMat.color.setHex(
-      isArgilla ? ARGILLA_PALETTE.buildingPlinthHex : PASTELLO_PALETTE.buildingPlinthHex
+      isHotWheels ? HOT_WHEELS_PALETTE.buildingPlinthHex : PASTELLO_PALETTE.buildingPlinthHex
     );
     trunkMat.color.setHex(
-      isArgilla
-        ? ARGILLA_PALETTE.foliageTrunkHex
+      isHotWheels
+        ? HOT_WHEELS_PALETTE.foliageTrunkHex
         : isPro
         ? PASTELLO_PALETTE.foliageTrunkHex
         : 0x4f3624
     );
     pitTrimMat.color.setHex(
-      isArgilla
-        ? ARGILLA_PALETTE.curbBrickNum
+      isHotWheels
+        ? HOT_WHEELS_PALETTE.curbRedNum
         : isPro
         ? PASTELLO_PALETTE.curbCoralNum
         : 0xdc2626
     );
-    cottageRoofMat.color.setHex(
-      isArgilla ? ARGILLA_PALETTE.roofTerracotta[0] : isPro ? 0xc4674a : 0xb84a39
-    );
+    cottageRoofMat.color.setHex(isHotWheels ? 0xd9483b : isPro ? 0xc4674a : 0xb84a39);
     applyFoliageTonePalette(style);
   }
 
@@ -987,26 +1008,26 @@ export function buildTrackSceneryRenderer(isSoftwareGl: boolean): TrackSceneryRi
     lampsOnFactor: number = 0
   ): void {
     const isPro = currentGraphicStyle === 'motorsport_pro';
-    const isArgilla = currentGraphicStyle === 'argilla';
+    const isHotWheels = currentGraphicStyle === 'hot_wheels';
     const isSnowing = env.weather === 'snow';
     const isFreezing = env.temperatureC < 0;
     const isRaining = env.weather === 'light_rain' || env.weather === 'storm';
 
     _grassColor.setHex(
-      isArgilla
-        ? ARGILLA_PALETTE.grassMeadowHex
+      isHotWheels
+        ? HOT_WHEELS_PALETTE.grassLushHex
         : isPro
         ? PASTELLO_PALETTE.grassSageHex
         : 0x557548
     );
     if (isSnowing || (isFreezing && surfaceWetness > 0.15)) {
       _grassColor.lerp(_snowTint, isSnowing ? 0.72 : 0.45);
-      pineMat.color.set(isPro || isArgilla ? '#e2e9ef' : '#355e3d').lerp(_snowTint, 0.35);
+      pineMat.color.set(isPro || isHotWheels ? '#e2e9ef' : '#355e3d').lerp(_snowTint, 0.35);
     } else if (isRaining || surfaceWetness > 0.08) {
       _grassColor.lerp(_rainTint, Math.min(0.35, surfaceWetness * 0.35));
-      pineMat.color.set(isPro || isArgilla ? '#cfd8cf' : '#224429');
+      pineMat.color.set(isPro || isHotWheels ? '#cfd8cf' : '#224429');
     } else {
-      pineMat.color.set(isPro || isArgilla ? '#ffffff' : '#2a5132');
+      pineMat.color.set(isPro || isHotWheels ? '#ffffff' : '#2a5132');
     }
     islandGrassMat.color.copy(_grassColor);
 

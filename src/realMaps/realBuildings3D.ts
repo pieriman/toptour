@@ -1736,16 +1736,28 @@ export function buildArtOfRallyBuildingMeshes(params: {
     });
   });
 
-  finalizeBatch(glassGeoms, () => {
-    const tex = createSubtleWallTexture('skyscraper_glass', maxAnisotropy);
-    onDisposableTexture?.(tex);
-    return new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      map: tex,
-      roughness: 0.34,
-      metalness: 0.30,
-    });
-  });
+  if (glassGeoms.length > 0) {
+    const mergedGlass = mergeGeometries(glassGeoms);
+    for (let i = 0; i < glassGeoms.length; i++) glassGeoms[i].dispose();
+    if (mergedGlass) {
+      const tex = createSubtleWallTexture('skyscraper_glass', maxAnisotropy);
+      onDisposableTexture?.(tex);
+      const glassMesh = new THREE.Mesh(
+        mergedGlass,
+        new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          map: tex,
+          roughness: 0.62,
+          metalness: 0.08,
+          envMapIntensity: 0.25,
+        })
+      );
+      glassMesh.name = 'buildings_glass_facade';
+      glassMesh.castShadow = !isSoftwareGl;
+      glassMesh.receiveShadow = true;
+      out.push(glassMesh);
+    }
+  }
 
   return out;
 }

@@ -724,17 +724,27 @@ function estimateSideRoadWidthM(roadClass: string): number {
   return 4.5;
 }
 
-function classifySideRoadSurface(roadClass: string, rawSurface: unknown): 'dry_asphalt' | 'dirt_mud' {
+function classifySideRoadSurface(
+  roadClass: string,
+  rawSurface: unknown
+): 'dry_asphalt' | 'dirt_mud' | 'gravel' {
   const s = typeof rawSurface === 'string' ? rawSurface.toLowerCase() : '';
+  if (
+    s === 'compacted' ||
+    s === 'gravel' ||
+    s === 'fine_gravel' ||
+    s === 'pebblestone'
+  ) {
+    return 'gravel';
+  }
   if (
     roadClass === 'track' ||
     s === 'unpaved' ||
-    s === 'gravel' ||
     s === 'dirt' ||
-    s === 'compacted' ||
     s === 'ground' ||
     s === 'sand' ||
-    s === 'earth'
+    s === 'earth' ||
+    s === 'mud'
   ) {
     return 'dirt_mud';
   }
@@ -745,7 +755,7 @@ export interface RawSideRoadCandidateLine {
   id: string;
   pointsXZ: Array<{ x: number; z: number }>;
   roadClass: string;
-  surface: 'dry_asphalt' | 'dirt_mud';
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
   widthM: number;
 }
 

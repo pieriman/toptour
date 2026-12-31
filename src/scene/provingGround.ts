@@ -15,14 +15,14 @@ import {
   type SurfaceType,
 } from '../physics/surfaces';
 import {
-  getCachedClayCurbTexture,
+  getCachedHotWheelsCurbTexture,
   getCachedRacingCurbTexture,
   getCachedSurfaceTextureSet,
   createRampStripeTexture,
   createZoneSignTexture,
   type SurfaceTextureSet,
 } from './textures';
-import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
+import { HOT_WHEELS_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
 import { buildHorizonLandscape } from './horizonLandscape';
 import { TEST_TRACK_FEEDER } from '../tracks/specialTestTracks';
 
@@ -92,14 +92,15 @@ export function buildProvingGround(
   apronMesh.receiveShadow = !isSoftwareGl;
   group.add(apronMesh);
 
-  // 5 Zone Floor Strips (each 72m x 360m)
+  // 6 Zone Floor Strips spanning [-180, +180] x 360m
   const zoneMaterials: Record<SurfaceType, THREE.MeshPhysicalMaterial> = {} as Record<
     SurfaceType,
     THREE.MeshPhysicalMaterial
   >;
-  const zoneGeo = track(new THREE.PlaneGeometry(72, PROVING_GROUND_HALF_SIZE * 2, 1, 1));
 
   for (const zone of PROVING_GROUND_ZONES) {
+    const zoneWidth = zone.xMax - zone.xMin;
+    const zoneGeo = track(new THREE.PlaneGeometry(zoneWidth, PROVING_GROUND_HALF_SIZE * 2, 1, 1));
     const texSet = proTextureSets[zone.type];
     const mat = track(
       new THREE.MeshPhysicalMaterial({
@@ -134,7 +135,7 @@ export function buildProvingGround(
     })
   );
   const dividerGeo = track(new THREE.PlaneGeometry(0.42, PROVING_GROUND_HALF_SIZE * 2));
-  for (const boundaryX of [-108, -36, 36, 108]) {
+  for (const boundaryX of [-130, -80, -30, 30, 105]) {
     const line = new THREE.Mesh(dividerGeo, dividerMat);
     line.rotation.x = -Math.PI / 2;
     line.position.set(boundaryX, 0.025, 0);
@@ -144,7 +145,7 @@ export function buildProvingGround(
   // Motorsport Pro Red/White Racing Curbs flanking main runway & zone borders
   const proCurbsGroup = new THREE.Group();
   const proCurbTex = getCachedRacingCurbTexture(maxAnisotropy, 1, 78);
-  const clayCurbTex = getCachedClayCurbTexture(maxAnisotropy, 1, 78);
+  const hotWheelsCurbTex = getCachedHotWheelsCurbTexture(maxAnisotropy, 1, 78);
   const proCurbMat = track(
     new THREE.MeshStandardMaterial({
       map: proCurbTex,
@@ -156,7 +157,7 @@ export function buildProvingGround(
     })
   );
   const laneCurbGeo = track(new THREE.PlaneGeometry(0.72, PROVING_GROUND_HALF_SIZE * 2 - 4));
-  for (const curbX of [-17.4, 17.4, -35.6, 35.6]) {
+  for (const curbX of [-17.4, 17.4, -29.6, 29.6]) {
     const cMesh = new THREE.Mesh(laneCurbGeo, proCurbMat);
     cMesh.rotation.x = -Math.PI / 2;
     cMesh.position.set(curbX, 0.03, 0);
@@ -401,7 +402,7 @@ export function buildProvingGround(
     track(
       new THREE.MeshBasicMaterial({
         map: track(
-          createZoneSignTexture('←  PIAZZALE DI PROVA', '5 SUPERFICI · DOSSI SOSPENSIONI', '#f59e0b', maxAnisotropy)
+          createZoneSignTexture('←  PIAZZALE DI PROVA', '6 SUPERFICI · DOSSI SOSPENSIONI', '#f59e0b', maxAnisotropy)
         ),
       })
     )
@@ -424,32 +425,32 @@ export function buildProvingGround(
   function setGraphicStyle(style: GraphicStyle): void {
     currentStyle = style;
     const isPro = style === 'motorsport_pro';
-    const isArgilla = style === 'argilla';
-    proCurbsGroup.visible = isPro || isArgilla;
-    proCurbMat.map = isArgilla ? clayCurbTex : proCurbTex;
-    proCurbMat.roughness = isArgilla ? 0.94 : 0.78;
-    proCurbMat.flatShading = isArgilla;
+    const isHotWheels = style === 'hot_wheels';
+    proCurbsGroup.visible = isPro || isHotWheels;
+    proCurbMat.map = isHotWheels ? hotWheelsCurbTex : proCurbTex;
+    proCurbMat.roughness = isHotWheels ? 0.56 : 0.78;
+    proCurbMat.flatShading = false;
     proCurbMat.needsUpdate = true;
     apronMat.color.setHex(
-      isArgilla
-        ? ARGILLA_PALETTE.grassMeadowHex
+      isHotWheels
+        ? HOT_WHEELS_PALETTE.grassLushHex
         : isPro
         ? PASTELLO_PALETTE.grassApronHex
         : 0x3b4436
     );
-    apronMat.flatShading = isArgilla;
+    apronMat.flatShading = false;
     apronMat.needsUpdate = true;
     feederAsphaltMat.color.setHex(
-      isArgilla
-        ? ARGILLA_PALETTE.asphaltDryHex
+      isHotWheels
+        ? HOT_WHEELS_PALETTE.asphaltDryHex
         : isPro
         ? PASTELLO_PALETTE.asphaltDryHex
         : 0x2a313b
     );
-    feederAsphaltMat.roughness = isArgilla ? 0.96 : isPro ? 0.90 : 0.84;
+    feederAsphaltMat.roughness = isHotWheels ? 0.62 : isPro ? 0.92 : 0.84;
     horizonLandscape.setGraphicStyle(style);
     for (const zone of PROVING_GROUND_ZONES) {
-      const texSet = (isPro || isArgilla ? proTextureSets : minimalTextureSets)[zone.type];
+      const texSet = (isPro || isHotWheels ? proTextureSets : minimalTextureSets)[zone.type];
       const mat = zoneMaterials[zone.type];
       if (mat.map !== texSet.map) {
         mat.map = texSet.map;
@@ -472,8 +473,8 @@ export function buildProvingGround(
     const isRaining = env.weather === 'light_rain' || env.weather === 'storm';
     const isSnowing = env.weather === 'snow';
     const isPro = currentStyle === 'motorsport_pro';
-    const isArgilla = currentStyle === 'argilla';
-    const activeSets = isPro || isArgilla ? proTextureSets : minimalTextureSets;
+    const isHotWheels = currentStyle === 'hot_wheels';
+    const activeSets = isPro || isHotWheels ? proTextureSets : minimalTextureSets;
 
     for (const zone of PROVING_GROUND_ZONES) {
       const activeType = config.globalOverride ?? zone.type;
@@ -493,35 +494,41 @@ export function buildProvingGround(
       let metalness = spec.visual.metalness;
       let clearcoat = spec.visual.clearcoat;
 
-      if (isArgilla) {
-        // Argilla & Painted Wood: warm tactile matte finish, zero fake gloss
+      if (isHotWheels) {
+        // Hot Wheels die-cast track: dark velvety satin asphalt, vivid turf, pure snow
         if (activeType === 'dry_asphalt') {
-          _baseColor.setHex(ARGILLA_PALETTE.asphaltDryHex);
-          roughness = 0.96;
-          metalness = 0.0;
-          clearcoat = 0.0;
-        } else if (activeType === 'wet_asphalt') {
-          _baseColor.setHex(ARGILLA_PALETTE.asphaltWetHex);
-          roughness = 0.34;
+          _baseColor.setHex(HOT_WHEELS_PALETTE.asphaltDryHex);
+          roughness = 0.62;
           metalness = 0.06;
-          clearcoat = 0.36;
+          clearcoat = 0.16;
+        } else if (activeType === 'wet_asphalt') {
+          _baseColor.setHex(HOT_WHEELS_PALETTE.asphaltWetHex);
+          roughness = 0.14;
+          metalness = 0.22;
+          clearcoat = 0.88;
         } else if (activeType === 'grass') {
           _baseColor.setHex(
-            activeLevel >= 2 ? ARGILLA_PALETTE.grassMossHex : ARGILLA_PALETTE.grassMeadowHex
+            activeLevel >= 2 ? HOT_WHEELS_PALETTE.grassDeepHex : HOT_WHEELS_PALETTE.grassLushHex
           );
-          roughness = 0.98;
+          roughness = 0.92;
           metalness = 0.0;
           clearcoat = 0.0;
         } else if (activeType === 'dirt_mud') {
-          _baseColor.setHex(ARGILLA_PALETTE.dirtClayHex);
-          roughness = 0.97;
+          // Keep dirt_mud matte & progressively darker by level (never plastic/glossy!)
+          _baseColor.set(spec.visual.baseColor);
+          roughness = Math.max(0.84, spec.visual.roughness);
+          metalness = 0.0;
+          clearcoat = Math.min(0.05, spec.visual.clearcoat);
+        } else if (activeType === 'gravel') {
+          _baseColor.set(spec.visual.baseColor);
+          roughness = 0.96;
           metalness = 0.0;
           clearcoat = 0.0;
         } else if (activeType === 'snow_ice') {
-          _baseColor.setHex(ARGILLA_PALETTE.snowCreamHex);
-          roughness = 0.88;
-          metalness = 0.0;
-          clearcoat = 0.0;
+          _baseColor.setHex(HOT_WHEELS_PALETTE.snowCrispHex);
+          roughness = 0.72;
+          metalness = 0.04;
+          clearcoat = 0.12;
         }
       } else if (isPro) {
         // Pastello Scandinavian matte tones (physics coefficients untouched)
@@ -540,9 +547,16 @@ export function buildProvingGround(
           roughness = 0.96;
           metalness = 0.0;
         } else if (activeType === 'dirt_mud') {
-          _baseColor.setHex(PASTELLO_PALETTE.dirtWarmHex);
-          roughness = 0.95;
+          // Matte earthy browns darkening from Lv.1 to Lv.3
+          _baseColor.set(spec.visual.baseColor);
+          roughness = Math.max(0.86, spec.visual.roughness);
           metalness = 0.0;
+          clearcoat = Math.min(0.04, spec.visual.clearcoat);
+        } else if (activeType === 'gravel') {
+          _baseColor.set(spec.visual.baseColor);
+          roughness = 0.97;
+          metalness = 0.0;
+          clearcoat = 0.0;
         } else if (activeType === 'snow_ice') {
           _baseColor.setHex(PASTELLO_PALETTE.snowSoftHex);
           roughness = 0.80;
@@ -555,7 +569,7 @@ export function buildProvingGround(
         (activeType === 'grass' && activeLevel >= 2) ||
         (activeType === 'dirt_mud' && activeLevel === 3);
 
-      if (isFreezing && (isNaturallyWet || ((isRaining || surfaceWetness > 0.22) && (activeType === 'dry_asphalt' || activeType === 'grass')))) {
+      if (isFreezing && (isNaturallyWet || ((isRaining || surfaceWetness > 0.22) && (activeType === 'dry_asphalt' || activeType === 'grass' || activeType === 'gravel')))) {
         // Freezing black ice glaze
         _baseColor.lerp(_iceColor, activeType === 'wet_asphalt' ? 0.65 : 0.45);
         roughness = 0.08;
@@ -573,10 +587,20 @@ export function buildProvingGround(
           roughness = THREE.MathUtils.lerp(roughness, 0.16, surfaceWetness);
           metalness = THREE.MathUtils.lerp(metalness, 0.20, surfaceWetness);
           clearcoat = Math.max(clearcoat, surfaceWetness * 0.88);
-        } else if (activeType === 'dirt_mud' || activeType === 'grass') {
+        } else if (activeType === 'dirt_mud') {
+          // Darken richly while staying genuinely matte earth/mud (zero plastic shine)
+          _baseColor.multiplyScalar(1 - surfaceWetness * 0.36);
+          roughness = THREE.MathUtils.lerp(roughness, 0.80, surfaceWetness);
+          clearcoat = Math.min(0.06, Math.max(clearcoat, surfaceWetness * 0.05));
+        } else if (activeType === 'gravel') {
+          // Rain darkens & compacts gravel slightly without making it shiny
+          _baseColor.multiplyScalar(1 - surfaceWetness * 0.24);
+          roughness = THREE.MathUtils.lerp(roughness, 0.88, surfaceWetness);
+          clearcoat = 0.0;
+        } else if (activeType === 'grass') {
           _baseColor.multiplyScalar(1 - surfaceWetness * 0.28);
-          roughness = THREE.MathUtils.lerp(roughness, 0.42, surfaceWetness);
-          clearcoat = Math.max(clearcoat, surfaceWetness * 0.42);
+          roughness = THREE.MathUtils.lerp(roughness, 0.62, surfaceWetness);
+          clearcoat = Math.max(clearcoat, surfaceWetness * 0.18);
         }
       }
 
@@ -589,6 +613,8 @@ export function buildProvingGround(
           ? isPro
             ? 0.11
             : 0.09
+          : activeType === 'gravel'
+          ? 0.075 + activeLevel * 0.025
           : isPro
           ? 0.06
           : 0.04;

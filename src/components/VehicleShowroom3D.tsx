@@ -95,6 +95,9 @@ export function VehicleShowroom3D({
   const plinthGroupRef = useRef<THREE.Group | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const hemiRef = useRef<THREE.HemisphereLight | null>(null);
   const requestRenderRef = useRef<() => void>(() => {});
   const resetViewRef = useRef<() => void>(() => {});
 
@@ -115,11 +118,11 @@ export function VehicleShowroom3D({
 
     if (plinthGroupRef.current) {
       const est = computeVehicleEngineeringEstimate(setup);
-      const radiusScale = Math.max(0.95, Math.min(1.55, est.totalLengthM / 4.4));
+      const radiusScale = Math.max(0.95, Math.min(1.75, est.totalLengthM / 4.4));
       plinthGroupRef.current.scale.set(radiusScale, 1, radiusScale);
     }
 
-    const presetKey = `${setup.garagePresetId ?? ''}|${setup.bodyType}|${setup.bodyShape.bodyVariant ?? 'standard'}`;
+    const presetKey = `${setup.garagePresetId ?? ''}|${setup.bodyType}|${setup.bodyShape.bodyVariant ?? 'standard'}|${setup.bodyShape.bodyArchetype ?? 'auto'}`;
     if (prevPresetKeyRef.current && prevPresetKeyRef.current !== presetKey) {
       resetViewRef.current();
     } else {
@@ -130,6 +133,31 @@ export function VehicleShowroom3D({
 
   useEffect(() => {
     rigRef.current?.setGraphicStyle(graphicStyle);
+    const isXbox = isXboxEdgeBrowser();
+    if (rendererRef.current && !isXbox) {
+      rendererRef.current.toneMappingExposure =
+        graphicStyle === 'motorsport_pro'
+          ? 1.18
+          : graphicStyle === 'hot_wheels'
+          ? 1.16
+          : 1.14;
+    }
+    if (sceneRef.current && !isXbox) {
+      sceneRef.current.environmentIntensity =
+        graphicStyle === 'hot_wheels'
+          ? 1.45
+          : graphicStyle === 'motorsport_pro'
+          ? 0.22
+          : 0.85;
+    }
+    if (hemiRef.current && !isXbox) {
+      hemiRef.current.intensity =
+        graphicStyle === 'hot_wheels'
+          ? 0.56
+          : graphicStyle === 'motorsport_pro'
+          ? 0.78
+          : 0.72;
+    }
     requestRenderRef.current();
   }, [graphicStyle]);
 
@@ -175,19 +203,23 @@ export function VehicleShowroom3D({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = isXboxBrowser
       ? 1.0
-      : graphicStyleRef.current === 'motorsport_pro' || graphicStyleRef.current === 'argilla'
-      ? 1.22
+      : graphicStyleRef.current === 'motorsport_pro'
+      ? 1.18
+      : graphicStyleRef.current === 'hot_wheels'
+      ? 1.16
       : 1.14;
     renderer.shadowMap.enabled = !isSoftwareGl && !isXboxBrowser;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     container.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x070b12);
     scene.fog = new THREE.Fog(0x070b12, 16, 42);
+    sceneRef.current = scene;
 
     // Skip float16 PMREM RoomEnvironment on Xbox Edge to avoid VRAM spikes alongside the main canvas
     let envTarget: THREE.WebGLRenderTarget | null = null;
@@ -197,10 +229,10 @@ export function VehicleShowroom3D({
       envTarget = pmrem.fromScene(roomEnv, 0.04);
       scene.environment = envTarget.texture;
       scene.environmentIntensity =
-        graphicStyleRef.current === 'argilla'
-          ? 0.42
+        graphicStyleRef.current === 'hot_wheels'
+          ? 1.45
           : graphicStyleRef.current === 'motorsport_pro'
-          ? 0.68
+          ? 0.22
           : 0.85;
       roomEnv.dispose();
       pmrem.dispose();
@@ -232,12 +264,13 @@ export function VehicleShowroom3D({
       0x141b26,
       isXboxBrowser
         ? 1.0
-        : graphicStyleRef.current === 'argilla'
-        ? 0.68
+        : graphicStyleRef.current === 'hot_wheels'
+        ? 0.56
         : graphicStyleRef.current === 'motorsport_pro'
-        ? 0.52
+        ? 0.78
         : 0.72
     );
+    hemiRef.current = hemi;
     scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.55);
@@ -348,13 +381,33 @@ export function VehicleShowroom3D({
     rigRef.current = rig;
 
     const initEst = computeVehicleEngineeringEstimate(setupRef.current);
-    const initPlinthScale = Math.max(0.95, Math.min(1.55, initEst.totalLengthM / 4.4));
+    const initPlinthScale = Math.max(0.95, Math.min(1.75, initEst.totalLengthM / 4.4));
     plinthGroup.scale.set(initPlinthScale, 1, initPlinthScale);
 
     const applyThreeQuarterView = () => {
-      const est = computeVehicleEngineeringEstimate(setupRef.current);
-      const dist = Math.max(3.9, Math.min(9.5, est.totalLengthM * 1.38));
-      const hFocus = Math.max(0.45, Math.min(1.45, est.effectiveCoGHeightM + 0.12));
+      const cur = setupRef.current;
+      const est = computeVehicleEngineeringEstimate(cur);
+      const isTallBody =
+        cur.bodyType === 'furgone' ||
+        cur.bodyType === 'camion' ||
+        cur.bodyShape.bodyVariant === 'camper_van' ||
+        cur.bodyShape.bodyArchetype === 'van_camper' ||
+        cur.bodyShape.bodyArchetype === 'truck_cab';
+      const approxHeight = Math.max(
+        0.95,
+        Math.min(
+          3.9,
+          (isTallBody ? 1.85 : 1.32) * cur.dimensions.bodyHeightScale +
+            cur.dimensions.groundClearanceM
+        )
+      );
+      const effSpan = Math.max(
+        est.totalLengthM,
+        cur.dimensions.trackWidthM * 1.8,
+        approxHeight * 1.95
+      );
+      const dist = Math.max(4.4, Math.min(14.2, effSpan * 1.62));
+      const hFocus = Math.max(0.45, Math.min(1.65, approxHeight * 0.44));
       controls.target.set(0, hFocus, 0);
       camera.position.set(dist * 0.72, hFocus + dist * 0.28, dist * 0.78);
       controls.update();
@@ -452,6 +505,9 @@ export function VehicleShowroom3D({
       plinthGroupRef.current = null;
       cameraRef.current = null;
       controlsRef.current = null;
+      rendererRef.current = null;
+      sceneRef.current = null;
+      hemiRef.current = null;
     };
   }, []);
 

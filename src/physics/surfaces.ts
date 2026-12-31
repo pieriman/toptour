@@ -2,6 +2,7 @@ export type SurfaceType =
   | 'dry_asphalt'
   | 'wet_asphalt'
   | 'dirt_mud'
+  | 'gravel'
   | 'snow_ice'
   | 'grass';
 
@@ -225,9 +226,9 @@ export const SURFACE_CATALOG: Record<SurfaceType, SurfaceCategoryInfo> = {
         roughnessAmplitude: 0.009,
         roughnessFrequency: 4.2,
         visual: {
-          baseColor: '#7a5a3a',
-          accentColor: '#96724c',
-          roughness: 0.94,
+          baseColor: '#7a5e42',
+          accentColor: '#917252',
+          roughness: 0.96,
           metalness: 0.0,
           clearcoat: 0.0,
         },
@@ -248,11 +249,11 @@ export const SURFACE_CATALOG: Record<SurfaceType, SurfaceCategoryInfo> = {
         roughnessAmplitude: 0.012,
         roughnessFrequency: 3.4,
         visual: {
-          baseColor: '#5c4128',
-          accentColor: '#735334',
-          roughness: 0.72,
-          metalness: 0.02,
-          clearcoat: 0.15,
+          baseColor: '#4c3420',
+          accentColor: '#61442c',
+          roughness: 0.92,
+          metalness: 0.0,
+          clearcoat: 0.02,
         },
       },
       3: {
@@ -271,11 +272,88 @@ export const SURFACE_CATALOG: Record<SurfaceType, SurfaceCategoryInfo> = {
         roughnessAmplitude: 0.016,
         roughnessFrequency: 2.8,
         visual: {
-          baseColor: '#3d2a18',
-          accentColor: '#523820',
-          roughness: 0.42,
-          metalness: 0.06,
-          clearcoat: 0.45,
+          baseColor: '#2a1b10',
+          accentColor: '#3a2617',
+          roughness: 0.86,
+          metalness: 0.0,
+          clearcoat: 0.05,
+        },
+      },
+    },
+  },
+  gravel: {
+    type: 'gravel',
+    label: 'Sterrato / Ghiaia',
+    zoneTag: 'ZONA 6 · STERRATO / GHIAIA',
+    accentHex: '#d6c7a9',
+    levels: {
+      1: {
+        type: 'gravel',
+        level: 1,
+        label: 'Sterrato / Ghiaia',
+        levelLabel: '1. Ghiaia Compatta / Strada Bianca',
+        shortLabel: 'Ghiaia Lv.1',
+        description: 'Strada bianca compatta: aderenza moderata e prevedibile, rotolamento contenuto e polvere leggera.',
+        peakGripMu: 0.74,
+        lateralGripRatio: 0.91,
+        slipPeakFactor: 1.32,
+        rollingResistanceCoeff: 0.032,
+        aquaplaningStartKmh: 999,
+        aquaplaningSeverity: 0,
+        roughnessAmplitude: 0.008,
+        roughnessFrequency: 6.5,
+        visual: {
+          baseColor: '#c2b59b',
+          accentColor: '#d4c9b2',
+          roughness: 0.95,
+          metalness: 0.0,
+          clearcoat: 0.0,
+        },
+      },
+      2: {
+        type: 'gravel',
+        level: 2,
+        label: 'Sterrato / Ghiaia',
+        levelLabel: '2. Ghiaia Fine / Smuovibile',
+        shortLabel: 'Ghiaia Lv.2',
+        description: 'Fondo fine scorrevole: meno grip laterale, frenate più lunghe, sbandata progressiva e polvere evidente.',
+        peakGripMu: 0.60,
+        lateralGripRatio: 0.81,
+        slipPeakFactor: 1.54,
+        rollingResistanceCoeff: 0.058,
+        aquaplaningStartKmh: 999,
+        aquaplaningSeverity: 0,
+        roughnessAmplitude: 0.013,
+        roughnessFrequency: 8.5,
+        visual: {
+          baseColor: '#a89b84',
+          accentColor: '#bdb19a',
+          roughness: 0.96,
+          metalness: 0.0,
+          clearcoat: 0.0,
+        },
+      },
+      3: {
+        type: 'gravel',
+        level: 3,
+        label: 'Sterrato / Ghiaia',
+        levelLabel: '3. Ghiaia Grossa / Smossa',
+        shortLabel: 'Ghiaia Lv.3',
+        description: 'Ghiaia profonda e smossa: alta resistenza al rotolamento, micro-vibrazioni marcate e pietrisco sollevato.',
+        peakGripMu: 0.49,
+        lateralGripRatio: 0.74,
+        slipPeakFactor: 1.66,
+        rollingResistanceCoeff: 0.115,
+        aquaplaningStartKmh: 999,
+        aquaplaningSeverity: 0,
+        roughnessAmplitude: 0.022,
+        roughnessFrequency: 11.0,
+        visual: {
+          baseColor: '#877d6e',
+          accentColor: '#9e9485',
+          roughness: 0.98,
+          metalness: 0.0,
+          clearcoat: 0.0,
         },
       },
     },
@@ -440,6 +518,7 @@ export const SURFACE_ORDER: SurfaceType[] = [
   'dry_asphalt',
   'wet_asphalt',
   'dirt_mud',
+  'gravel',
   'snow_ice',
   'grass',
 ];
@@ -450,6 +529,7 @@ export const DEFAULT_SURFACE_LEVELS: SurfaceLevelMap = {
   dry_asphalt: 2,
   wet_asphalt: 2,
   dirt_mud: 2,
+  gravel: 1,
   snow_ice: 1,
   grass: 1,
 };
@@ -469,8 +549,8 @@ export interface ProvingGroundZone {
 export const PROVING_GROUND_HALF_SIZE = 180;
 
 /**
- * 5 parallel test lanes along the Z axis (each 72m wide x 360m long)
- * enabling both straight high-speed tests and split-mu border straddling.
+ * 6 parallel test lanes along the Z axis (total 360m x 360m) with dry_asphalt
+ * centered at x = 0 so spawns and suspension ramps remain centered.
  */
 export const PROVING_GROUND_ZONES: ProvingGroundZone[] = [
   {
@@ -478,29 +558,40 @@ export const PROVING_GROUND_ZONES: ProvingGroundZone[] = [
     label: 'Terra / Fango',
     zoneTag: 'ZONA 3 · TERRA / FANGO',
     xMin: -180,
-    xMax: -108,
+    xMax: -130,
     zMin: -180,
     zMax: 180,
-    centerX: -144,
+    centerX: -155,
+    signZ: -5,
+  },
+  {
+    type: 'gravel',
+    label: 'Sterrato / Ghiaia',
+    zoneTag: 'ZONA 6 · STERRATO / GHIAIA',
+    xMin: -130,
+    xMax: -80,
+    zMin: -180,
+    zMax: 180,
+    centerX: -105,
     signZ: -5,
   },
   {
     type: 'wet_asphalt',
     label: 'Asfalto Bagnato',
     zoneTag: 'ZONA 2 · ASFALTO BAGNATO',
-    xMin: -108,
-    xMax: -36,
+    xMin: -80,
+    xMax: -30,
     zMin: -180,
     zMax: 180,
-    centerX: -72,
+    centerX: -55,
     signZ: -5,
   },
   {
     type: 'dry_asphalt',
     label: 'Asfalto Asciutto',
     zoneTag: 'ZONA 1 · ASFALTO ASCIUTTO',
-    xMin: -36,
-    xMax: 36,
+    xMin: -30,
+    xMax: 30,
     zMin: -180,
     zMax: 180,
     centerX: 0,
@@ -510,22 +601,22 @@ export const PROVING_GROUND_ZONES: ProvingGroundZone[] = [
     type: 'snow_ice',
     label: 'Neve / Ghiaccio',
     zoneTag: 'ZONA 4 · NEVE / GHIACCIO',
-    xMin: 36,
-    xMax: 108,
+    xMin: 30,
+    xMax: 105,
     zMin: -180,
     zMax: 180,
-    centerX: 72,
+    centerX: 67.5,
     signZ: -5,
   },
   {
     type: 'grass',
     label: 'Erba',
     zoneTag: 'ZONA 5 · ERBA',
-    xMin: 108,
+    xMin: 105,
     xMax: 180,
     zMin: -180,
     zMax: 180,
-    centerX: 144,
+    centerX: 142.5,
     signZ: -5,
   },
 ];
@@ -587,10 +678,11 @@ export function getZoneSurfaceTypeAt(x: number, globalOverride: SurfaceType | nu
   if (globalOverride !== null) {
     return globalOverride;
   }
-  if (x < -108) return 'dirt_mud';
-  if (x < -36) return 'wet_asphalt';
-  if (x <= 36) return 'dry_asphalt';
-  if (x <= 108) return 'snow_ice';
+  if (x < -130) return 'dirt_mud';
+  if (x < -80) return 'gravel';
+  if (x < -30) return 'wet_asphalt';
+  if (x <= 30) return 'dry_asphalt';
+  if (x <= 105) return 'snow_ice';
   return 'grass';
 }
 

@@ -39,7 +39,7 @@ import {
   type BlockCurbCoverage,
 } from '../tracks/trackRoadFeatures';
 import {
-  getCachedClayCurbTexture,
+  getCachedHotWheelsCurbTexture,
   getCachedCurbStripeTexture,
   getCachedRacingCurbTexture,
   getCachedStartCheckeredTexture,
@@ -47,7 +47,7 @@ import {
   getCachedTerrainDetailTextureSet,
   type SurfaceTextureSet,
 } from './textures';
-import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
+import { HOT_WHEELS_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from './graphicStyle';
 import { buildHorizonLandscape } from './horizonLandscape';
 import { buildTrackSceneryRenderer } from './trackSceneryRenderer';
 import {
@@ -919,7 +919,7 @@ export function buildTrackRenderer(
   );
 
   const proCurbTex = getCachedRacingCurbTexture(maxAnisotropy, 1, 1);
-  const clayCurbTex = getCachedClayCurbTexture(maxAnisotropy, 1, 1);
+  const hotWheelsCurbTex = getCachedHotWheelsCurbTexture(maxAnisotropy, 1, 1);
   const minCurbTex = getCachedCurbStripeTexture(1, 1);
   const curbMat = trackBase(
     new THREE.MeshStandardMaterial({
@@ -1849,35 +1849,40 @@ export function buildTrackRenderer(
     let metalness = spec.visual.metalness;
     let clearcoat = spec.visual.clearcoat;
 
-    const isArgilla = currentGraphicStyle === 'argilla';
-    if (isArgilla) {
+    const isHotWheels = currentGraphicStyle === 'hot_wheels';
+    if (isHotWheels) {
       if (type === 'dry_asphalt') {
-        _baseColor.setHex(ARGILLA_PALETTE.asphaltDryHex);
-        roughness = 0.96;
-        metalness = 0.0;
-        clearcoat = 0.0;
-      } else if (type === 'wet_asphalt') {
-        _baseColor.setHex(ARGILLA_PALETTE.asphaltWetHex);
-        roughness = 0.34;
+        _baseColor.setHex(HOT_WHEELS_PALETTE.asphaltDryHex);
+        roughness = 0.62;
         metalness = 0.06;
-        clearcoat = 0.36;
+        clearcoat = 0.16;
+      } else if (type === 'wet_asphalt') {
+        _baseColor.setHex(HOT_WHEELS_PALETTE.asphaltWetHex);
+        roughness = 0.14;
+        metalness = 0.22;
+        clearcoat = 0.88;
       } else if (type === 'grass') {
         _baseColor.setHex(
-          level >= 2 ? ARGILLA_PALETTE.grassMossHex : ARGILLA_PALETTE.grassMeadowHex
+          level >= 2 ? HOT_WHEELS_PALETTE.grassDeepHex : HOT_WHEELS_PALETTE.grassLushHex
         );
-        roughness = 0.98;
+        roughness = 0.92;
         metalness = 0.0;
         clearcoat = 0.0;
       } else if (type === 'dirt_mud') {
-        _baseColor.setHex(ARGILLA_PALETTE.dirtClayHex);
-        roughness = 0.97;
+        _baseColor.set(spec.visual.baseColor);
+        roughness = Math.max(0.84, spec.visual.roughness);
+        metalness = 0.0;
+        clearcoat = Math.min(0.05, spec.visual.clearcoat);
+      } else if (type === 'gravel') {
+        _baseColor.set(spec.visual.baseColor);
+        roughness = 0.96;
         metalness = 0.0;
         clearcoat = 0.0;
       } else if (type === 'snow_ice') {
-        _baseColor.setHex(ARGILLA_PALETTE.snowCreamHex);
-        roughness = 0.88;
-        metalness = 0.0;
-        clearcoat = 0.0;
+        _baseColor.setHex(HOT_WHEELS_PALETTE.snowCrispHex);
+        roughness = 0.72;
+        metalness = 0.04;
+        clearcoat = 0.12;
       }
     } else if (isPro) {
       if (type === 'dry_asphalt') {
@@ -1895,9 +1900,15 @@ export function buildTrackRenderer(
         roughness = 0.96;
         metalness = 0.0;
       } else if (type === 'dirt_mud') {
-        _baseColor.setHex(PASTELLO_PALETTE.dirtWarmHex);
-        roughness = 0.95;
+        _baseColor.set(spec.visual.baseColor);
+        roughness = Math.max(0.86, spec.visual.roughness);
         metalness = 0.0;
+        clearcoat = Math.min(0.04, spec.visual.clearcoat);
+      } else if (type === 'gravel') {
+        _baseColor.set(spec.visual.baseColor);
+        roughness = 0.97;
+        metalness = 0.0;
+        clearcoat = 0.0;
       } else if (type === 'snow_ice') {
         _baseColor.setHex(PASTELLO_PALETTE.snowSoftHex);
         roughness = 0.80;
@@ -1914,7 +1925,7 @@ export function buildTrackRenderer(
       isFreezing &&
       (isNaturallyWet ||
         ((isRaining || surfaceWetness > 0.22) &&
-          (type === 'dry_asphalt' || type === 'grass')))
+          (type === 'dry_asphalt' || type === 'grass' || type === 'gravel')))
     ) {
       _baseColor.lerp(_iceColor, type === 'wet_asphalt' ? 0.65 : 0.45);
       roughness = 0.08;
@@ -1931,10 +1942,18 @@ export function buildTrackRenderer(
         roughness = THREE.MathUtils.lerp(roughness, 0.16, surfaceWetness);
         metalness = THREE.MathUtils.lerp(metalness, 0.2, surfaceWetness);
         clearcoat = Math.max(clearcoat, surfaceWetness * 0.88);
-      } else if (type === 'dirt_mud' || type === 'grass') {
+      } else if (type === 'dirt_mud') {
+        _baseColor.multiplyScalar(1 - surfaceWetness * 0.36);
+        roughness = THREE.MathUtils.lerp(roughness, 0.80, surfaceWetness);
+        clearcoat = Math.min(0.06, Math.max(clearcoat, surfaceWetness * 0.05));
+      } else if (type === 'gravel') {
+        _baseColor.multiplyScalar(1 - surfaceWetness * 0.24);
+        roughness = THREE.MathUtils.lerp(roughness, 0.88, surfaceWetness);
+        clearcoat = 0.0;
+      } else if (type === 'grass') {
         _baseColor.multiplyScalar(1 - surfaceWetness * 0.28);
-        roughness = THREE.MathUtils.lerp(roughness, 0.42, surfaceWetness);
-        clearcoat = Math.max(clearcoat, surfaceWetness * 0.42);
+        roughness = THREE.MathUtils.lerp(roughness, 0.62, surfaceWetness);
+        clearcoat = Math.max(clearcoat, surfaceWetness * 0.18);
       }
     }
 
@@ -1947,50 +1966,50 @@ export function buildTrackRenderer(
   function setGraphicStyle(style: GraphicStyle): void {
     currentGraphicStyle = style;
     const isPro = style === 'motorsport_pro';
-    const isArgilla = style === 'argilla';
-    const sets = isPro || isArgilla ? proTextureSets : minimalTextureSets;
+    const isHotWheels = style === 'hot_wheels';
+    const sets = isPro || isHotWheels ? proTextureSets : minimalTextureSets;
 
     horizonLandscape.setGraphicStyle(style);
     sceneryRig.setGraphicStyle(style, sets.grass);
 
     fieldMat.map = sets.grass.map;
     fieldMat.bumpMap = sets.grass.bumpMap;
-    fieldMat.bumpScale = isArgilla ? 0.025 : isPro ? 0.03 : 0.04;
-    fieldMat.flatShading = isArgilla;
+    fieldMat.bumpScale = isHotWheels ? 0.04 : isPro ? 0.035 : 0.04;
+    fieldMat.flatShading = false;
     fieldMat.needsUpdate = true;
 
-    terrainMat.bumpScale = isArgilla ? 0.025 : isPro ? 0.03 : 0.04;
-    terrainMat.flatShading = isArgilla;
+    terrainMat.bumpScale = isHotWheels ? 0.04 : isPro ? 0.035 : 0.04;
+    terrainMat.flatShading = false;
     terrainMat.needsUpdate = true;
 
-    curbMat.map = isArgilla ? clayCurbTex : isPro ? proCurbTex : minCurbTex;
-    curbMat.roughness = isArgilla ? 0.94 : isPro ? 0.78 : 0.65;
-    curbMat.flatShading = isArgilla;
+    curbMat.map = isHotWheels ? hotWheelsCurbTex : isPro ? proCurbTex : minCurbTex;
+    curbMat.roughness = isHotWheels ? 0.56 : isPro ? 0.78 : 0.65;
+    curbMat.flatShading = false;
     curbMat.needsUpdate = true;
 
     circuitWallMat.color.setHex(
-      isArgilla
-        ? ARGILLA_PALETTE.barrierCreamNum
+      isHotWheels
+        ? HOT_WHEELS_PALETTE.barrierWhiteNum
         : isPro
         ? PASTELLO_PALETTE.barrierWhiteNum
         : 0xdbe2ea
     );
-    circuitWallMat.flatShading = isArgilla;
+    circuitWallMat.flatShading = false;
     circuitWallMat.needsUpdate = true;
 
     shoulderMat.color.setHex(
-      isArgilla
-        ? ARGILLA_PALETTE.shoulderStoneNum
+      isHotWheels
+        ? HOT_WHEELS_PALETTE.shoulderDarkNum
         : isPro
         ? PASTELLO_PALETTE.shoulderSlateNum
         : 0x334155
     );
-    shoulderMat.flatShading = isArgilla;
+    shoulderMat.flatShading = false;
     shoulderMat.needsUpdate = true;
 
     edgeLineMat.color.setHex(
-      isArgilla
-        ? ARGILLA_PALETTE.roadLineHex
+      isHotWheels
+        ? HOT_WHEELS_PALETTE.roadLineHex
         : isPro
         ? PASTELLO_PALETTE.roadLineHex
         : 0xf8fafc
@@ -2005,13 +2024,13 @@ export function buildTrackRenderer(
           mat.bumpMap = texSet.bumpMap;
           mat.bumpScale =
             type === 'dry_asphalt' && lvl === 3
-              ? isArgilla
-                ? 0.035
+              ? isHotWheels
+                ? 0.045
                 : isPro
                 ? 0.04
                 : 0.08
-              : isArgilla
-              ? 0.025
+              : isHotWheels
+              ? 0.032
               : isPro
               ? 0.03
               : 0.04;
@@ -2026,7 +2045,7 @@ export function buildTrackRenderer(
     surfaceWetness: number,
     lampsOnFactor: number = 0
   ): void {
-    const isArgilla = currentGraphicStyle === 'argilla';
+    const isHotWheels = currentGraphicStyle === 'hot_wheels';
     applyWeatherToMaterial(fieldMat, 'grass', 1, env, surfaceWetness);
     if (env.weather === 'snow') {
       terrainMat.color.set('#ffffff').lerp(_snowColor, 0.55);
@@ -2034,11 +2053,11 @@ export function buildTrackRenderer(
       terrainMat.clearcoat = 0.08;
     } else if (surfaceWetness > 0.05) {
       terrainMat.color.set('#ffffff').multiplyScalar(1 - surfaceWetness * 0.24);
-      terrainMat.roughness = THREE.MathUtils.lerp(isArgilla ? 0.96 : 0.91, 0.48, surfaceWetness);
-      terrainMat.clearcoat = surfaceWetness * (isArgilla ? 0.2 : 0.36);
+      terrainMat.roughness = THREE.MathUtils.lerp(isHotWheels ? 0.90 : 0.91, 0.48, surfaceWetness);
+      terrainMat.clearcoat = surfaceWetness * (isHotWheels ? 0.30 : 0.36);
     } else {
-      terrainMat.color.setHex(isArgilla ? 0xf6eedf : 0xffffff);
-      terrainMat.roughness = isArgilla ? 0.97 : 0.91;
+      terrainMat.color.setHex(0xffffff);
+      terrainMat.roughness = isHotWheels ? 0.90 : 0.92;
       terrainMat.clearcoat = 0.0;
     }
     for (const type of SURFACE_ORDER) {

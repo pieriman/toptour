@@ -72,7 +72,8 @@ export interface MinimapProjection {
 }
 
 const ZONE_FILL_HEX: Record<SurfaceType, string> = {
-  dirt_mud: '#6b4c30',
+  dirt_mud: '#4c3420',
+  gravel: '#a89b84',
   wet_asphalt: '#1e3a5f',
   dry_asphalt: '#334155',
   snow_ice: '#5a8ab0',

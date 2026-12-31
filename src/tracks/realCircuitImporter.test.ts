@@ -85,10 +85,11 @@ test('auto-detection recognizes sim_guida_real_circuit_v1 while preserving nativ
   );
 });
 
-test('surface, width, weather suggestion, and bridge mappers map all 5 surfaces & conditions accurately', () => {
+test('surface, width, weather suggestion, and bridge mappers map all 6 surfaces & conditions accurately', () => {
   assert.deepEqual(mapRealSurfaceToGame1('dry_asphalt', 3), { surfaceType: 'dry_asphalt', surfaceLevel: 3 });
   assert.deepEqual(mapRealSurfaceToGame1('wet', 2), { surfaceType: 'wet_asphalt', surfaceLevel: 2 });
-  assert.deepEqual(mapRealSurfaceToGame1('gravel', 1), { surfaceType: 'dirt_mud', surfaceLevel: 1 });
+  assert.deepEqual(mapRealSurfaceToGame1('gravel', 1), { surfaceType: 'gravel', surfaceLevel: 1 });
+  assert.deepEqual(mapRealSurfaceToGame1('mud', 2), { surfaceType: 'dirt_mud', surfaceLevel: 2 });
   assert.deepEqual(mapRealSurfaceToGame1('black_ice', 1), { surfaceType: 'snow_ice', surfaceLevel: 1 });
   assert.deepEqual(mapRealSurfaceToGame1('grass', 3), { surfaceType: 'grass', surfaceLevel: 3 });
 

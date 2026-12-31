@@ -6,6 +6,7 @@ import {
   CloudRain,
   CloudSun,
   Compass,
+  Eraser,
   Eye,
   EyeOff,
   Flag,
@@ -383,6 +384,7 @@ export default function App() {
   const [damageEnabled, setDamageEnabled] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState<number>(0);
   const [rightSignal, setRightSignal] = useState<number>(0);
+  const [clearTireMarksSignal, setClearTireMarksSignal] = useState<number>(0);
   const [refuelSignal, setRefuelSignal] = useState<number>(0);
   const [repairSignal, setRepairSignal] = useState<number>(0);
 
@@ -1338,6 +1340,10 @@ export default function App() {
 
   const handleRightVehicle = useCallback(() => {
     setRightSignal((n) => n + 1);
+  }, []);
+
+  const handleClearTireMarks = useCallback(() => {
+    setClearTireMarksSignal((n) => n + 1);
   }, []);
 
   const handleChangeShiftMode = useCallback((shiftMode: ShiftMode) => {
@@ -2911,6 +2917,7 @@ export default function App() {
         damageEnabled={damageEnabled}
         resetSignal={resetSignal}
         rightSignal={rightSignal}
+        clearTireMarksSignal={clearTireMarksSignal}
         refuelSignal={refuelSignal}
         repairSignal={repairSignal}
         editorZoomSignal={editorZoomSignal}
@@ -3422,8 +3429,8 @@ export default function App() {
                           <span className="inline-flex items-center gap-1.5 shrink-0">
                             <Sparkles
                               className={`w-3.5 h-3.5 ${
-                                graphicStyle === 'argilla'
-                                  ? 'text-orange-300'
+                                graphicStyle === 'hot_wheels'
+                                  ? 'text-orange-400'
                                   : graphicStyle === 'motorsport_pro'
                                   ? 'text-amber-300'
                                   : 'text-slate-400'
@@ -3447,7 +3454,7 @@ export default function App() {
                             </button>
                             <button
                               type="button"
-                              data-testid="btn-graphic-style-pastello"
+                              data-testid="btn-graphic-style-plastica"
                               aria-pressed={graphicStyle === 'motorsport_pro'}
                               onClick={() => setGraphicStyle('motorsport_pro')}
                               className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
@@ -3456,20 +3463,20 @@ export default function App() {
                                   : 'text-slate-400 hover:text-slate-200'
                               }`}
                             >
-                              Pastello
+                              Plastica Opaca
                             </button>
                             <button
                               type="button"
-                              data-testid="btn-graphic-style-argilla"
-                              aria-pressed={graphicStyle === 'argilla'}
-                              onClick={() => setGraphicStyle('argilla')}
+                              data-testid="btn-graphic-style-hotwheels"
+                              aria-pressed={graphicStyle === 'hot_wheels'}
+                              onClick={() => setGraphicStyle('hot_wheels')}
                               className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                                graphicStyle === 'argilla'
-                                  ? 'bg-[#cb8160] text-slate-950'
+                                graphicStyle === 'hot_wheels'
+                                  ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white'
                                   : 'text-slate-400 hover:text-slate-200'
                               }`}
                             >
-                              Argilla
+                              Hot Wheels
                             </button>
                           </div>
                         </div>
@@ -3496,6 +3503,19 @@ export default function App() {
                         >
                           <RotateCw className="w-3.5 h-3.5 text-sky-300" />
                           <span>Raddrizza [K]</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="btn-clear-tire-marks"
+                          onClick={() => {
+                            handleClearTireMarks();
+                            setToolsMenuOpen(false);
+                          }}
+                          className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200 cursor-pointer"
+                        >
+                          <Eraser className="w-3.5 h-3.5 text-stone-300" />
+                          <span>Pulisci tracce</span>
                         </button>
                       </div>
                     </div>
@@ -4063,7 +4083,7 @@ export default function App() {
               <SurfaceControlDock
                 config={surfaceConfig}
                 selectedSurface={selectedSurface}
-                bottomOffsetClass={hudMode === 'slim' ? 'bottom-[92px]' : 'bottom-2'}
+                bottomOffsetClass={hudMode === 'slim' ? 'bottom-[104px]' : 'bottom-2'}
                 onSelectSurface={setSelectedSurface}
                 onChangeLevel={handleChangeLevel}
                 onToggleGlobalOverride={handleToggleGlobalOverride}

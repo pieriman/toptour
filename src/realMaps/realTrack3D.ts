@@ -4,13 +4,13 @@ import {
   type EnvironmentConfig,
 } from '../physics/environment';
 import {
-  getCachedClayCurbTexture,
+  getCachedHotWheelsCurbTexture,
   getCachedCurbStripeTexture,
   getCachedRacingCurbTexture,
   getCachedStartCheckeredTexture,
   getCachedSurfaceTextureSet,
 } from '../scene/textures';
-import { ARGILLA_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from '../scene/graphicStyle';
+import { HOT_WHEELS_PALETTE, PASTELLO_PALETTE, type GraphicStyle } from '../scene/graphicStyle';
 import {
   compileRealWorldTrack,
   evaluateNaturalTerrainHeightOnly,
@@ -38,6 +38,7 @@ import {
   buildStreetLampsFromSpots,
   createRealAsphaltMaterial,
   createRealDirtMaterial,
+  createRealGravelMaterial,
   createRealSeaMaterial,
   createRealTerrainMaterial,
   createRoadCenterLineMaterial,
@@ -252,7 +253,7 @@ export function computeNonFoldingEdgePoints(
 
 function buildRoadRibbonGeometry(
   compiled: CompiledRealWorldTrack,
-  targetSurface: 'dry_asphalt' | 'dirt_mud'
+  targetSurface: 'dry_asphalt' | 'dirt_mud' | 'gravel'
 ): THREE.BufferGeometry | null {
   const stations = compiled.stations;
   const n = stations.length;
@@ -2304,7 +2305,7 @@ function buildRallySideStreetsAndBarricades(
       ? 'circuit_side_streets'
       : 'rally_side_streets_and_barricades';
 
-  const buildSurfaceRibbon = (surface: 'dry_asphalt' | 'dirt_mud') => {
+  const buildSurfaceRibbon = (surface: 'dry_asphalt' | 'dirt_mud' | 'gravel') => {
     const positions: number[] = [];
     const normals: number[] = [];
     const uvs: number[] = [];
@@ -2370,15 +2371,27 @@ function buildRallySideStreetsAndBarricades(
         ? new THREE.MeshStandardMaterial({
             map: tex.map,
             bumpMap: tex.bumpMap,
-            bumpScale: style === 'argilla' ? 0.05 : style === 'motorsport_pro' ? 0.025 : 0.04,
+            bumpScale: style === 'hot_wheels' ? 0.032 : style === 'motorsport_pro' ? 0.025 : 0.04,
             color:
-              style === 'argilla'
-                ? ARGILLA_PALETTE.asphaltDryHex
+              style === 'hot_wheels'
+                ? HOT_WHEELS_PALETTE.asphaltDryHex
                 : style === 'motorsport_pro'
                 ? PASTELLO_PALETTE.asphaltDryHex
                 : 0x454c57,
-            roughness: style === 'argilla' ? 0.96 : style === 'motorsport_pro' ? 0.90 : 0.84,
-            metalness: style === 'argilla' ? 0.0 : style === 'motorsport_pro' ? 0.03 : 0.04,
+            roughness: style === 'hot_wheels' ? 0.62 : style === 'motorsport_pro' ? 0.90 : 0.84,
+            metalness: style === 'hot_wheels' ? 0.06 : style === 'motorsport_pro' ? 0.03 : 0.04,
+            polygonOffset: true,
+            polygonOffsetFactor: -0.5,
+            polygonOffsetUnits: -0.5,
+          })
+        : surface === 'gravel'
+        ? new THREE.MeshStandardMaterial({
+            map: tex.map,
+            bumpMap: tex.bumpMap,
+            bumpScale: 0.088,
+            color: style === 'hot_wheels' ? 0xb5a78c : 0xc4b79c,
+            roughness: 0.96,
+            metalness: 0.0,
             polygonOffset: true,
             polygonOffsetFactor: -0.5,
             polygonOffsetUnits: -0.5,
@@ -2386,9 +2399,9 @@ function buildRallySideStreetsAndBarricades(
         : new THREE.MeshStandardMaterial({
             map: tex.map,
             bumpMap: tex.bumpMap,
-            bumpScale: 0.075,
-            color: 0x8a6443,
-            roughness: 0.95,
+            bumpScale: 0.082,
+            color: style === 'hot_wheels' ? 0x4b331f : 0x563b25,
+            roughness: style === 'hot_wheels' ? 0.94 : 0.96,
             metalness: 0.0,
             polygonOffset: true,
             polygonOffsetFactor: -0.5,
@@ -2403,6 +2416,8 @@ function buildRallySideStreetsAndBarricades(
   if (asphaltMesh) root.add(asphaltMesh);
   const dirtMesh = buildSurfaceRibbon('dirt_mud');
   if (dirtMesh) root.add(dirtMesh);
+  const gravelMesh = buildSurfaceRibbon('gravel');
+  if (gravelMesh) root.add(gravelMesh);
 
   // In 'circuit' mode, keep concrete perimeter barriers clean and show continuing side-street asphalt only
   if (compiled.scenario !== 'rally') {
@@ -2838,16 +2853,16 @@ function buildRoadImperfectionsRig(
     patchMat = new THREE.MeshStandardMaterial({
       map: tex.map,
       bumpMap: tex.bumpMap,
-      bumpScale: currentStyle === 'argilla' ? 0.05 : currentStyle === 'motorsport_pro' ? 0.025 : 0.045,
+      bumpScale: currentStyle === 'hot_wheels' ? 0.032 : currentStyle === 'motorsport_pro' ? 0.025 : 0.045,
       color:
-        currentStyle === 'argilla'
-          ? ARGILLA_PALETTE.asphaltDryHex
+        currentStyle === 'hot_wheels'
+          ? HOT_WHEELS_PALETTE.asphaltDryHex
           : currentStyle === 'motorsport_pro'
           ? PASTELLO_PALETTE.asphaltDryHex
           : 0x454c57,
       vertexColors: true,
-      roughness: currentStyle === 'argilla' ? 0.95 : currentStyle === 'motorsport_pro' ? 0.88 : 0.80,
-      metalness: currentStyle === 'argilla' ? 0.0 : currentStyle === 'motorsport_pro' ? 0.03 : 0.05,
+      roughness: currentStyle === 'hot_wheels' ? 0.62 : currentStyle === 'motorsport_pro' ? 0.88 : 0.80,
+      metalness: currentStyle === 'hot_wheels' ? 0.06 : currentStyle === 'motorsport_pro' ? 0.03 : 0.05,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -2878,26 +2893,26 @@ function buildRoadImperfectionsRig(
   const applyWetness = (wetness: number, style: GraphicStyle) => {
     if (!patchMat) return;
     const isPro = style === 'motorsport_pro';
-    const isArgilla = style === 'argilla';
-    const dryCol = isArgilla
-      ? ARGILLA_PALETTE.asphaltDryHex
+    const isHotWheels = style === 'hot_wheels';
+    const dryCol = isHotWheels
+      ? HOT_WHEELS_PALETTE.asphaltDryHex
       : isPro
       ? PASTELLO_PALETTE.asphaltDryHex
       : 0x454c57;
-    const wetCol = isArgilla
-      ? ARGILLA_PALETTE.asphaltWetHex
+    const wetCol = isHotWheels
+      ? HOT_WHEELS_PALETTE.asphaltWetHex
       : isPro
       ? PASTELLO_PALETTE.asphaltWetHex
       : 0x1e2b3c;
     patchMat.color.setHex(dryCol).lerp(new THREE.Color(wetCol), wetness * 0.85);
     patchMat.roughness = THREE.MathUtils.lerp(
-      isArgilla ? 0.95 : isPro ? 0.88 : 0.80,
-      isArgilla ? 0.34 : 0.16,
+      isHotWheels ? 0.62 : isPro ? 0.88 : 0.80,
+      isHotWheels ? 0.14 : 0.16,
       wetness
     );
     patchMat.metalness = THREE.MathUtils.lerp(
-      isArgilla ? 0.0 : isPro ? 0.03 : 0.05,
-      isArgilla ? 0.06 : 0.24,
+      isHotWheels ? 0.06 : isPro ? 0.03 : 0.05,
+      isHotWheels ? 0.24 : 0.24,
       wetness
     );
   };
@@ -2943,6 +2958,7 @@ export function buildRealTrackSceneRig(
 
   let asphaltMat: THREE.MeshStandardMaterial | null = null;
   let dirtMat: THREE.MeshStandardMaterial | null = null;
+  let gravelMat: THREE.MeshStandardMaterial | null = null;
   let curbMatRef: THREE.MeshStandardMaterial | null = null;
   let edgeLineMatRef: THREE.MeshStandardMaterial | null = null;
   let terrainMatRef: THREE.MeshStandardMaterial | null = null;
@@ -2970,6 +2986,7 @@ export function buildRealTrackSceneRig(
     disposableTextures.length = 0;
     asphaltMat = null;
     dirtMat = null;
+    gravelMat = null;
     curbMatRef = null;
     edgeLineMatRef = null;
     terrainMatRef = null;
@@ -3027,7 +3044,7 @@ export function buildRealTrackSceneRig(
   };
 
   const applyWetnessMaterials = (wetness: number) => {
-    applyRealRoadWetnessMaterials(asphaltMat, dirtMat, wetness, currentStyle);
+    applyRealRoadWetnessMaterials(asphaltMat, dirtMat, wetness, currentStyle, gravelMat);
     imperfectionController?.applyWetness(wetness, currentStyle);
   };
 
@@ -3095,20 +3112,28 @@ export function buildRealTrackSceneRig(
       trackAndRegister(mesh);
     }
 
+    const gravelGeo = buildRoadRibbonGeometry(compiled, 'gravel');
+    if (gravelGeo) {
+      gravelMat = createRealGravelMaterial(maxAnisotropy, currentStyle);
+      const mesh = new THREE.Mesh(gravelGeo, gravelMat);
+      mesh.receiveShadow = true;
+      trackAndRegister(mesh);
+    }
+
     // 2. Curbs strictly outer to asphalt (with clamped miter)
     const curbsGeo = buildCurbsGeometry(compiled);
     if (curbsGeo) {
       const curbTex =
-        currentStyle === 'argilla'
-          ? getCachedClayCurbTexture(maxAnisotropy, 1, 1)
+        currentStyle === 'hot_wheels'
+          ? getCachedHotWheelsCurbTexture(maxAnisotropy, 1, 1)
           : currentStyle === 'motorsport_pro' || compiled.scenario === 'track'
           ? getCachedRacingCurbTexture(maxAnisotropy, 1, 1)
           : getCachedCurbStripeTexture(1, 1);
       const curbMat = new THREE.MeshStandardMaterial({
         map: curbTex,
-        roughness: currentStyle === 'argilla' ? 0.94 : currentStyle === 'motorsport_pro' ? 0.78 : 0.72,
-        metalness: currentStyle === 'argilla' ? 0.0 : currentStyle === 'motorsport_pro' ? 0.02 : 0.05,
-        flatShading: currentStyle === 'argilla',
+        roughness: currentStyle === 'hot_wheels' ? 0.56 : currentStyle === 'motorsport_pro' ? 0.78 : 0.72,
+        metalness: currentStyle === 'hot_wheels' ? 0.04 : currentStyle === 'motorsport_pro' ? 0.02 : 0.05,
+        flatShading: false,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
@@ -3124,8 +3149,8 @@ export function buildRealTrackSceneRig(
     if (edgeLinesGeo) {
       const edgeLineMat = new THREE.MeshStandardMaterial({
         color:
-          currentStyle === 'argilla'
-            ? ARGILLA_PALETTE.roadLineHex
+          currentStyle === 'hot_wheels'
+            ? HOT_WHEELS_PALETTE.roadLineHex
             : currentStyle === 'motorsport_pro'
             ? PASTELLO_PALETTE.roadLineHex
             : 0xeef2f6,
@@ -3156,13 +3181,13 @@ export function buildRealTrackSceneRig(
     // 3. Gravel runoff beds ('track' scenario)
     const runoffGeo = buildTrackRunoffGeometry(compiled);
     if (runoffGeo) {
-      const gravelTex = getCachedSurfaceTextureSet('dirt_mud', maxAnisotropy, currentStyle, 1, 1);
+      const gravelTex = getCachedSurfaceTextureSet('gravel', maxAnisotropy, currentStyle, 1, 1);
       const runoffMat = new THREE.MeshStandardMaterial({
         map: gravelTex.map,
         bumpMap: gravelTex.bumpMap,
-        bumpScale: 0.06,
-        color: 0xc7b28a,
-        roughness: 0.94,
+        bumpScale: 0.08,
+        color: 0xcabca0,
+        roughness: 0.96,
       });
       const runoffMesh = new THREE.Mesh(runoffGeo, runoffMat);
       runoffMesh.receiveShadow = true;
@@ -3187,8 +3212,8 @@ export function buildRealTrackSceneRig(
     );
     if (terrainMesh.material instanceof THREE.MeshStandardMaterial) {
       terrainMatRef = terrainMesh.material;
-      terrainMatRef.flatShading = currentStyle === 'argilla';
-      terrainMatRef.roughness = currentStyle === 'argilla' ? 0.97 : 0.92;
+      terrainMatRef.flatShading = false;
+      terrainMatRef.roughness = currentStyle === 'hot_wheels' ? 0.90 : 0.92;
       terrainMatRef.needsUpdate = true;
     }
     trackAndRegister(terrainMesh);
@@ -3263,6 +3288,16 @@ export function buildRealTrackSceneRig(
       buildStartPortalGroup(compiled, (tex) => disposableTextures.push(tex))
     );
 
+    const glassFacade = root.getObjectByName('buildings_glass_facade');
+    if (glassFacade instanceof THREE.Mesh && glassFacade.material instanceof THREE.MeshStandardMaterial) {
+      const isHW = currentStyle === 'hot_wheels';
+      const isPro = currentStyle === 'motorsport_pro';
+      glassFacade.material.roughness = isHW ? 0.12 : isPro ? 0.62 : 0.34;
+      glassFacade.material.metalness = isHW ? 0.55 : isPro ? 0.08 : 0.30;
+      glassFacade.material.envMapIntensity = isHW ? 1.45 : isPro ? 0.25 : 1.0;
+      glassFacade.material.needsUpdate = true;
+    }
+
     applyWetnessMaterials(currentWetness);
     applyLampLighting(currentLampsOnFactor);
     return compiled;
@@ -3278,32 +3313,39 @@ export function buildRealTrackSceneRig(
     },
     setGraphicStyle(style: GraphicStyle) {
       currentStyle = style;
-      const isArgilla = style === 'argilla';
+      const isHotWheels = style === 'hot_wheels';
       const isPro = style === 'motorsport_pro';
       if (curbMatRef) {
-        curbMatRef.map = isArgilla
-          ? getCachedClayCurbTexture(maxAnisotropy, 1, 1)
+        curbMatRef.map = isHotWheels
+          ? getCachedHotWheelsCurbTexture(maxAnisotropy, 1, 1)
           : isPro || currentCompiled?.scenario === 'track'
           ? getCachedRacingCurbTexture(maxAnisotropy, 1, 1)
           : getCachedCurbStripeTexture(1, 1);
-        curbMatRef.roughness = isArgilla ? 0.94 : isPro ? 0.78 : 0.72;
-        curbMatRef.metalness = isArgilla ? 0.0 : isPro ? 0.02 : 0.05;
-        curbMatRef.flatShading = isArgilla;
+        curbMatRef.roughness = isHotWheels ? 0.56 : isPro ? 0.78 : 0.72;
+        curbMatRef.metalness = isHotWheels ? 0.04 : isPro ? 0.02 : 0.05;
+        curbMatRef.flatShading = false;
         curbMatRef.needsUpdate = true;
       }
       if (edgeLineMatRef) {
         edgeLineMatRef.color.setHex(
-          isArgilla
-            ? ARGILLA_PALETTE.roadLineHex
+          isHotWheels
+            ? HOT_WHEELS_PALETTE.roadLineHex
             : isPro
             ? PASTELLO_PALETTE.roadLineHex
             : 0xeef2f6
         );
       }
       if (terrainMatRef) {
-        terrainMatRef.flatShading = isArgilla;
-        terrainMatRef.roughness = isArgilla ? 0.97 : 0.92;
+        terrainMatRef.flatShading = false;
+        terrainMatRef.roughness = isHotWheels ? 0.90 : 0.92;
         terrainMatRef.needsUpdate = true;
+      }
+      const glassFacade = root.getObjectByName('buildings_glass_facade');
+      if (glassFacade instanceof THREE.Mesh && glassFacade.material instanceof THREE.MeshStandardMaterial) {
+        glassFacade.material.roughness = isHotWheels ? 0.12 : isPro ? 0.62 : 0.34;
+        glassFacade.material.metalness = isHotWheels ? 0.55 : isPro ? 0.08 : 0.30;
+        glassFacade.material.envMapIntensity = isHotWheels ? 1.45 : isPro ? 0.25 : 1.0;
+        glassFacade.material.needsUpdate = true;
       }
       applyWetnessMaterials(currentWetness);
     },

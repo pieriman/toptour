@@ -334,7 +334,10 @@ export function solveTireForces(input: TireInput): TireOutput {
       ? Math.max(0.72, Math.min(1.42, 1.0 + widthDelta * 0.28))
       : widthProf.mudRollingMult;
   const widthDragMult =
-    surface.type === 'dirt_mud' || surface.type === 'snow_ice' || surface.type === 'grass'
+    surface.type === 'dirt_mud' ||
+    surface.type === 'gravel' ||
+    surface.type === 'snow_ice' ||
+    surface.type === 'grass'
       ? mudMult
       : 1.0 + (mudMult - 1.0) * 0.2;
   const travelSign = Math.abs(longitudinalVelMs) > 0.08 ? Math.sign(longitudinalVelMs) : 0;

@@ -1,138 +1,142 @@
-export type GraphicStyle = 'motorsport_pro' | 'minimal_classic' | 'argilla';
+export type GraphicStyle = 'motorsport_pro' | 'minimal_classic' | 'hot_wheels';
 
-/** Default primary visual style: Scandinavian Matte Pastel (Pastello). Minimal stays intact as backup. */
+/** Default primary visual style: Tactile Satin ABS Plastic (Plastica Opaca). Minimal stays intact as backup. */
 export const DEFAULT_GRAPHIC_STYLE: GraphicStyle = 'motorsport_pro';
 
+export function isPlasticaOpacaStyle(style: GraphicStyle): boolean {
+  return style === 'motorsport_pro';
+}
+
+/** Alias kept for backwards compatibility with existing checks */
 export function isPastelloStyle(style: GraphicStyle): boolean {
   return style === 'motorsport_pro';
 }
 
-export function isArgillaStyle(style: GraphicStyle): boolean {
-  return style === 'argilla';
+export function isHotWheelsStyle(style: GraphicStyle): boolean {
+  return style === 'hot_wheels';
 }
 
 export function getGraphicStyleLabel(style: GraphicStyle): string {
-  if (style === 'argilla') return 'Argilla';
-  return style === 'motorsport_pro' ? 'Pastello' : 'Minimal';
+  if (style === 'hot_wheels') return 'Hot Wheels';
+  return style === 'motorsport_pro' ? 'Plastica Opaca' : 'Minimal';
 }
 
 /**
- * Scandinavian Matte Pastel design tokens (zero pixelated noise, strong figure-ground contrast).
- * Shared across tracks, proving ground, real-world maps, foliage, buildings, and lighting.
+ * Plastica Opaca design tokens (molded satin ABS / vinyl scale-model palette, zero mirror glare).
+ * Full, bright, clean pastel colors with tactile matte feel across all 24 hours.
  */
 export const PASTELLO_PALETTE = {
-  // Asphalt & road markings (clean medium slate gray, legible markings & tire marks)
-  asphaltDryHex: 0x4b535f,
-  asphaltDryCss: '#4b535f',
-  asphaltWetHex: 0x2b394a,
-  asphaltWetCss: '#2b394a',
-  roadLineHex: 0xf4f2ec,
-  curbCoralHex: '#df5e55',
-  curbCoralNum: 0xdf5e55,
-  curbWhiteHex: '#f4f2ec',
-  barrierCoralHex: '#df5e55',
-  barrierWhiteNum: 0xf4f2ec,
-  shoulderSlateNum: 0x5c6674,
+  // Asphalt & road markings (clean medium mineral slate gray, zero gloss)
+  asphaltDryHex: 0x505966,
+  asphaltDryCss: '#505966',
+  asphaltWetHex: 0x354252,
+  asphaltWetCss: '#354252',
+  roadLineHex: 0xf6f4ee,
+  curbCoralHex: '#e2564a',
+  curbCoralNum: 0xe2564a,
+  curbWhiteHex: '#f5f2ea',
+  barrierCoralHex: '#e2564a',
+  barrierWhiteNum: 0xf5f2ea,
+  shoulderSlateNum: 0x677280,
 
-  // Terrain & grass (bright spring sage pastel green)
-  grassSageHex: 0x86ab71,
-  grassSageCss: '#86ab71',
-  grassOliveHex: 0x90b379,
-  grassApronHex: 0x7fa66b,
-  grassAlpineHex: 0x92b07e,
-  rockWarmHex: 0xa29e95,
-  snowSoftHex: 0xf2f5f8,
-  sandWarmHex: 0xdfd1b2,
-  dirtWarmHex: 0xb79672,
+  // Terrain & grass (full vibrant modeling-felt spring green)
+  grassSageHex: 0x7eb06a,
+  grassSageCss: '#7eb06a',
+  grassOliveHex: 0x8cb876,
+  grassApronHex: 0x76a862,
+  grassAlpineHex: 0x82ab70,
+  rockWarmHex: 0xa49f96,
+  snowSoftHex: 0xf4f6f9,
+  sandWarmHex: 0xe2d3b2,
+  dirtWarmHex: 0xb9946d,
 
-  // Foliage (3 coordinated matte spring tones: sage, olive, soft pine)
-  foliageTonesHex: [0x82a571, 0x729362, 0x537556] as readonly [number, number, number],
-  foliageTrunkHex: 0x826a54,
+  // Foliage (3 coordinated flocked-sponge modeling tones: spring green, meadow, soft pine)
+  foliageTonesHex: [0x6fa15e, 0x5e8e52, 0x48764b] as readonly [number, number, number],
+  foliageTrunkHex: 0x846850,
 
   // Distant landscape & sea
-  hillSageHex: 0x7fa16d,
-  mountainMistHex: 0x8ea0b3,
-  seaMutedHex: 0x629bb5,
+  hillSageHex: 0x6e985d,
+  mountainMistHex: 0x8ea1b5,
+  seaMutedHex: 0x5b9bb8,
 
-  // Buildings (luminous cream, sand, linen & soft terracotta + warm stone plinth)
+  // Buildings (clean matte ABS cream, sand, terracotta blush + solid warm stone plinth)
   buildingPlinthHeightM: 2.2,
-  buildingPlinthHex: 0xb2a99b,
-  buildingShadowBandHex: 0x45423d,
+  buildingPlinthHex: 0xb3a99a,
+  buildingShadowBandHex: 0x423e39,
   buildingWallHouse: [
-    0xf8f1e6, // luminous warm cream
-    0xf1e4d0, // airy soft sand
-    0xebcab2, // soft terracotta blush
-    0xe4e2da, // bright linen gray
-    0xeee4d6, // warm chalk
-    0xe4ebe0, // pale spring sage plaster
+    0xf8f0e2, // warm cream ABS
+    0xf2e3cc, // luminous sand
+    0xedc6ab, // coral terracotta blush
+    0xe5e3db, // clean linen
+    0xf0e4d2, // warm chalk
+    0xe1ebdc, // spring sage plaster
   ] as readonly number[],
   buildingWallApartment: [
-    0xf5efe4, // soft ivory linen
-    0xebdec9, // pale sand stone
-    0xe0ddd6, // warm light stone
-    0xe8ceba, // soft sunlit terracotta
-    0xe3e9e4, // quiet Nordic gray-green
-    0xefe5d6, // luminous cream
+    0xf5eee2, // soft ivory
+    0xecddc6, // pale sandstone
+    0xe1ded7, // warm light stone
+    0xeacbb4, // sunlit terracotta
+    0xe0e9e3, // quiet Nordic sage-gray
+    0xf0e5d5, // luminous cream
   ] as readonly number[],
   roofTerracotta: [
-    0xd97b5d, // bright matte coral terracotta
-    0xd48768, // soft warm clay
-    0xc77156, // sunlit brick
-    0xcf8e6f, // soft ochre clay
+    0xde6f54, // molded coral terracotta
+    0xd87f5f, // warm matte clay
+    0xcc694f, // sunlit brick
+    0xd48b69, // soft ochre clay
   ] as readonly number[],
 } as const;
 
 /**
- * Argilla & Painted Wood design tokens (bright, sunny, tactile flat-shaded scale-model palette).
- * Warm earthy tones without gloomy contrast or glossy fake reflections.
+ * Hot Wheels die-cast design tokens (vivid glossy metallic showroom & high-contrast toy track).
+ * Dark velvety satin asphalt, bright racing red/white curbs, lush green, and sky-reflective glass.
  */
-export const ARGILLA_PALETTE = {
-  // Asphalt & road markings (warm medium granite, never black)
-  asphaltDryHex: 0x52565b,
-  asphaltDryCss: '#52565b',
-  asphaltWetHex: 0x353c45,
-  asphaltWetCss: '#353c45',
-  roadLineHex: 0xf6f0e4,
-  curbBrickHex: '#c65d48',
-  curbBrickNum: 0xc65d48,
-  curbCreamHex: '#f5eedf',
-  barrierCreamNum: 0xebe0cd,
-  shoulderStoneNum: 0x766e63,
+export const HOT_WHEELS_PALETTE = {
+  // Asphalt & road markings (velvety satin track gray: richer than Plastica Opaca without turning black)
+  asphaltDryHex: 0x3b4350,
+  asphaltDryCss: '#3b4350',
+  asphaltWetHex: 0x242e3c,
+  asphaltWetCss: '#242e3c',
+  roadLineHex: 0xffffff,
+  curbRedHex: '#e62a31',
+  curbRedNum: 0xe62a31,
+  curbWhiteHex: '#ffffff',
+  barrierWhiteNum: 0xf9fafb,
+  shoulderDarkNum: 0x4d5664,
 
-  // Terrain & mountains (sunny meadow, light moss, warm ochre, sand/stone)
-  grassMeadowHex: 0x7aa05b,
-  grassMeadowCss: '#7aa05b',
-  grassMossHex: 0x698c4e,
-  ochreWarmHex: 0xc9aa6e,
-  sandStoneHex: 0xceb796,
-  snowCreamHex: 0xf4eee4,
-  dirtClayHex: 0xb98c63,
+  // Terrain & grass (bright lush diorama turf green)
+  grassLushHex: 0x5f9b52,
+  grassLushCss: '#5f9b52',
+  grassDeepHex: 0x508845,
+  ochreTrackHex: 0xc29760,
+  snowCrispHex: 0xf8fbff,
+  dirtRichHex: 0xa6794e,
 
-  // Sculpted foliage (pine green, sage, muted autumn ochre/terracotta)
-  foliageTonesHex: [0x4c6e50, 0x7c9967, 0xc78952] as readonly [number, number, number],
-  foliageTrunkHex: 0x856649,
+  // Sculpted flocked diorama trees (vivid emerald, pine, sunny chartreuse)
+  foliageTonesHex: [0x478c49, 0x5fa454, 0x3a734a] as readonly [number, number, number],
+  foliageTrunkHex: 0x76573f,
 
   // Distant landscape & sea
-  hillMossHex: 0x6f9454,
-  mountainOchreHex: 0xcab492,
-  seaClayHex: 0x6a9ca8,
+  hillLushHex: 0x58904c,
+  mountainSlateHex: 0x6d8299,
+  seaVividHex: 0x2f88b8,
 
-  // Buildings (light terracotta, limestone, luminous sand, light wood)
+  // Buildings (crisp high-contrast painted facades + sky-reflective windows)
   buildingPlinthHeightM: 2.2,
-  buildingPlinthHex: 0xb8a991,
-  buildingShadowBandHex: 0x4c443c,
+  buildingPlinthHex: 0x9c968d,
+  buildingShadowBandHex: 0x262930,
   buildingWallHouse: [
-    0xcb8160, // light terracotta
-    0xe3d7c1, // limestone
-    0xd4bd9b, // luminous sand
-    0xc9b08c, // light painted wood
-    0xeadcc7, // warm chalk
-    0xd9b392, // soft clay
+    0xf5efe6,
+    0xeadcc7,
+    0xe4896c,
+    0xdce2e8,
+    0xefe6d8,
+    0xd4e2d8,
   ] as readonly number[],
   roofTerracotta: [
-    0xb9684a, // warm clay brick
-    0xc67c5a, // sunlit terracotta
-    0xa96045, // baked earth
-    0xc99463, // warm ochre roof
+    0xc94235,
+    0xd45d42,
+    0xb8382d,
+    0xcf6e3a,
   ] as readonly number[],
 } as const;

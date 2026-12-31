@@ -45,6 +45,7 @@ import {
   classifyRoadPoiCategory,
   createRealAsphaltMaterial,
   createRealDirtMaterial,
+  createRealGravelMaterial,
   createRealSeaMaterial,
   createRealTerrainMaterial,
   createRoadCenterLineMaterial,
@@ -103,18 +104,21 @@ const GPS_EXCLUDED_PATH_CLASSES = new Set([
   'aerialway',
 ]);
 
+const GRAVEL_SURFACE_TAGS = new Set([
+  'gravel',
+  'fine_gravel',
+  'compacted',
+  'pebblestone',
+]);
+
 const UNPAVED_SURFACE_TAGS = new Set([
   'unpaved',
-  'gravel',
   'dirt',
   'earth',
   'ground',
   'mud',
   'sand',
   'grass',
-  'fine_gravel',
-  'compacted',
-  'pebblestone',
   'woodchips',
 ]);
 
@@ -131,7 +135,7 @@ export interface FreeRoamChunkCoord {
 export interface FreeRoamRoadSegment {
   id: string;
   roadClass: string;
-  surface: 'dry_asphalt' | 'dirt_mud';
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
   widthM: number;
   isBridge: boolean;
   hasBridgeCrossing?: boolean;
@@ -228,7 +232,7 @@ export interface FreeRoamRoadPose {
   yawRad: number;
   roadName: string | null;
   widthM: number;
-  surface: 'dry_asphalt' | 'dirt_mud';
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
 }
 
 export interface FreeRoamGpsSnapshot {
@@ -239,7 +243,7 @@ export interface FreeRoamGpsSnapshot {
   roads: Array<{
     pointsXZ: Array<{ x: number; z: number }>;
     widthM: number;
-    surface: 'dry_asphalt' | 'dirt_mud';
+    surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
     roadClass: string;
   }>;
   minorPaths: Array<{
@@ -609,11 +613,12 @@ export function estimateFreeRoamRoadWidthM(roadClass: string): number {
 
 export function classifyFreeRoamRoadSurface(
   props: Record<string, unknown>
-): 'dry_asphalt' | 'dirt_mud' {
+): 'dry_asphalt' | 'dirt_mud' | 'gravel' {
+  const surface = typeof props.surface === 'string' ? props.surface.toLowerCase() : '';
+  if (GRAVEL_SURFACE_TAGS.has(surface)) return 'gravel';
+  if (UNPAVED_SURFACE_TAGS.has(surface)) return 'dirt_mud';
   const cls = typeof props.class === 'string' ? props.class.toLowerCase() : '';
   if (cls === 'track') return 'dirt_mud';
-  const surface = typeof props.surface === 'string' ? props.surface.toLowerCase() : '';
-  if (UNPAVED_SURFACE_TAGS.has(surface)) return 'dirt_mud';
   return 'dry_asphalt';
 }
 
@@ -1273,7 +1278,7 @@ function subdividePolylineXZ(
  */
 function buildFreeRoamRoadRibbonGeometry(
   roads: FreeRoamRoadSegment[],
-  targetSurface: 'dry_asphalt' | 'dirt_mud'
+  targetSurface: 'dry_asphalt' | 'dirt_mud' | 'gravel'
 ): { deck: THREE.BufferGeometry | null; skirts: THREE.BufferGeometry | null } {
   const deckParts: THREE.BufferGeometry[] = [];
   const skirtParts: THREE.BufferGeometry[] = [];
@@ -1674,6 +1679,7 @@ interface LoadedFreeRoamChunk {
   group: THREE.Group;
   asphaltMat: THREE.MeshStandardMaterial | null;
   dirtMat: THREE.MeshStandardMaterial | null;
+  gravelMat: THREE.MeshStandardMaterial | null;
   streetLampRefs: StreetLampRigRefs | null;
   poiSignsGroup: THREE.Group | null;
   animatedCallbacks: Array<(elapsedSec: number) => void>;
@@ -1899,7 +1905,7 @@ export class FreeRoamWorldEngine {
     let bestHit: {
       segY: number;
       distSq: number;
-      surface: 'dry_asphalt' | 'dirt_mud';
+      surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
       normX: number;
       normY: number;
       normZ: number;
@@ -1908,7 +1914,7 @@ export class FreeRoamWorldEngine {
     const candidates: Array<{
       segY: number;
       distSq: number;
-      surface: 'dry_asphalt' | 'dirt_mud';
+      surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
       normX: number;
       normY: number;
       normZ: number;
@@ -2247,7 +2253,8 @@ export class FreeRoamWorldEngine {
         chunk.asphaltMat,
         chunk.dirtMat,
         this.currentWetness,
-        style
+        style,
+        chunk.gravelMat
       );
     });
   }
@@ -2274,7 +2281,8 @@ export class FreeRoamWorldEngine {
         chunk.asphaltMat,
         chunk.dirtMat,
         surfaceWetness,
-        this.currentStyle
+        this.currentStyle,
+        chunk.gravelMat
       );
       applyStreetLampLighting(chunk.streetLampRefs, this.currentLampsOnFactor);
     });
@@ -3001,6 +3009,7 @@ export class FreeRoamWorldEngine {
     // 2. Shared asphalt & dirt road decks (exact 0.000m match) + tight stone embankment skirts
     let asphaltMat: THREE.MeshStandardMaterial | null = null;
     let dirtMat: THREE.MeshStandardMaterial | null = null;
+    let gravelMat: THREE.MeshStandardMaterial | null = null;
     const asphaltRes = buildFreeRoamRoadRibbonGeometry(data.roads, 'dry_asphalt');
     if (asphaltRes.deck) {
       asphaltMat = createRealAsphaltMaterial(this.maxAnisotropy, this.currentStyle);
@@ -3056,10 +3065,21 @@ export class FreeRoamWorldEngine {
       mesh.receiveShadow = true;
       group.add(mesh);
     }
-    if (asphaltRes.skirts || dirtRes.skirts) {
+    const gravelRes = buildFreeRoamRoadRibbonGeometry(data.roads, 'gravel');
+    if (gravelRes.deck) {
+      gravelMat = createRealGravelMaterial(this.maxAnisotropy, this.currentStyle);
+      gravelMat.polygonOffset = true;
+      gravelMat.polygonOffsetFactor = -2;
+      gravelMat.polygonOffsetUnits = -2;
+      const mesh = new THREE.Mesh(gravelRes.deck, gravelMat);
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+    if (asphaltRes.skirts || dirtRes.skirts || gravelRes.skirts) {
       const skirtParts: THREE.BufferGeometry[] = [];
       if (asphaltRes.skirts) skirtParts.push(asphaltRes.skirts);
       if (dirtRes.skirts) skirtParts.push(dirtRes.skirts);
+      if (gravelRes.skirts) skirtParts.push(gravelRes.skirts);
       const mergedSkirts = mergeSimpleBufferGeometries(skirtParts);
       for (const s of skirtParts) s.dispose();
       if (mergedSkirts) {
@@ -3328,7 +3348,7 @@ export class FreeRoamWorldEngine {
     }
 
     // Apply current weather/lighting state
-    applyRealRoadWetnessMaterials(asphaltMat, dirtMat, this.currentWetness, this.currentStyle);
+    applyRealRoadWetnessMaterials(asphaltMat, dirtMat, this.currentWetness, this.currentStyle, gravelMat);
     applyStreetLampLighting(streetLampRefs, this.currentLampsOnFactor);
 
     return {
@@ -3336,6 +3356,7 @@ export class FreeRoamWorldEngine {
       group,
       asphaltMat,
       dirtMat,
+      gravelMat,
       streetLampRefs,
       poiSignsGroup,
       animatedCallbacks,

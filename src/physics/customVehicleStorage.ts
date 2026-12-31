@@ -1,4 +1,5 @@
 import {
+  BODY_ARCHETYPE_OPTIONS,
   DEFAULT_ELECTRONIC_AIDS,
   VEHICLE_BODY_TEMPLATES,
   createSetupFromBodyType,
@@ -6,6 +7,7 @@ import {
   recalculateVehicleSetupMass,
   sectionWidthToTireWidthTier,
   type AxleCount,
+  type BodyArchetypeId,
   type BrakeType,
   type CylinderCount,
   type DifferentialType,
@@ -132,6 +134,13 @@ function sanitizeBodyVariant(
     : fallback;
 }
 
+function sanitizeBodyArchetype(val: unknown): BodyArchetypeId | undefined {
+  if (typeof val !== 'string') return undefined;
+  return (BODY_ARCHETYPE_OPTIONS as readonly string[]).includes(val)
+    ? (val as BodyArchetypeId)
+    : undefined;
+}
+
 function sanitizePaintColor(val: unknown, fallback: string): string {
   if (typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim())) {
     return val.trim();
@@ -210,6 +219,9 @@ export function sanitizeSetup(raw: Partial<VehicleSetup> | null | undefined): Ve
     },
     bodyShape: {
       bodyVariant: sanitizeBodyVariant(rawBodyShape.bodyVariant, base.bodyShape.bodyVariant),
+      ...(sanitizeBodyArchetype(rawBodyShape.bodyArchetype)
+        ? { bodyArchetype: sanitizeBodyArchetype(rawBodyShape.bodyArchetype) }
+        : {}),
       hoodWidthRatio: clampNum(rawBodyShape.hoodWidthRatio, 0.35, 1.08, base.bodyShape.hoodWidthRatio),
       hoodHeightM: clampNum(rawBodyShape.hoodHeightM, 0, 0.95, base.bodyShape.hoodHeightM),
       hoodLengthM: clampNum(rawBodyShape.hoodLengthM, 0, 1.85, base.bodyShape.hoodLengthM),

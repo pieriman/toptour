@@ -102,6 +102,7 @@ export function computeSetupSignature(setup: VehicleSetup): string {
     },
     aeroShape: bs
       ? {
+          ...(bs.bodyArchetype ? { bodyArchetype: bs.bodyArchetype } : {}),
           hoodWidthRatio: roundNum(bs.hoodWidthRatio, 3),
           hoodHeightM: roundNum(bs.hoodHeightM, 3),
           hoodLengthM: roundNum(bs.hoodLengthM, 3),

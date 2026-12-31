@@ -43,6 +43,7 @@ const VALID_SURFACES = new Set<SurfaceType>([
   'dry_asphalt',
   'wet_asphalt',
   'dirt_mud',
+  'gravel',
   'snow_ice',
   'grass',
 ]);

@@ -228,6 +228,7 @@ interface SimulationCanvasProps {
   damageEnabled: boolean;
   resetSignal: number;
   rightSignal?: number;
+  clearTireMarksSignal?: number;
   refuelSignal: number;
   repairSignal: number;
   editorZoomSignal: { nonce: number; delta: number };
@@ -439,6 +440,7 @@ export function SimulationCanvas({
   damageEnabled,
   resetSignal,
   rightSignal = 0,
+  clearTireMarksSignal = 0,
   refuelSignal,
   repairSignal,
   editorZoomSignal,
@@ -619,6 +621,7 @@ export function SimulationCanvas({
   const ghostVehicleRigRef = useRef<GhostVehicleRig | null>(null);
   const vehicleRigRef = useRef<VehicleVisualRig | null>(null);
   const weatherRigRef = useRef<WeatherEffectsRig | null>(null);
+  const sunLightRef = useRef<THREE.DirectionalLight | null>(null);
   const tireEffectsRigRef = useRef<TireEffectsRig | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const audioRef = useRef<VehicleAudioEngine | null>(null);
@@ -807,7 +810,14 @@ export function SimulationCanvas({
     vehicleRigRef.current?.setGraphicStyle(graphicStyle);
     if (rendererRef.current && !isXboxEdgeBrowser()) {
       rendererRef.current.toneMappingExposure =
-        graphicStyle === 'motorsport_pro' || graphicStyle === 'argilla' ? 1.22 : 1.04;
+        graphicStyle === 'motorsport_pro'
+          ? 1.20
+          : graphicStyle === 'hot_wheels'
+          ? 1.18
+          : 1.04;
+    }
+    if (sunLightRef.current) {
+      sunLightRef.current.shadow.radius = graphicStyle === 'hot_wheels' ? 3.4 : 4.2;
     }
     if (physicsRef.current) {
       const wetness = physicsRef.current.getTelemetrySnapshot().surfaceWetness;
@@ -1865,6 +1875,12 @@ export function SimulationCanvas({
   }, [rightSignal]);
 
   useEffect(() => {
+    if (clearTireMarksSignal > 0) {
+      tireEffectsRigRef.current?.clear();
+    }
+  }, [clearTireMarksSignal]);
+
+  useEffect(() => {
     if (refuelSignal > 0 && physicsRef.current) {
       physicsRef.current.refuelToFull();
       consumptionNonceRef.current += 1;
@@ -2178,16 +2194,18 @@ export function SimulationCanvas({
     activeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
     activeRenderer.toneMappingExposure = isXboxBrowser
       ? 1.0
-      : graphicStyleRef.current === 'motorsport_pro' || graphicStyleRef.current === 'argilla'
-        ? 1.22
+      : graphicStyleRef.current === 'motorsport_pro'
+        ? 1.20
+        : graphicStyleRef.current === 'hot_wheels'
+        ? 1.18
         : 1.04;
     activeRenderer.setClearColor(0xcbd9e8, 1);
     activeRenderer.setPixelRatio(
       isSoftwareGl || isXboxBrowser ? 1 : Math.min(window.devicePixelRatio, 2)
     );
     activeRenderer.setSize(activeRenderSize.width, activeRenderSize.height, false);
-    activeRenderer.shadowMap.enabled = !isLowSpec;
-    activeRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    activeRenderer.shadowMap.enabled = !isXboxBrowser;
+    activeRenderer.shadowMap.type = THREE.PCFShadowMap;
     activeRenderer.domElement.tabIndex = -1;
     activeRenderer.domElement.style.userSelect = 'none';
     activeRenderer.domElement.style.touchAction = 'none';
@@ -2215,8 +2233,10 @@ export function SimulationCanvas({
       activeRenderer.setSize(activeRenderSize.width, activeRenderSize.height, false);
       activeRenderer.toneMappingExposure = isXboxBrowser
         ? 1.0
-        : graphicStyleRef.current === 'motorsport_pro' || graphicStyleRef.current === 'argilla'
-          ? 1.22
+        : graphicStyleRef.current === 'motorsport_pro'
+          ? 1.20
+          : graphicStyleRef.current === 'hot_wheels'
+          ? 1.18
           : 1.04;
     };
     activeRenderer.domElement.addEventListener('webglcontextlost', handleContextLost);
@@ -2227,13 +2247,13 @@ export function SimulationCanvas({
     scene.background = skyColor;
     scene.fog = new THREE.Fog(skyColor, 95, 380);
 
-    // Skip float16 PMREM RoomEnvironment on Xbox Edge (D3D11/ANGLE half-float corruption causes black/white flashes)
+    // Keep PMREMGenerator alive so Hot Wheels can dynamically bake 24h sky reflections
+    let pmremGenerator: THREE.PMREMGenerator | null = null;
     let envTarget: THREE.WebGLRenderTarget | null = null;
     if (!isXboxBrowser) {
-      const pmremGenerator = new THREE.PMREMGenerator(activeRenderer);
+      pmremGenerator = new THREE.PMREMGenerator(activeRenderer);
       envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
       scene.environment = envTarget.texture;
-      pmremGenerator.dispose();
     } else {
       scene.environment = null;
     }
@@ -2243,10 +2263,10 @@ export function SimulationCanvas({
       0x636c68,
       isXboxBrowser
         ? 0.92
-        : graphicStyleRef.current === 'argilla'
-        ? 0.96
+        : graphicStyleRef.current === 'hot_wheels'
+        ? 0.72
         : graphicStyleRef.current === 'motorsport_pro'
-        ? 0.88
+        ? 0.94
         : 0.85
     );
     scene.add(hemiLight);
@@ -2262,7 +2282,7 @@ export function SimulationCanvas({
 
     const sunLight = new THREE.DirectionalLight(0xfff6e5, 2.65);
     sunLight.position.set(48, 76, 42);
-    sunLight.castShadow = !isSoftwareGl && !isXboxBrowser;
+    sunLight.castShadow = !isXboxBrowser;
     sunLight.shadow.mapSize.set(isSoftwareGl ? 1024 : 2048, isSoftwareGl ? 1024 : 2048);
     sunLight.shadow.camera.near = 8;
     sunLight.shadow.camera.far = 220;
@@ -2272,8 +2292,9 @@ export function SimulationCanvas({
     sunLight.shadow.camera.top = d;
     sunLight.shadow.camera.bottom = -d;
     sunLight.shadow.bias = -0.00032;
-    sunLight.shadow.normalBias = 0.028;
-    sunLight.shadow.radius = 2.2;
+    sunLight.shadow.normalBias = 0.036;
+    sunLight.shadow.radius = graphicStyleRef.current === 'hot_wheels' ? 3.4 : 4.2;
+    sunLightRef.current = sunLight;
     scene.add(sunLight);
     scene.add(sunLight.target);
 
@@ -2397,6 +2418,7 @@ export function SimulationCanvas({
     scene.add(ghostVehicleRig.root);
 
     const weatherRig = buildWeatherEffectsRig(isLowSpec);
+    weatherRig.attachEnvMapSupport(pmremGenerator, envTarget?.texture ?? null);
     weatherRig.setGraphicStyle(graphicStyleRef.current);
     weatherRigRef.current = weatherRig;
     scene.add(weatherRig.group);
@@ -3932,6 +3954,7 @@ export function SimulationCanvas({
       academyRig.dispose();
       provingGround.dispose();
       envTarget?.dispose();
+      pmremGenerator?.dispose();
       rendererRef.current = null;
       activeRenderer.dispose();
       // Never call WEBGL_lose_context.loseContext() intentionally: Chromium tracks context losses

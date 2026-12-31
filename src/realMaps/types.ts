@@ -53,7 +53,7 @@ export interface RealWorldTrackPoint {
   rawElevationM: number;
   widthM: number;
   rawWidthM: number;
-  surface: 'dry_asphalt' | 'dirt_mud';
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
   osmSurface: string;
   roadClass: string;
   roadUse: string;
@@ -115,7 +115,7 @@ export interface RealWorldSideStreet {
   outDirZ: number;
   widthM: number;
   roadClass: string;
-  surface: 'dry_asphalt' | 'dirt_mud';
+  surface: 'dry_asphalt' | 'dirt_mud' | 'gravel';
 }
 
 export interface RealWorldWeatherData {

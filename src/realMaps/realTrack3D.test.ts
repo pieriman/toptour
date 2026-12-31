@@ -294,7 +294,7 @@ test('Step 2.2 scenario rules: circuit hybrid (urban walls + countryside open cu
   assert.ok(trackCompiled.stations.some((s) => s.hasCurbs), 'Track curves must have curbs');
   assert.ok(trackCompiled.stations.some((s) => !s.hasCurbs), 'Track straights must stay curb-free');
   const runoffSample = sampleCompiledRoadLayerAt(trackCompiled, 7.5, -40, 0);
-  assert.equal(runoffSample.surfaceType, 'dirt_mud', 'Track scenario runoff should sample gravel/dirt');
+  assert.equal(runoffSample.surfaceType, 'gravel', 'Track scenario runoff should sample gravel');
 
   // 3. Rally: keeps buildings, zero curbs, guardrails ONLY on tight/exposed bends & bridges outside towns
   const rallyCompiled = compileRealWorldTrack(

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import {
   TIRE_THERMAL_WINDOWS,
   getTireThermalHex,
@@ -22,6 +23,10 @@ import {
 } from '../physics/vehicleConfig';
 import { ALL_WHEEL_IDS, type VehicleTelemetry } from '../physics/vehiclePhysics';
 import type { GraphicStyle } from './graphicStyle';
+import {
+  buildSculptedCar,
+  resolveCarArchetype,
+} from './sculptedCarBuilder';
 import { createContactShadowTexture } from './textures';
 import {
   XBOX_DROPS_UPLOAD_INTERVAL_SEC,
@@ -276,6 +281,8 @@ function computeBodyGeometryKey(setup: VehicleSetup, graphicStyle: GraphicStyle)
 
   return [
     graphicStyle,
+    setup.garagePresetId ?? '',
+    resolveCarArchetype(setup) ?? 'legacy',
     setup.bodyType,
     s.bodyVariant ?? 'standard',
     setup.axleCount,
@@ -328,21 +335,23 @@ export function buildVehicleVisualRig(
     return geo;
   };
 
-  // Materials (Pastello Scandinavian matte satin defaults; Minimal Classic restored via setGraphicStyle)
+  // Materials (Plastica Opaca satin ABS defaults; Hot Wheels die-cast & Minimal backup via setGraphicStyle)
   const paintMat = trackPersist(
     new THREE.MeshPhysicalMaterial({
       color: 0xb91c1c,
-      metalness: 0.08,
-      roughness: 0.62,
-      clearcoat: 0.08,
-      clearcoatRoughness: 0.65,
+      metalness: 0.0,
+      roughness: 0.54,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.58,
+      envMapIntensity: 0.25,
     })
   );
   const darkCarbonMat = trackPersist(
     new THREE.MeshStandardMaterial({
       color: 0x1b2029,
-      metalness: 0.08,
+      metalness: 0.06,
       roughness: 0.86,
+      envMapIntensity: 0.28,
     })
   );
   const dashMat = trackPersist(
@@ -354,36 +363,43 @@ export function buildVehicleVisualRig(
   );
   const alloyMat = trackPersist(
     new THREE.MeshStandardMaterial({
-      color: 0xc8cfd8,
-      metalness: 0.56,
-      roughness: 0.36,
+      color: 0xd0d6de,
+      metalness: 0.15,
+      roughness: 0.52,
+      envMapIntensity: 0.30,
     })
   );
   const tireMat = trackPersist(
     new THREE.MeshStandardMaterial({
-      color: 0x1e2126,
-      metalness: 0.02,
-      roughness: 0.94,
+      color: 0x1a1c20,
+      metalness: 0.0,
+      roughness: 0.90,
     })
   );
   const glassMat = trackPersist(
     new THREE.MeshPhysicalMaterial({
-      color: 0x4b6882,
-      metalness: 0.12,
-      roughness: 0.16,
+      color: 0x26323d,
+      metalness: 0.05,
+      roughness: 0.42,
+      clearcoat: 0.0,
+      clearcoatRoughness: 0.5,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.68,
+      envMapIntensity: 0.25,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
   );
   const sideGlassMat = trackPersist(
     new THREE.MeshPhysicalMaterial({
-      color: 0x16202c,
-      metalness: 0.18,
-      roughness: 0.14,
+      color: 0x1e2833,
+      metalness: 0.05,
+      roughness: 0.42,
+      clearcoat: 0.0,
+      clearcoatRoughness: 0.5,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.72,
+      envMapIntensity: 0.25,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
@@ -428,10 +444,11 @@ export function buildVehicleVisualRig(
   const roofContrastMat = trackPersist(
     new THREE.MeshPhysicalMaterial({
       color: 0x1f2632,
-      metalness: 0.06,
-      roughness: 0.68,
-      clearcoat: 0.05,
-      clearcoatRoughness: 0.72,
+      metalness: 0.0,
+      roughness: 0.58,
+      clearcoat: 0.10,
+      clearcoatRoughness: 0.62,
+      envMapIntensity: 0.22,
     })
   );
   const liveryAccentMat = trackPersist(
@@ -517,6 +534,73 @@ export function buildVehicleVisualRig(
   beamWide.renderOrder = 3;
   chassisGroup.add(beamWide);
 
+  // Additive radial glow halo sprites for Hot Wheels headlights & brake lights
+  const createGlowSpriteTex = (inner: string, mid: string) => {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 32, 1, 32, 32, 32);
+    g.addColorStop(0.0, inner);
+    g.addColorStop(0.32, mid);
+    g.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return trackPersist(t);
+  };
+  const hlGlowTex = createGlowSpriteTex('rgba(255,252,235,1.0)', 'rgba(255,232,175,0.48)');
+  const tlGlowTex = createGlowSpriteTex('rgba(255,95,85,1.0)', 'rgba(235,28,36,0.52)');
+  const hlGlowMat = trackPersist(
+    new THREE.SpriteMaterial({
+      map: hlGlowTex,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  const tlGlowMat = trackPersist(
+    new THREE.SpriteMaterial({
+      map: tlGlowTex,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  const hlGlowL = new THREE.Sprite(hlGlowMat);
+  const hlGlowR = new THREE.Sprite(hlGlowMat);
+  const tlGlowL = new THREE.Sprite(tlGlowMat);
+  const tlGlowR = new THREE.Sprite(tlGlowMat);
+  hlGlowL.scale.set(0.68, 0.42, 1);
+  hlGlowR.scale.set(0.68, 0.42, 1);
+  tlGlowL.scale.set(0.72, 0.42, 1);
+  tlGlowR.scale.set(0.72, 0.42, 1);
+  hlGlowL.visible = false;
+  hlGlowR.visible = false;
+  tlGlowL.visible = false;
+  tlGlowR.visible = false;
+  hlGlowL.renderOrder = 6;
+  hlGlowR.renderOrder = 6;
+  tlGlowL.renderOrder = 6;
+  tlGlowR.renderOrder = 6;
+  chassisGroup.add(hlGlowL, hlGlowR, tlGlowL, tlGlowR);
+
+  let lastIsBraking = false;
+  let lastHeadlightsOn = false;
+  let lastNightFactor = 0;
+
+  const makeBodyBox = (w: number, h: number, d: number, r = 0.055): THREE.BufferGeometry => {
+    if (currentGraphicStyle === 'minimal_classic') {
+      return trackBodyGeo(new THREE.BoxGeometry(w, h, d));
+    }
+    const maxR = Math.min(w, h, d) * 0.28;
+    const rad = Math.max(0.01, Math.min(r, maxR));
+    return trackBodyGeo(new RoundedBoxGeometry(w, h, d, 2, rad));
+  };
+
   // Cockpit Camera Anchor (driver eye) + Camera-locked Interior Dashboard & Steering Wheel
   const cockpitCameraAnchor = new THREE.Object3D();
   cockpitCameraAnchor.position.set(-0.34, 0.84, 0.11);
@@ -527,6 +611,11 @@ export function buildVehicleVisualRig(
   const cockpitInteriorGroup = new THREE.Group();
   cockpitInteriorGroup.position.set(0, -0.235, -0.23);
   cockpitCameraAnchor.add(cockpitInteriorGroup);
+
+  // Subtle interior fill light active ONLY in cockpit view so dashboard, pillars & trim are never black
+  const cockpitFillLight = new THREE.PointLight(0xf1f5f9, 0.0, 2.8, 1.3);
+  cockpitFillLight.position.set(0, 0.24, -0.05);
+  cockpitInteriorGroup.add(cockpitFillLight);
 
   const dashBase = new THREE.Mesh(
     trackPersist(new THREE.BoxGeometry(1.36, 0.16, 0.24)),
@@ -749,7 +838,7 @@ export function buildVehicleVisualRig(
     new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
-      opacity: 0.80,
+      opacity: 0.56,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -6,
@@ -921,7 +1010,12 @@ export function buildVehicleVisualRig(
       asm.caliperMesh.scale.setScalar(
         Math.max(0.88, discR / 0.145) * (setup.powerHp >= 280 ? 1.18 : 1.0)
       );
-      asm.strutMesh.visible = (setup.bodyShape.bodyVariant ?? 'standard') !== 'formula';
+      const proArchetype = isProStyle ? resolveCarArchetype(setup) : null;
+      const isOpenWheelSetup =
+        (setup.bodyShape.bodyVariant ?? 'standard') === 'formula' ||
+        proArchetype === 'formula_cigar' ||
+        proArchetype === 'formula_wing';
+      asm.strutMesh.visible = !isOpenWheelSetup;
       asm.strutMesh.position.set(innerSign * (wheelW * 0.52 + 0.03), wheelR * 0.62, 0);
       asm.strutMesh.rotation.z = isLeft ? -0.22 : 0.22;
     }
@@ -952,6 +1046,122 @@ export function buildVehicleVisualRig(
     const isPrototype = variant === 'prototype';
     const isMonovolume = variant === 'monovolume';
     const isCamperVan = variant === 'camper_van';
+
+    // New Sculpted 3D Car Builder (all 12 archetypes on Plastica Opaca & Hot Wheels; Minimal keeps legacy builder untouched)
+    const resolvedArchetype = isProStyle ? resolveCarArchetype(setup) : null;
+    if (resolvedArchetype) {
+      const metrics = buildSculptedCar({
+        setup,
+        archetype: resolvedArchetype,
+        graphicStyle: currentGraphicStyle,
+        isSoftwareGl,
+        targetGroup: dynamicBodyGroup,
+        trackGeo: trackBodyGeo,
+        mats: {
+          paintMat,
+          roofContrastMat,
+          liveryAccentMat,
+          darkCarbonMat,
+          claddingMat,
+          alloyMat,
+          glassMat,
+          sideGlassMat,
+          headlightMat,
+          brakeLightMaterial,
+          amberMarkerMat,
+          exhaustMat: chromeMat,
+        },
+        wheelR,
+        wheelW,
+        widthOffset: currentWidthOffset,
+        trackW,
+        wb,
+        frontAxleZ,
+        rearAxleZ,
+        axleSlots: slotPositions.map((p) => ({
+          id: p.slot.id,
+          isFront: p.slot.isFront,
+          isLeft: p.slot.isLeft,
+          z: p.z,
+        })),
+        wheelHubLocalY,
+        groundLocalY,
+        heightRel,
+      });
+
+      if (metrics) {
+        // Sync windshield wipers (hidden on open-wheel formula cars)
+        const showWipers = metrics.hasWindshieldWipers !== false;
+        wiperFrameGroup.visible = showWipers;
+        if (showWipers) {
+          const wsLen = Math.hypot(
+            metrics.roofFrontZ - metrics.cowlZ,
+            metrics.cabinTopY - metrics.baseWindshieldY
+          );
+          const wsMidY = (metrics.baseWindshieldY + metrics.cabinTopY) * 0.5 - 0.01;
+          const wsMidZ = (metrics.cowlZ + metrics.roofFrontZ) * 0.5 + 0.01;
+          const wsSlopeAngle = Math.atan2(
+            metrics.roofFrontZ - metrics.cowlZ,
+            Math.max(0.08, metrics.cabinTopY - metrics.baseWindshieldY)
+          );
+          wiperFrameGroup.position.set(0, wsMidY, wsMidZ);
+          wiperFrameGroup.rotation.x = wsSlopeAngle;
+          wiperFrameGroup.scale.set(metrics.windshieldWidth / 1.34, wsLen / 0.84, 1);
+        }
+
+        // Sync headlight spots, ground beams & additive glow sprites
+        hlGlowL.position.copy(metrics.hlLeftPos);
+        hlGlowR.position.copy(metrics.hlRightPos);
+        tlGlowL.position.copy(metrics.tlLeftPos);
+        tlGlowR.position.copy(metrics.tlRightPos);
+
+        const hlZ = metrics.hlLeftPos.z + 0.08;
+        const hlY = metrics.hlLeftPos.y;
+        const hlOffsetX = Math.abs(metrics.hlLeftPos.x);
+        headlightSpot.position.set(0, hlY + 0.20, hlZ);
+        headlightTarget.position.set(0, groundLocalY + 0.05, hlZ - 48);
+        headlightWideSpot.position.set(0, hlY + 0.16, hlZ + 0.05);
+        headlightWideTarget.position.set(0, groundLocalY - 0.15, hlZ - 18);
+        beamL.position.set(-hlOffsetX * 1.15, groundLocalY + 0.06, hlZ - 26.5);
+        beamR.position.set(hlOffsetX * 1.15, groundLocalY + 0.06, hlZ - 26.5);
+        beamWide.position.set(0, groundLocalY + 0.055, hlZ - 14);
+
+        // Hide sculpted interior seats, open-cockpit driver helmets & modern Halo inside cockpit view
+        dynamicBodyGroup.traverse((obj) => {
+          if (obj.userData && obj.userData.hideInCockpit) {
+            obj.visible = !isCockpitMode;
+            f1HaloCenterMeshes.push(obj);
+          }
+        });
+
+        // Sync driver eye & dash to exact sculpted cabin metrics (always clears hood, seats & roof header)
+        const driverX = metrics.isCenterSeat ? 0 : -Math.min(0.36, metrics.cabinW * 0.20);
+        const minAnchorBehindCowl = metrics.hasHood ? 0.50 : 0.64;
+        const defaultCockpitZ = Math.min(
+          metrics.cowlZ + Math.max(minAnchorBehindCowl, shape.cabinLengthM * 0.48),
+          Math.max(metrics.cowlZ + minAnchorBehindCowl, metrics.roofFrontZ + 0.16)
+        );
+        const cockpitAnchorZ = metrics.cockpitAnchorZOverride ?? defaultCockpitZ;
+        const eyeMaxClearY = metrics.cabinTopY - 0.15;
+        const eyeIdealY = metrics.baseWindshieldY + metrics.windshieldHeight * 0.56;
+        const eyeY =
+          metrics.cockpitEyeYOverride ??
+          Math.max(metrics.baseWindshieldY + 0.20, Math.min(eyeMaxClearY, eyeIdealY));
+
+        dashBase.scale.set(Math.max(0.70, Math.min(1.35, metrics.cabinW / 1.5)), 1, 1);
+        dashBase.position.x = -driverX;
+        cockpitCameraAnchor.position.set(driverX, eyeY, cockpitAnchorZ);
+
+        // Scale Ground Contact Shadow footprint to vehicle size
+        contactShadowMesh.scale.set(
+          Math.max(0.85, metrics.sillW / 1.78),
+          Math.max(0.85, metrics.totalBodyLen / 4.25),
+          1
+        );
+        return;
+      }
+    }
+    wiperFrameGroup.visible = true;
 
     if (isFormula) {
       // --- Dedicated Open-Wheel Formula 1 Silhouette ---
@@ -1213,6 +1423,11 @@ export function buildVehicleVisualRig(
       rainLed.position.set(0, floorY + 0.14, f1RearEndZ + 0.02);
       dynamicBodyGroup.add(rainLed);
 
+      hlGlowL.visible = false;
+      hlGlowR.visible = false;
+      tlGlowL.position.set(0, floorY + 0.14, f1RearEndZ + 0.08);
+      tlGlowR.position.set(0, floorY + 0.14, f1RearEndZ + 0.08);
+
       headlightSpot.position.set(0, floorY + 0.36, f1NoseZ);
       headlightTarget.position.set(0, groundLocalY + 0.05, f1NoseZ - 48);
       headlightWideSpot.position.set(0, floorY + 0.32, f1NoseZ + 0.05);
@@ -1290,7 +1505,7 @@ export function buildVehicleVisualRig(
     const frontApronLen = frontApronEndZ - frontApronStartZ;
     if (frontApronLen > 0.08) {
       const frontApronMesh = new THREE.Mesh(
-        trackBodyGeo(new THREE.BoxGeometry(sillW, Math.max(0.16, beltY - sillBottomY - 0.02), frontApronLen)),
+        makeBodyBox(sillW, Math.max(0.16, beltY - sillBottomY - 0.02), frontApronLen, 0.065),
         paintMat
       );
       frontApronMesh.position.set(
@@ -1308,7 +1523,7 @@ export function buildVehicleVisualRig(
     const centerSillLen = centerSillEndZ - centerSillStartZ;
     if (centerSillLen > 0.14) {
       const centerSillMesh = new THREE.Mesh(
-        trackBodyGeo(new THREE.BoxGeometry(sillW, Math.max(0.18, beltY - sillBottomY - 0.02), centerSillLen)),
+        makeBodyBox(sillW, Math.max(0.18, beltY - sillBottomY - 0.02), centerSillLen, 0.06),
         paintMat
       );
       centerSillMesh.position.set(
@@ -1326,7 +1541,7 @@ export function buildVehicleVisualRig(
     const rearApronLen = rearApronEndZ - rearApronStartZ;
     if (rearApronLen > 0.08) {
       const rearApronMesh = new THREE.Mesh(
-        trackBodyGeo(new THREE.BoxGeometry(sillW, Math.max(0.16, beltY - sillBottomY - 0.02), rearApronLen)),
+        makeBodyBox(sillW, Math.max(0.16, beltY - sillBottomY - 0.02), rearApronLen, 0.065),
         paintMat
       );
       rearApronMesh.position.set(
@@ -1343,7 +1558,7 @@ export function buildVehicleVisualRig(
     const shoulderBottomY = Math.min(beltY - 0.08, wheelClearTopY);
     const shoulderH = Math.max(0.08, beltY - shoulderBottomY);
     const shoulderMesh = new THREE.Mesh(
-      trackBodyGeo(new THREE.BoxGeometry(sillW, shoulderH, totalBodyLen * 0.96)),
+      makeBodyBox(sillW, shoulderH, totalBodyLen * 0.96, 0.055),
       paintMat
     );
     shoulderMesh.position.set(0, shoulderBottomY + shoulderH * 0.5, bodyMidZ);
@@ -1355,7 +1570,7 @@ export function buildVehicleVisualRig(
     const frontFaceW = hasHood ? hoodW : cabinW;
     const bumperH = Math.max(0.18, Math.min(0.28, (beltY - sillBottomY) * 0.55));
     const frontBumperMesh = new THREE.Mesh(
-      trackBodyGeo(new THREE.BoxGeometry(frontFaceW * 1.01, bumperH, 0.24)),
+      makeBodyBox(frontFaceW * 1.01, bumperH, 0.24, 0.055),
       paintMat
     );
     frontBumperMesh.position.set(0, sillBottomY + bumperH * 0.5 + 0.06, frontMostZ + 0.11);
@@ -1378,13 +1593,14 @@ export function buildVehicleVisualRig(
       hoodShape.lineTo(cowlZ, beltY - 0.04);
       hoodShape.closePath();
 
+      const isRounded = currentGraphicStyle !== 'minimal_classic';
       const hoodGeo = trackBodyGeo(
         new THREE.ExtrudeGeometry(hoodShape, {
           depth: hoodW * 0.92,
           bevelEnabled: true,
-          bevelThickness: 0.025,
-          bevelSize: 0.025,
-          bevelSegments: 2,
+          bevelThickness: isRounded ? 0.042 : 0.025,
+          bevelSize: isRounded ? 0.042 : 0.025,
+          bevelSegments: isRounded ? 3 : 2,
         })
       );
       hoodGeo.rotateY(-Math.PI / 2);
@@ -1409,7 +1625,7 @@ export function buildVehicleVisualRig(
     const roofMidZ = (roofFrontZ + roofRearZ) * 0.5;
 
     const roofMesh = new THREE.Mesh(
-      trackBodyGeo(new THREE.BoxGeometry(roofHalfW * 2 + 0.08, 0.06, roofLen)),
+      makeBodyBox(roofHalfW * 2 + 0.08, 0.075, roofLen, 0.032),
       isProStyle ? roofContrastMat : paintMat
     );
     roofMesh.position.set(0, cabinTopY, roofMidZ);
@@ -1427,7 +1643,7 @@ export function buildVehicleVisualRig(
     const waistBottomY = beltY - 0.02;
     const waistTopY = Math.max(beltY + (hasHood ? 0.10 : Math.max(0.14, windshieldHeight * 0.22)), baseWindshieldY);
     const waistH = Math.max(0.10, waistTopY - waistBottomY);
-    const doorWallGeo = trackBodyGeo(new THREE.BoxGeometry(0.12, waistH, shape.cabinLengthM));
+    const doorWallGeo = makeBodyBox(0.13, waistH, shape.cabinLengthM, 0.038);
     const doorWallL = new THREE.Mesh(doorWallGeo, paintMat);
     doorWallL.position.set(-(cabinW * 0.5 - 0.06), waistBottomY + waistH * 0.5, cowlZ + shape.cabinLengthM * 0.5);
     doorWallL.castShadow = !isSoftwareGl;
@@ -1438,7 +1654,7 @@ export function buildVehicleVisualRig(
     dynamicBodyGroup.add(doorWallR);
     if (!hasHood) {
       const frontWaistMesh = new THREE.Mesh(
-        trackBodyGeo(new THREE.BoxGeometry(cabinW, waistH, 0.12)),
+        makeBodyBox(cabinW, waistH, 0.13, 0.042),
         paintMat
       );
       frontWaistMesh.position.set(0, waistBottomY + waistH * 0.5, cowlZ + 0.06);
@@ -1572,10 +1788,10 @@ export function buildVehicleVisualRig(
       dynamicBodyGroup.add(rearGlass);
     }
 
-    // Side Mirrors (stalked + body-colored aero caps in Motorsport Pro)
+    // Side Mirrors (stalked + body-colored aero caps in Plastica Opaca / Hot Wheels)
     if (isProStyle) {
       const stalkGeo = trackBodyGeo(new THREE.BoxGeometry(0.11, 0.032, 0.04));
-      const capGeo = trackBodyGeo(new THREE.BoxGeometry(0.16, 0.082, 0.11));
+      const capGeo = makeBodyBox(0.16, 0.082, 0.11, 0.028);
       const mirrorEdgeGeo = trackBodyGeo(new THREE.BoxGeometry(0.14, 0.068, 0.025));
 
       for (const sideSign of [-1, 1] as const) {
@@ -1614,7 +1830,7 @@ export function buildVehicleVisualRig(
     const rearDeckStartY = Math.max(sillBottomY + 0.16, wheelClearTopY - 0.04);
     const rearBoxH = Math.max(0.16, rearTopY - rearDeckStartY);
     const rearBoxMesh = new THREE.Mesh(
-      trackBodyGeo(new THREE.BoxGeometry(rearW, rearBoxH, rearLenActual)),
+      makeBodyBox(rearW, rearBoxH, rearLenActual, 0.068),
       paintMat
     );
     rearBoxMesh.position.set(
@@ -1627,7 +1843,7 @@ export function buildVehicleVisualRig(
     dynamicBodyGroup.add(rearBoxMesh);
 
     const rearBumperMesh = new THREE.Mesh(
-      trackBodyGeo(new THREE.BoxGeometry(rearW * 0.99, 0.22, 0.24)),
+      makeBodyBox(rearW * 0.99, 0.22, 0.24, 0.055),
       darkCarbonMat
     );
     rearBumperMesh.position.set(0, sillBottomY + 0.17, rearEndZ - 0.09);
@@ -1638,7 +1854,7 @@ export function buildVehicleVisualRig(
     const hlZ = frontMostZ - 0.02;
     const hlOffsetX = frontFaceW * 0.35;
     const hlW = Math.min(0.34, frontFaceW * 0.20);
-    const hlHousingGeo = trackBodyGeo(new THREE.BoxGeometry(hlW + 0.045, 0.12, 0.06));
+    const hlHousingGeo = makeBodyBox(hlW + 0.045, 0.12, 0.06, 0.02);
     const hlBezelL = new THREE.Mesh(hlHousingGeo, darkCarbonMat);
     hlBezelL.position.set(-hlOffsetX, hlY, hlZ + 0.015);
     dynamicBodyGroup.add(hlBezelL);
@@ -1660,6 +1876,9 @@ export function buildVehicleVisualRig(
     hlMeshR.position.set(hlOffsetX, hlY, hlZ);
     dynamicBodyGroup.add(hlMeshR);
 
+    hlGlowL.position.set(-hlOffsetX, hlY, hlZ - 0.08);
+    hlGlowR.position.set(hlOffsetX, hlY, hlZ - 0.08);
+
     headlightSpot.position.set(0, hlY + 0.20, hlZ);
     headlightTarget.position.set(0, groundLocalY + 0.05, hlZ - 48);
     headlightWideSpot.position.set(0, hlY + 0.16, hlZ + 0.05);
@@ -1672,7 +1891,7 @@ export function buildVehicleVisualRig(
     const tlZ = rearEndZ + 0.02;
     const tlOffsetX = rearW * 0.34;
     const tlW = Math.min(0.42, rearW * 0.24);
-    const tlBezelGeo = trackBodyGeo(new THREE.BoxGeometry(tlW + 0.04, 0.115, 0.05));
+    const tlBezelGeo = makeBodyBox(tlW + 0.04, 0.115, 0.05, 0.02);
     const tlBezelL = new THREE.Mesh(tlBezelGeo, darkCarbonMat);
     tlBezelL.position.set(-tlOffsetX, tlY, tlZ - 0.015);
     dynamicBodyGroup.add(tlBezelL);
@@ -1693,6 +1912,9 @@ export function buildVehicleVisualRig(
     );
     tlMeshR.position.set(tlOffsetX, tlY, tlZ);
     dynamicBodyGroup.add(tlMeshR);
+
+    tlGlowL.position.set(-tlOffsetX, tlY, tlZ + 0.08);
+    tlGlowR.position.set(tlOffsetX, tlY, tlZ + 0.08);
 
     // Central high-mounted 3rd brake light strip
     const chmsl = new THREE.Mesh(
@@ -2128,7 +2350,11 @@ export function buildVehicleVisualRig(
     paintMat.color.set(paintHex);
     const paintCol = paintMat.color;
     const luminance = 0.2126 * paintCol.r + 0.7152 * paintCol.g + 0.0722 * paintCol.b;
-    roofContrastMat.color.setHex(luminance < 0.14 ? 0xe2e8f0 : 0x181e29);
+    if (currentGraphicStyle === 'motorsport_pro') {
+      roofContrastMat.color.copy(paintCol);
+    } else {
+      roofContrastMat.color.setHex(luminance < 0.14 ? 0xe2e8f0 : 0x181e29);
+    }
     liveryAccentMat.color.setHex(luminance > 0.58 ? 0x0f172a : 0xf8fafc);
 
     if (setup.engineType !== currentFaceEngineType) {
@@ -2153,17 +2379,17 @@ export function buildVehicleVisualRig(
       tireMat.roughness = 0.90;
     } else {
       tireMat.color.setHex(
-        currentGraphicStyle === 'argilla'
-          ? 0x262422
+        currentGraphicStyle === 'hot_wheels'
+          ? 0x15171a
           : currentGraphicStyle === 'motorsport_pro'
-          ? 0x1e2126
+          ? 0x1a1c20
           : 0x17191e
       );
       tireMat.roughness =
-        currentGraphicStyle === 'argilla'
-          ? 0.96
+        currentGraphicStyle === 'hot_wheels'
+          ? 0.90
           : currentGraphicStyle === 'motorsport_pro'
-          ? 0.94
+          ? 0.90
           : 0.84;
     }
 
@@ -2174,66 +2400,176 @@ export function buildVehicleVisualRig(
     }
   }
 
+  function refreshGlowSprites(): void {
+    const isHotWheels = currentGraphicStyle === 'hot_wheels';
+    const nf = lastNightFactor;
+    const showHl = (isHotWheels && lastHeadlightsOn) || lastHeadlightsOn || nf > 0.25;
+    const hlOpacity = isHotWheels
+      ? Math.max(0.55, 0.45 + nf * 0.45)
+      : lastHeadlightsOn
+      ? 0.14 + nf * 0.36
+      : 0.0;
+    hlGlowMat.opacity = isHotWheels ? Math.max(0.58, hlOpacity) : showHl ? hlOpacity : 0.0;
+    hlGlowL.visible = hlGlowMat.opacity > 0.04;
+    hlGlowR.visible = hlGlowMat.opacity > 0.04;
+
+    const tlOpacity = isHotWheels
+      ? lastIsBraking
+        ? 0.92
+        : 0.42 + nf * 0.28
+      : lastIsBraking
+      ? 0.36 + nf * 0.28
+      : nf * 0.24;
+    tlGlowMat.opacity = tlOpacity;
+    tlGlowL.visible = tlOpacity > 0.04;
+    tlGlowR.visible = tlOpacity > 0.04;
+  }
+
+  function syncGlassAndCockpitForView(): void {
+    const isPlastica = currentGraphicStyle === 'motorsport_pro';
+    const isHotWheels = currentGraphicStyle === 'hot_wheels';
+    if (isCockpitMode) {
+      // Crystal clear interior windshield so cockpit view is bright & crisp across all styles!
+      glassMat.color.setHex(0xe8f2ff);
+      glassMat.metalness = 0.0;
+      glassMat.roughness = 0.04;
+      glassMat.clearcoat = 0.0;
+      glassMat.clearcoatRoughness = 0.1;
+      glassMat.opacity = 0.06;
+      glassMat.envMapIntensity = 0.04;
+
+      sideGlassMat.color.setHex(0xa8bdd4);
+      sideGlassMat.metalness = 0.02;
+      sideGlassMat.roughness = 0.14;
+      sideGlassMat.clearcoat = 0.0;
+      sideGlassMat.opacity = 0.18;
+      sideGlassMat.envMapIntensity = 0.10;
+
+      cockpitFillLight.intensity = 0.85 + lastNightFactor * 0.50;
+    } else if (isHotWheels) {
+      glassMat.color.setHex(0x182534);
+      glassMat.metalness = 0.65;
+      glassMat.roughness = 0.04;
+      glassMat.clearcoat = 1.0;
+      glassMat.clearcoatRoughness = 0.02;
+      glassMat.opacity = 0.82;
+      glassMat.envMapIntensity = 1.80;
+
+      sideGlassMat.color.setHex(0x14202e);
+      sideGlassMat.metalness = 0.65;
+      sideGlassMat.roughness = 0.04;
+      sideGlassMat.clearcoat = 1.0;
+      sideGlassMat.clearcoatRoughness = 0.02;
+      sideGlassMat.opacity = 0.86;
+      sideGlassMat.envMapIntensity = 1.80;
+
+      cockpitFillLight.intensity = 0.0;
+    } else if (isPlastica) {
+      glassMat.color.setHex(0x2d3a47);
+      glassMat.metalness = 0.05;
+      glassMat.roughness = 0.42;
+      glassMat.clearcoat = 0.0;
+      glassMat.clearcoatRoughness = 0.5;
+      glassMat.opacity = 0.64;
+      glassMat.envMapIntensity = 0.25;
+
+      sideGlassMat.color.setHex(0x24303c);
+      sideGlassMat.metalness = 0.05;
+      sideGlassMat.roughness = 0.42;
+      sideGlassMat.clearcoat = 0.0;
+      sideGlassMat.clearcoatRoughness = 0.5;
+      sideGlassMat.opacity = 0.68;
+      sideGlassMat.envMapIntensity = 0.25;
+
+      cockpitFillLight.intensity = 0.0;
+    } else {
+      glassMat.color.setHex(0x94c2e6);
+      glassMat.metalness = 0.12;
+      glassMat.roughness = 0.06;
+      glassMat.clearcoat = 0.0;
+      glassMat.opacity = 0.17;
+      glassMat.envMapIntensity = 1.0;
+
+      sideGlassMat.color.setHex(0x1e293b);
+      sideGlassMat.metalness = 0.18;
+      sideGlassMat.roughness = 0.08;
+      sideGlassMat.clearcoat = 0.0;
+      sideGlassMat.opacity = 0.40;
+      sideGlassMat.envMapIntensity = 1.0;
+
+      cockpitFillLight.intensity = 0.0;
+    }
+    glassMat.needsUpdate = true;
+    sideGlassMat.needsUpdate = true;
+  }
+
   function setGraphicStyle(style: GraphicStyle): void {
     if (currentGraphicStyle === style) return;
     currentGraphicStyle = style;
-    const isPastello = style === 'motorsport_pro';
-    const isArgilla = style === 'argilla';
-    if (isArgilla) {
-      // Velvety ultra-matte painted-model clay finish (zero fake glossy reflections)
-      paintMat.metalness = 0.02;
-      paintMat.roughness = 0.86;
-      paintMat.clearcoat = 0.0;
-      paintMat.clearcoatRoughness = 1.0;
-      paintMat.flatShading = true;
-      paintMat.needsUpdate = true;
-
-      roofContrastMat.metalness = 0.02;
-      roofContrastMat.roughness = 0.88;
-      roofContrastMat.clearcoat = 0.0;
-      roofContrastMat.clearcoatRoughness = 1.0;
-      roofContrastMat.flatShading = true;
-      roofContrastMat.needsUpdate = true;
-
-      glassMat.color.setHex(0x5d7487);
-      glassMat.roughness = 0.55;
-      glassMat.opacity = 0.34;
-      sideGlassMat.color.setHex(0x2d3a46);
-      sideGlassMat.roughness = 0.55;
-      sideGlassMat.opacity = 0.62;
-      alloyMat.metalness = 0.08;
-      alloyMat.roughness = 0.72;
-      shadowMat.opacity = 0.72;
-    } else if (isPastello) {
-      paintMat.metalness = 0.08;
-      paintMat.roughness = 0.62;
-      paintMat.clearcoat = 0.08;
-      paintMat.clearcoatRoughness = 0.65;
+    const isPlastica = style === 'motorsport_pro';
+    const isHotWheels = style === 'hot_wheels';
+    if (isHotWheels) {
+      // Glossy metallic die-cast scale model (Hot Wheels!)
+      paintMat.metalness = 0.42;
+      paintMat.roughness = 0.12;
+      paintMat.clearcoat = 1.0;
+      paintMat.clearcoatRoughness = 0.05;
+      paintMat.envMapIntensity = 1.65;
       paintMat.flatShading = false;
       paintMat.needsUpdate = true;
 
-      roofContrastMat.metalness = 0.06;
-      roofContrastMat.roughness = 0.68;
-      roofContrastMat.clearcoat = 0.05;
-      roofContrastMat.clearcoatRoughness = 0.72;
+      const hwLum =
+        0.2126 * paintMat.color.r + 0.7152 * paintMat.color.g + 0.0722 * paintMat.color.b;
+      roofContrastMat.color.setHex(hwLum < 0.14 ? 0xe2e8f0 : 0x1d2636);
+      roofContrastMat.metalness = 0.35;
+      roofContrastMat.roughness = 0.16;
+      roofContrastMat.clearcoat = 1.0;
+      roofContrastMat.clearcoatRoughness = 0.07;
+      roofContrastMat.envMapIntensity = 1.55;
       roofContrastMat.flatShading = false;
       roofContrastMat.needsUpdate = true;
 
-      glassMat.color.setHex(0x4b6882);
-      glassMat.roughness = 0.16;
-      glassMat.opacity = 0.28;
-      sideGlassMat.color.setHex(0x16202c);
-      sideGlassMat.roughness = 0.14;
-      sideGlassMat.opacity = 0.56;
-      alloyMat.metalness = 0.56;
-      alloyMat.roughness = 0.36;
-      shadowMat.opacity = 0.80;
+      darkCarbonMat.envMapIntensity = 0.65;
+
+      // Mirror chrome rims
+      alloyMat.color.setHex(0xf1f5f9);
+      alloyMat.metalness = 0.96;
+      alloyMat.roughness = 0.08;
+      alloyMat.envMapIntensity = 1.80;
+      shadowMat.opacity = 0.62;
+    } else if (isPlastica) {
+      // Molded satin ABS plastic (zero mirror glare!)
+      paintMat.metalness = 0.0;
+      paintMat.roughness = 0.54;
+      paintMat.clearcoat = 0.14;
+      paintMat.clearcoatRoughness = 0.58;
+      paintMat.envMapIntensity = 0.25;
+      paintMat.flatShading = false;
+      paintMat.needsUpdate = true;
+
+      roofContrastMat.color.copy(paintMat.color);
+      roofContrastMat.metalness = 0.0;
+      roofContrastMat.roughness = 0.54;
+      roofContrastMat.clearcoat = 0.14;
+      roofContrastMat.clearcoatRoughness = 0.58;
+      roofContrastMat.envMapIntensity = 0.25;
+      roofContrastMat.flatShading = false;
+      roofContrastMat.needsUpdate = true;
+
+      darkCarbonMat.envMapIntensity = 0.28;
+
+      alloyMat.color.setHex(0xd0d6de);
+      alloyMat.metalness = 0.15;
+      alloyMat.roughness = 0.52;
+      alloyMat.envMapIntensity = 0.30;
+      shadowMat.opacity = 0.56;
     } else {
-      // Minimal Classic backup materials (preserved)
+      // Minimal Classic backup materials (preserved untouched)
       paintMat.metalness = 0.52;
       paintMat.roughness = 0.25;
       paintMat.clearcoat = isSoftwareGl ? 0.15 : 0.65;
       paintMat.clearcoatRoughness = 0.14;
+      paintMat.envMapIntensity = 1.0;
       paintMat.flatShading = false;
       paintMat.needsUpdate = true;
 
@@ -2241,20 +2577,21 @@ export function buildVehicleVisualRig(
       roofContrastMat.roughness = 0.42;
       roofContrastMat.clearcoat = isSoftwareGl ? 0.15 : 0.65;
       roofContrastMat.clearcoatRoughness = 0.22;
+      roofContrastMat.envMapIntensity = 1.0;
       roofContrastMat.flatShading = false;
       roofContrastMat.needsUpdate = true;
 
-      glassMat.color.setHex(0x94c2e6);
-      glassMat.roughness = 0.06;
-      glassMat.opacity = 0.17;
-      sideGlassMat.color.setHex(0x1e293b);
-      sideGlassMat.roughness = 0.08;
-      sideGlassMat.opacity = 0.40;
+      darkCarbonMat.envMapIntensity = 1.0;
+
+      alloyMat.color.setHex(0xc8cfd8);
       alloyMat.metalness = 0.88;
       alloyMat.roughness = 0.20;
-      shadowMat.opacity = 0.62;
+      alloyMat.envMapIntensity = 1.0;
+      shadowMat.opacity = 0.58;
     }
+    syncGlassAndCockpitForView();
     applySetup(lastAppliedSetup);
+    refreshGlowSprites();
   }
 
   applySetup(DEFAULT_VEHICLE_SETUP);
@@ -2733,7 +3070,16 @@ export function buildVehicleVisualRig(
       }
     }
 
-    brakeLightMaterial.emissiveIntensity = isBraking ? 3.2 : 0.35;
+    lastIsBraking = isBraking;
+    brakeLightMaterial.emissiveIntensity =
+      currentGraphicStyle === 'hot_wheels'
+        ? isBraking
+          ? 4.4
+          : 1.45
+        : isBraking
+        ? 3.2
+        : 0.35;
+    refreshGlowSprites();
 
     _yawQuat.setFromAxisAngle(_upAxis, telemetry.yawRad);
     const rWheel = telemetry.wheelRadiusM || currentWheelRadius || 0.34;
@@ -2833,7 +3179,20 @@ export function buildVehicleVisualRig(
     nightFactor = 0
   ): void {
     const nf = Math.max(0, Math.min(1, nightFactor));
-    headlightMat.emissiveIntensity = headlightsOn ? 3.4 + nf * 2.2 : 0.35;
+    lastHeadlightsOn = headlightsOn;
+    lastNightFactor = nf;
+    const isHW = currentGraphicStyle === 'hot_wheels';
+    headlightMat.emissiveIntensity = isHW
+      ? headlightsOn
+        ? 4.2 + nf * 2.2
+        : 2.0
+      : headlightsOn
+      ? 3.4 + nf * 2.2
+      : 0.35;
+    refreshGlowSprites();
+    if (isCockpitMode) {
+      cockpitFillLight.intensity = 0.85 + nf * 0.50;
+    }
     headlightSpot.intensity = headlightsOn ? 30 + nf * 82 : 0;
     headlightSpot.distance = 105 + nf * 40;
     headlightWideSpot.intensity = headlightsOn ? 20 + nf * 52 : 0;
@@ -2973,6 +3332,7 @@ export function buildVehicleVisualRig(
       for (const m of f1HaloCenterMeshes) {
         m.visible = !isCockpit;
       }
+      syncGlassAndCockpitForView();
     },
     setGraphicStyle,
     applySetup,

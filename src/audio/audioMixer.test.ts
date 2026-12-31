@@ -180,13 +180,23 @@ test('computeTireAcousticMix separates front darker scrub vs rear brighter howl 
   assert.ok(overMix.rear.freqB > underMix.front.freqB);
 });
 
-test('computeTireAcousticMix differentiates all 5 surfaces including mud suction level 3', () => {
+test('computeTireAcousticMix differentiates all 6 surfaces including gravel crunch and mud suction level 3', () => {
   const wet = makeTelemetryStub({ speedKmh: 100 });
   for (const w of wet.allWheels) w.surfaceType = 'wet_asphalt';
   wet.wheels.FL.aquaplaningLoss = 0.45;
   const wetMix = computeTireAcousticMix(wet);
   assert.ok(wetMix.wetSprayGain > 0.1);
   assert.equal(wetMix.gravelGain, 0);
+
+  const gravel = makeTelemetryStub({ speedKmh: 65 });
+  for (const w of gravel.allWheels) {
+    w.surfaceType = 'gravel';
+    w.surfaceLevel = 3;
+    w.utilization = 0.85;
+  }
+  const gravelMix = computeTireAcousticMix(gravel);
+  assert.ok(gravelMix.gravelGain > 0.12);
+  assert.equal(gravelMix.mudSquelchGain, 0);
 
   const mud = makeTelemetryStub({ speedKmh: 65 });
   for (const w of mud.allWheels) {
@@ -196,6 +206,8 @@ test('computeTireAcousticMix differentiates all 5 surfaces including mud suction
   }
   const mudMix = computeTireAcousticMix(mud);
   assert.ok(mudMix.gravelGain > 0);
+  assert.ok(gravelMix.gravelGain > mudMix.gravelGain);
+  assert.ok(gravelMix.gravelFreq > mudMix.gravelFreq + 200);
   assert.ok(mudMix.mudSquelchGain > 0.1);
 
   const snow = makeTelemetryStub({ speedKmh: 60 });

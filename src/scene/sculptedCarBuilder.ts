@@ -426,7 +426,7 @@ function buildSculptedRoofShell(
 }
 
 /**
- * Adds a smooth rounded pillar beam between two 3D points.
+ * Adds a crisp chamfered automotive pillar beam between two 3D points (no cylindrical sausage rounding).
  */
 function addBeamBetween(
   group: THREE.Group,
@@ -441,7 +441,8 @@ function addBeamBetween(
   const dir = new THREE.Vector3().subVectors(p2, p1);
   const len = Math.max(0.03, dir.length());
   dir.normalize();
-  const geo = trackGeo(new RoundedBoxGeometry(width, len, depth, 2, Math.min(width, depth) * 0.28));
+  const bevel = Math.min(width, depth) * 0.11;
+  const geo = trackGeo(new RoundedBoxGeometry(width, len, depth, 1, bevel));
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.addVectors(p1, p2).multiplyScalar(0.5);
   mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
@@ -450,8 +451,8 @@ function addBeamBetween(
 }
 
 /**
- * Builds a solid sculpted trapezoidal C-pillar sail bridging beltline to roof with real tumblehome.
- * Eliminates the skinny "roll-cage stick" look on hatchbacks, coupés, SUVs, and classic bubbles.
+ * Builds a crisp flat-faceted trapezoidal C-pillar sail bridging beltline to roof with real tumblehome.
+ * Uses split (non-indexed) face normals so flat sheet-metal edges never shade like a round sausage tube.
  */
 function buildSideSailPanel(
   trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
@@ -492,11 +493,13 @@ function buildSideSailPanel(
           3, 6, 7, 3, 2, 6, // top edge
           0, 5, 1, 0, 4, 5, // bottom edge
         ];
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  return trackGeo(geo);
+  const indexed = new THREE.BufferGeometry();
+  indexed.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  indexed.setIndex(idx);
+  const flatGeo = indexed.toNonIndexed();
+  indexed.dispose();
+  flatGeo.computeVertexNormals();
+  return trackGeo(flatGeo);
 }
 
 /**
@@ -564,9 +567,17 @@ function buildArchFlareGeo(
   return trackGeo(geo);
 }
 
+/** Shared ultra-matte rubberized dark wheel-well liner material (zero plastic glare!). */
+const WHEEL_WELL_LINER_MAT = new THREE.MeshStandardMaterial({
+  color: 0x0e1116,
+  metalness: 0.0,
+  roughness: 0.98,
+  envMapIntensity: 0.05,
+});
+
 /**
  * Adds cleanly oriented upper semicircle wheel-well arch drums + flat-stamped eyebrow flares.
- * Guaranteed zero downward-hanging flaps!
+ * Guarantees crisp tire clearance, matte inner liners, and seamless flank bridging even on wide-track customs.
  */
 function addWheelArches(
   ctx: SculptedCarBuildContext,
@@ -575,25 +586,29 @@ function addWheelArches(
   archMat: THREE.Material,
   flareHeight: number,
   flareDepth: number,
-  useRuggedCladding: boolean
+  useRuggedCladding: boolean,
+  maxArchTopY?: number
 ): void {
   const { targetGroup, trackGeo, mats, wheelR, wheelW, widthOffset, trackW, axleSlots, wheelHubLocalY } = ctx;
-  const wellRadius = wheelR * 1.095;
-  const wellDepth = wheelW + 0.10;
+  const rawWellRadius = wheelR * (useRuggedCladding ? 1.21 : 1.17);
+  const archCenterY = Math.max(sillBottomY + 0.004, wheelHubLocalY);
+  const clampedMaxRadius =
+    maxArchTopY !== undefined
+      ? Math.max(wheelR * 1.07, maxArchTopY - archCenterY - flareHeight * 0.4)
+      : rawWellRadius;
+  const wellRadius = Math.min(rawWellRadius, clampedMaxRadius);
 
-  // Build dark upper-half wheel-well arch liner directly in vehicle coords (Y >= 0 ONLY!)
-  const archSegs = 20;
+  // Build dark upper-half wheel-well arch liner with unit X depth [-0.5 .. +0.5] so we scale it exact per slot
+  const archSegs = 24;
   const wellPos: number[] = [];
   const wellIdx: number[] = [];
-  const halfD = wellDepth * 0.5;
   for (let i = 0; i <= archSegs; i++) {
     const a = (i / archSegs) * Math.PI;
     const y = Math.sin(a) * wellRadius;
     const z = Math.cos(a) * wellRadius;
-    wellPos.push(-halfD, y, z, halfD, y, z);
+    wellPos.push(-0.5, y, z, 0.5, y, z);
     if (i < archSegs) {
       const k = i * 2;
-      // Double-sided dark liner faces inward toward the tire cleanly
       wellIdx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
       wellIdx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
     }
@@ -620,33 +635,46 @@ function addWheelArches(
   backDiscGeo.computeVertexNormals();
   trackGeo(backDiscGeo);
 
-  // Sleek flat-extruded crescent eyebrow flare
+  // Determine exact outer fender edge & effective depth so flare ALWAYS bridges cleanly into the body flank
+  const absWheelCenterX = trackW * 0.5 + widthOffset;
+  const absWheelOuterX = absWheelCenterX + wheelW * 0.5;
+  const targetOuterX = Math.max(bodyHalfW + 0.020, absWheelOuterX + 0.016);
+  const bodyAnchorX = Math.min(bodyHalfW * 0.90, absWheelOuterX - wheelW * 0.65);
+  const effectiveFlareDepth = Math.max(
+    flareDepth,
+    Math.min(0.16, targetOuterX - bodyAnchorX + 0.012)
+  );
+  const innerBackingX = Math.max(
+    0.20,
+    Math.min(bodyHalfW * 0.64, absWheelCenterX - wheelW * 0.52 - 0.025)
+  );
+  const linerOuterX = targetOuterX - 0.008;
+  const linerSpanX = Math.max(wheelW + 0.02, linerOuterX - innerBackingX);
+  const linerCenterX = (innerBackingX + linerOuterX) * 0.5;
+
+  // Sleek flat-extruded crescent eyebrow flare with generous visible gap around the tire tread
   const flareGeo = buildArchFlareGeo(
     trackGeo,
-    wellRadius - 0.014,
+    wellRadius - 0.004,
     wellRadius + flareHeight,
-    flareDepth,
-    useRuggedCladding ? 0.009 : 0.006
+    effectiveFlareDepth,
+    useRuggedCladding ? 0.008 : 0.005
   );
 
   for (const slot of axleSlots) {
     const sideSign = slot.isLeft ? -1 : 1;
-    const wheelOuterX = sideSign * (trackW * 0.5 + widthOffset + wheelW * 0.5);
-    const wheelCenterX = sideSign * (trackW * 0.5 + widthOffset);
-    const archCenterY = Math.max(sillBottomY + 0.005, wheelHubLocalY);
 
-    const wellMesh = new THREE.Mesh(wellGeo, mats.darkCarbonMat);
-    wellMesh.position.set(wheelCenterX - sideSign * 0.04, archCenterY, slot.z);
+    const wellMesh = new THREE.Mesh(wellGeo, WHEEL_WELL_LINER_MAT);
+    wellMesh.position.set(sideSign * linerCenterX, archCenterY, slot.z);
+    wellMesh.scale.x = linerSpanX;
     targetGroup.add(wellMesh);
 
-    const backMesh = new THREE.Mesh(backDiscGeo, mats.darkCarbonMat);
-    backMesh.position.set(wheelCenterX - sideSign * (wheelW * 0.52 + 0.05), archCenterY, slot.z);
+    const backMesh = new THREE.Mesh(backDiscGeo, WHEEL_WELL_LINER_MAT);
+    backMesh.position.set(sideSign * innerBackingX, archCenterY, slot.z);
     targetGroup.add(backMesh);
 
-    // Seat the flare's OUTER face cleanly flush just past the flank/tire (never ballooning outward!)
-    const halfFlare = flareDepth * 0.5;
-    const targetOuterX = Math.max(Math.abs(wheelOuterX) + 0.008, bodyHalfW + 0.022);
-    const flareX = targetOuterX - halfFlare;
+    // Seat the flare's OUTER face cleanly at targetOuterX, overlapping into the flank with zero gap
+    const flareX = targetOuterX - effectiveFlareDepth * 0.5;
     const lipMesh = new THREE.Mesh(flareGeo, useRuggedCladding ? mats.claddingMat : archMat);
     lipMesh.position.set(sideSign * flareX, archCenterY, slot.z);
     lipMesh.castShadow = !ctx.isSoftwareGl;
@@ -1066,8 +1094,8 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
         ];
 
   const stations: HullStation[] = [];
-  const numStations = 40;
-  const archCutR = wheelR * 1.13;
+  const numStations = 52;
+  const archCutR = wheelR * (spec.isSuvCladding ? 1.23 : 1.19);
 
   for (let i = 0; i <= numStations; i++) {
     const u = i / numStations;
@@ -1084,20 +1112,21 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
     let flare = 0;
     for (const slot of axleSlots) {
       const dist = Math.abs(z - slot.z);
-      if (dist < archCutR * 1.55) {
-        const k = Math.cos((dist / (archCutR * 1.55)) * Math.PI * 0.5);
+      if (dist < archCutR * 1.50) {
+        const k = Math.cos((dist / (archCutR * 1.50)) * Math.PI * 0.5);
         flare = Math.max(flare, spec.fenderFlare * k * k);
       }
     }
 
-    // Wheel-arch lower-sill cutout raised fully over the tire so zero paint clips the rim/rubber!
+    // Wheel-arch lower-sill cutout raised clearly above tire tread so arches show real clearance
     let archLift = 0;
     for (const slot of axleSlots) {
       const dist = Math.abs(z - slot.z);
       if (dist < archCutR) {
         const arc = Math.sqrt(Math.max(0, 1 - (dist / archCutR) ** 2));
-        const rawTargetArchY = wheelHubLocalY + wheelR * 1.07 * arc;
-        const maxSafeArchY = beltY - 0.075;
+        const rawTargetArchY =
+          wheelHubLocalY + wheelR * (spec.isSuvCladding ? 1.18 : 1.14) * arc;
+        const maxSafeArchY = beltY - 0.048;
         const targetArchY = Math.max(sillBottomY, Math.min(maxSafeArchY, rawTargetArchY));
         archLift = Math.max(archLift, targetArchY - sillBottomY);
       }
@@ -1111,8 +1140,8 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
     const yBelt = sampleSmoothProfile(beltKnots, u);
     const wBelt = (bodyHalfW + flare * 0.85) * planF;
     const wMid = (bodyHalfW + flare * 1.02 + 0.012) * planF;
-    // Tuck lower hull width cleanly inside tires near axles to prevent paint clipping tires
-    const wBot = (bodyHalfW * 0.90 + flare * 0.14 - archLift * 0.24) * planF;
+    // Slight clean tuck around axles without caving deeply inward away from the flare
+    const wBot = (bodyHalfW * 0.92 + flare * 0.20 - archLift * 0.08) * planF;
     const hoodCrown =
       u < uCowl
         ? (spec.isClassicRound ? 0.068 : 0.034)
@@ -1185,9 +1214,10 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
     sillBottomY,
     bodyHalfW,
     mats.paintMat,
-    spec.isSuvCladding ? 0.036 : spec.isGtAero ? 0.030 : 0.022,
-    spec.isSuvCladding ? 0.042 : spec.isGtAero ? 0.038 : 0.028,
-    spec.isSuvCladding
+    spec.isSuvCladding ? 0.038 : spec.isGtAero ? 0.032 : 0.024,
+    spec.isSuvCladding ? 0.046 : spec.isGtAero ? 0.042 : 0.032,
+    spec.isSuvCladding,
+    beltY - 0.032
   );
 
   // 3. Sculpted roof cap with tumblehome + crowned dome (overlaps pillar tops seamlessly!)
@@ -1200,14 +1230,14 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
 
   const roofGeo = trackGeo(
     buildSculptedRoofShell(
-      roofFrontZ - 0.02,
-      roofRearZ + 0.02,
-      roofHalfWFront + 0.018,
-      roofHalfWRear + 0.018,
+      roofFrontZ - 0.025,
+      roofRearZ + 0.025,
+      roofHalfWFront + 0.020,
+      roofHalfWRear + 0.020,
       cabinTopY - (spec.isClassicRound ? 0.048 : 0.022),
       cabinTopY + (spec.isClassicRound ? 0.042 : 0.015),
       cabinTopY - (spec.isClassicRound ? 0.068 : 0.028),
-      0.064,
+      0.060,
       spec.roofCrown
     )
   );
@@ -1216,105 +1246,104 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
   roofMesh.receiveShadow = true;
   targetGroup.add(roofMesh);
 
-  // 4. Pillars (A, B, solid trapezoidal C-pillar sails, optional D) + upper cantrail frames
+  // 4. Crisp flush pillars (A, B, flat-faceted C-pillar sails, optional D) tucked neatly under the roof edge
   const pillarMat = spec.useFloatingRoof ? mats.darkCarbonMat : mats.paintMat;
-  const cowlHalfW = bodyHalfW * 0.91;
-  const rearCabHalfW = bodyHalfW * 0.90;
+  const cowlHalfW = Math.min(bodyHalfW * 0.91, hullMidHalfWAtZ(cowlZ) * 0.96);
+  const rearCabHalfW = Math.min(bodyHalfW * 0.90, hullMidHalfWAtZ(cabinRearZ) * 0.95);
   const baseWsY = beltY - 0.02;
-  const pillarTopY = cabinTopY - 0.024;
-  const aWidth = spec.isMultiplaStep ? 0.058 : 0.072;
+  const pillarTopY = cabinTopY - 0.028;
+  const aWidth = spec.isMultiplaStep ? 0.042 : 0.048;
+
+  const sailLenBot =
+    archetype === 'coupe_gt'
+      ? 0.34
+      : archetype === 'sedan_fastback'
+        ? 0.28
+        : archetype === 'bubble_classic'
+          ? 0.20
+          : 0.22;
+  const sailLenTop =
+    archetype === 'coupe_gt'
+      ? 0.22
+      : archetype === 'sedan_fastback'
+        ? 0.20
+        : 0.16;
+  const beltEndZ = Math.max(cowlZ + 0.18, cabinRearZ - sailLenBot + 0.02);
+  const beltEndFrac = clamp01((beltEndZ - cowlZ) / Math.max(0.1, cabinRearZ - cowlZ));
+  const beltEndY = THREE.MathUtils.lerp(beltY, rearBeltY, beltEndFrac);
+  const beltStartHalfW = Math.min(cowlHalfW, hullMidHalfWAtZ(cowlZ + 0.04) * 0.955);
+  const beltEndHalfW = Math.min(rearCabHalfW, hullMidHalfWAtZ(beltEndZ) * 0.955);
 
   for (const s of [-1, 1] as const) {
-    // A-pillar
+    // A-pillar (tucked cleanly into roof shell underside & cowl)
     addBeamBetween(
       targetGroup,
       trackGeo,
-      new THREE.Vector3(s * cowlHalfW, baseWsY, cowlZ + 0.02),
-      new THREE.Vector3(s * roofHalfWFront, pillarTopY, roofFrontZ + 0.025),
+      new THREE.Vector3(s * (cowlHalfW - 0.008), baseWsY - 0.01, cowlZ + 0.03),
+      new THREE.Vector3(s * (roofHalfWFront - 0.008), pillarTopY - 0.008, roofFrontZ + 0.024),
       aWidth,
-      0.078,
+      0.056,
       pillarMat,
       castShad
     );
-    // Continuous upper roof cantrail rail connecting A-pillar top to C-pillar top (no gap!)
+    // Slim flush black lower window-sill rubber weatherstrip ending neatly at the C-pillar sail
     addBeamBetween(
       targetGroup,
       trackGeo,
-      new THREE.Vector3(s * roofHalfWFront, pillarTopY + 0.005, roofFrontZ + 0.01),
-      new THREE.Vector3(s * roofHalfWRear, pillarTopY + 0.005, roofRearZ - 0.01),
-      0.056,
-      0.056,
-      roofMat,
-      castShad
-    );
-    // Black lower window-sill rubber weatherstrip along the beltline
-    addBeamBetween(
-      targetGroup,
-      trackGeo,
-      new THREE.Vector3(s * (bodyHalfW * 0.915), beltY + 0.005, cowlZ + 0.04),
-      new THREE.Vector3(s * (bodyHalfW * 0.905), rearBeltY + 0.005, cabinRearZ - 0.04),
-      0.036,
-      0.032,
+      new THREE.Vector3(s * beltStartHalfW, beltY - 0.002, cowlZ + 0.04),
+      new THREE.Vector3(s * beltEndHalfW, beltEndY - 0.002, beltEndZ),
+      0.020,
+      0.020,
       mats.darkCarbonMat,
       false
     );
-    // B-pillar (blacked-out for sleek wraparound greenhouse!)
-    const bZ = THREE.MathUtils.lerp(cowlZ, cabinRearZ, 0.48);
-    const bTopZ = THREE.MathUtils.lerp(roofFrontZ, roofRearZ, 0.46);
+    // B-pillar (thin flush blacked-out trim tucked strictly underneath the roof shell)
+    const bZ = THREE.MathUtils.lerp(cowlZ, beltEndZ, 0.54);
+    const bTopFrac = clamp01((bZ - cowlZ) / Math.max(0.1, cabinRearZ - cowlZ));
+    const bTopZ = THREE.MathUtils.lerp(roofFrontZ, roofRearZ, bTopFrac);
+    const bBotHalfW = THREE.MathUtils.lerp(beltStartHalfW, beltEndHalfW, 0.54) - 0.006;
+    const bTopHalfW = THREE.MathUtils.lerp(roofHalfWFront, roofHalfWRear, bTopFrac) - 0.012;
+    const bBotY = THREE.MathUtils.lerp(beltY, rearBeltY, bTopFrac) - 0.010;
     addBeamBetween(
       targetGroup,
       trackGeo,
-      new THREE.Vector3(s * bodyHalfW * 0.915, beltY - 0.01, bZ),
-      new THREE.Vector3(
-        s * THREE.MathUtils.lerp(roofHalfWFront, roofHalfWRear, 0.46),
-        pillarTopY,
-        bTopZ
-      ),
-      0.068,
-      0.058,
+      new THREE.Vector3(s * bBotHalfW, bBotY, bZ),
+      new THREE.Vector3(s * bTopHalfW, pillarTopY - 0.014, bTopZ),
+      0.024,
+      0.054,
       mats.darkCarbonMat,
       castShad
     );
-    // Solid sculpted C-pillar sail panel (eliminates skinny roll-cage sticks & rear glass seam!)
-    const sailLenBot =
-      archetype === 'coupe_gt'
-        ? 0.34
-        : archetype === 'sedan_fastback'
-          ? 0.28
-          : archetype === 'bubble_classic'
-            ? 0.20
-            : 0.22;
-    const sailLenTop =
-      archetype === 'coupe_gt'
-        ? 0.22
-        : archetype === 'sedan_fastback'
-          ? 0.20
-          : 0.16;
-    const sailTopY = cabinTopY - (spec.isClassicRound ? 0.048 : 0.024);
+    // Flat-faceted C-pillar sail panel tucked flush under the roof edge and into the quarter shoulder
+    const sailTopY = cabinTopY - (spec.isClassicRound ? 0.052 : 0.030);
+    const sailFrontBotX = Math.min(rearCabHalfW - 0.004, hullMidHalfWAtZ(cabinRearZ - sailLenBot) * 0.955);
     const sailGeo = buildSideSailPanel(
       trackGeo,
       s,
-      [s * (rearCabHalfW + 0.010), rearBeltY - 0.025, cabinRearZ - sailLenBot],
-      [s * (rearCabHalfW + 0.010), rearBeltY - 0.025, cabinRearZ + 0.012],
-      [s * (roofHalfWRear + 0.012), sailTopY, roofRearZ + 0.028],
-      [s * (roofHalfWRear + 0.012), pillarTopY + 0.008, roofRearZ - sailLenTop],
-      0.088
+      [s * sailFrontBotX, rearBeltY - 0.026, cabinRearZ - sailLenBot],
+      [s * (rearCabHalfW - 0.004), rearBeltY - 0.026, cabinRearZ + 0.004],
+      [s * (roofHalfWRear - 0.004), sailTopY, roofRearZ + 0.018],
+      [s * (roofHalfWRear - 0.004), pillarTopY - 0.006, roofRearZ - sailLenTop],
+      0.052
     );
     const sailMesh = new THREE.Mesh(sailGeo, pillarMat);
     sailMesh.castShadow = castShad;
     targetGroup.add(sailMesh);
 
-    // Optional D-pillar divider on SUV/MPV
+    // Optional D-pillar divider on SUV/MPV (thin flush trim tucked under roof)
     if (archetype === 'suv_crossover' || archetype === 'multipla_mpv') {
-      const dZ = THREE.MathUtils.lerp(bZ, cabinRearZ - sailLenBot, 0.56);
+      const dZ = THREE.MathUtils.lerp(bZ, beltEndZ, 0.56);
+      const dFrac = clamp01((dZ - cowlZ) / Math.max(0.1, cabinRearZ - cowlZ));
       const dTopZ = THREE.MathUtils.lerp(bTopZ, roofRearZ - sailLenTop, 0.56);
+      const dBotHalfW = THREE.MathUtils.lerp(bBotHalfW, sailFrontBotX - 0.006, 0.56);
+      const dTopHalfW = THREE.MathUtils.lerp(bTopHalfW, roofHalfWRear - 0.012, 0.56);
       addBeamBetween(
         targetGroup,
         trackGeo,
-        new THREE.Vector3(s * rearCabHalfW, beltY, dZ),
-        new THREE.Vector3(s * roofHalfWRear, pillarTopY, dTopZ),
-        0.048,
-        0.050,
+        new THREE.Vector3(s * dBotHalfW, THREE.MathUtils.lerp(beltY, rearBeltY, dFrac) - 0.006, dZ),
+        new THREE.Vector3(s * dTopHalfW, pillarTopY - 0.014, dTopZ),
+        0.022,
+        0.040,
         mats.darkCarbonMat,
         false
       );
@@ -1326,10 +1355,10 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
   const wsMidY = (baseWsY + cabinTopY) * 0.5 - 0.01;
   const wsMidZ = (cowlZ + roofFrontZ) * 0.5 + 0.01;
   const wsSlopeAngle = Math.atan2(roofFrontZ - cowlZ, Math.max(0.08, cabinTopY - baseWsY));
-  const wsWidth = Math.max(0.90, (cowlHalfW + roofHalfWFront) * 0.94);
+  const wsWidth = Math.max(0.88, (cowlHalfW + roofHalfWFront) * 0.92);
 
   const windshieldMesh = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(wsWidth, wsLen * 0.98)),
+    trackGeo(new THREE.PlaneGeometry(wsWidth, wsLen * 0.97)),
     mats.glassMat
   );
   windshieldMesh.position.set(0, wsMidY, wsMidZ);
@@ -1351,14 +1380,14 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
   }
   targetGroup.add(seatsGroup);
 
-  // Side windows inset neatly inside the beltline/roof planes
+  // Side windows inset neatly inside the beltline/roof/C-pillar sail planes
   const leftSideGlass = new THREE.Mesh(
     buildQuadGeo(
       trackGeo,
-      [-cowlHalfW + 0.035, baseWsY + 0.02, cowlZ + 0.05],
-      [-rearCabHalfW + 0.035, rearBeltY + 0.015, cabinRearZ - 0.05],
-      [-roofHalfWRear + 0.025, pillarTopY - 0.01, roofRearZ - 0.02],
-      [-roofHalfWFront + 0.025, pillarTopY - 0.01, roofFrontZ + 0.04]
+      [-beltStartHalfW + 0.022, baseWsY + 0.02, cowlZ + 0.06],
+      [-beltEndHalfW + 0.022, beltEndY + 0.012, beltEndZ + 0.02],
+      [-roofHalfWRear + 0.032, pillarTopY - 0.012, roofRearZ - sailLenTop + 0.02],
+      [-roofHalfWFront + 0.028, pillarTopY - 0.012, roofFrontZ + 0.04]
     ),
     mats.sideGlassMat
   );
@@ -1368,25 +1397,25 @@ function buildSculptedRoadCar(ctx: SculptedCarBuildContext): SculptedCarMetrics 
   const rightSideGlass = new THREE.Mesh(
     buildQuadGeo(
       trackGeo,
-      [rearCabHalfW - 0.035, rearBeltY + 0.015, cabinRearZ - 0.05],
-      [cowlHalfW - 0.035, baseWsY + 0.02, cowlZ + 0.05],
-      [roofHalfWFront - 0.025, pillarTopY - 0.01, roofFrontZ + 0.04],
-      [roofHalfWRear - 0.025, pillarTopY - 0.01, roofRearZ - 0.02]
+      [beltEndHalfW - 0.022, beltEndY + 0.012, beltEndZ + 0.02],
+      [beltStartHalfW - 0.022, baseWsY + 0.02, cowlZ + 0.06],
+      [roofHalfWFront - 0.028, pillarTopY - 0.012, roofFrontZ + 0.04],
+      [roofHalfWRear - 0.032, pillarTopY - 0.012, roofRearZ - sailLenTop + 0.02]
     ),
     mats.sideGlassMat
   );
   rightSideGlass.renderOrder = 4;
   targetGroup.add(rightSideGlass);
 
-  // Rear window / fastback glass tucked flush inside the C-pillar sails with zero gap
-  const rearGlassTopY = cabinTopY - (spec.isClassicRound ? 0.056 : 0.032);
+  // Rear window / fastback glass tucked flush inside the C-pillar sails with zero overhang
+  const rearGlassTopY = cabinTopY - (spec.isClassicRound ? 0.064 : 0.038);
   const rearGlass = new THREE.Mesh(
     buildQuadGeo(
       trackGeo,
-      [-roofHalfWRear + 0.032, rearGlassTopY, roofRearZ + 0.012],
-      [-rearCabHalfW + 0.042, rearBeltY + 0.005, cabinRearZ - 0.006],
-      [rearCabHalfW - 0.042, rearBeltY + 0.005, cabinRearZ - 0.006],
-      [roofHalfWRear - 0.032, rearGlassTopY, roofRearZ + 0.012]
+      [-roofHalfWRear + 0.048, rearGlassTopY, roofRearZ + 0.010],
+      [-rearCabHalfW + 0.056, rearBeltY + 0.004, cabinRearZ - 0.012],
+      [rearCabHalfW - 0.056, rearBeltY + 0.004, cabinRearZ - 0.012],
+      [roofHalfWRear - 0.048, rearGlassTopY, roofRearZ + 0.010]
     ),
     mats.sideGlassMat
   );
@@ -1957,8 +1986,8 @@ function buildMicroPod(ctx: SculptedCarBuildContext): SculptedCarMetrics {
   const cabinHeight = Math.max(0.56, Math.min(1.05, shape.cabinHeightM * 0.96));
   const cabinTopY = beltY + cabinHeight;
 
-  const numStations = 30;
-  const archCutR = wheelR * 1.13;
+  const numStations = 42;
+  const archCutR = wheelR * 1.21;
   const stations: HullStation[] = [];
   for (let i = 0; i <= numStations; i++) {
     const u = i / numStations;
@@ -1974,7 +2003,7 @@ function buildMicroPod(ctx: SculptedCarBuildContext): SculptedCarMetrics {
       const dist = Math.abs(z - slot.z);
       if (dist < archCutR) {
         const arc = Math.sqrt(Math.max(0, 1 - (dist / archCutR) ** 2));
-        const targetY = Math.max(sillBottomY, Math.min(beltY - 0.08, wheelHubLocalY + wheelR * 1.07 * arc));
+        const targetY = Math.max(sillBottomY, Math.min(beltY - 0.05, wheelHubLocalY + wheelR * 1.15 * arc));
         archLift = Math.max(archLift, targetY - sillBottomY);
       }
     }
@@ -1985,7 +2014,7 @@ function buildMicroPod(ctx: SculptedCarBuildContext): SculptedCarMetrics {
       z,
       yBot,
       yBelt: Math.max(yBot + 0.12, yBelt),
-      halfWidthBot: (bodyHalfW * 0.92 - archLift * 0.22) * planF,
+      halfWidthBot: (bodyHalfW * 0.93 - archLift * 0.08) * planF,
       halfWidthMid: (bodyHalfW + 0.015) * planF,
       halfWidthBelt: (bodyHalfW * 0.95) * planF,
       crownY: 0.036 * planF,
@@ -2008,8 +2037,8 @@ function buildMicroPod(ctx: SculptedCarBuildContext): SculptedCarMetrics {
   floorPan.position.set(0, sillBottomY + 0.025, 0);
   targetGroup.add(floorPan);
 
-  // Cute upward-only wheel arches
-  addWheelArches(ctx, sillBottomY, bodyHalfW, mats.claddingMat, 0.024, 0.030, true);
+  // Cute upward-only wheel arches with real clearance
+  addWheelArches(ctx, sillBottomY, bodyHalfW, mats.claddingMat, 0.026, 0.034, true, beltY - 0.032);
 
   // Symmetrical almost-vertical wraparound greenhouse
   const cowlZ = frontEndZ + totalBodyLen * 0.14;
@@ -2018,17 +2047,17 @@ function buildMicroPod(ctx: SculptedCarBuildContext): SculptedCarMetrics {
   const roofRearZ = cabinRearZ - 0.19;
   const roofHalfW = bodyHalfW * 0.86;
   const baseWsY = beltY - 0.03;
-  const pillarTopY = cabinTopY - 0.026;
+  const pillarTopY = cabinTopY - 0.028;
 
-  // Contrasting smooth curved capsule roof cap
+  // Contrasting smooth curved capsule roof cap (overlaps pillars cleanly — no protruding cantrail sticks!)
   const roofMat = graphicStyle === 'motorsport_pro' ? mats.paintMat : mats.roofContrastMat;
   const roofMesh = new THREE.Mesh(
     trackGeo(
       buildSculptedRoofShell(
-        roofFrontZ - 0.025,
-        roofRearZ + 0.025,
-        roofHalfW + 0.02,
-        roofHalfW + 0.02,
+        roofFrontZ - 0.028,
+        roofRearZ + 0.028,
+        roofHalfW + 0.022,
+        roofHalfW + 0.022,
         cabinTopY - 0.032,
         cabinTopY + 0.030,
         cabinTopY - 0.032,
@@ -2043,16 +2072,16 @@ function buildMicroPod(ctx: SculptedCarBuildContext): SculptedCarMetrics {
   roofMesh.castShadow = castShad;
   targetGroup.add(roofMesh);
 
-  // Slim symmetric corner pillars + vertical B-pillar
+  // Slim symmetric corner pillars + flush vertical B-pillar tucked underneath roof edge
   for (const s of [-1, 1] as const) {
     // Front A-pillar
     addBeamBetween(
       targetGroup,
       trackGeo,
-      new THREE.Vector3(s * bodyHalfW * 0.91, baseWsY, cowlZ),
-      new THREE.Vector3(s * roofHalfW, pillarTopY, roofFrontZ),
-      0.058,
-      0.062,
+      new THREE.Vector3(s * bodyHalfW * 0.90, baseWsY - 0.008, cowlZ + 0.01),
+      new THREE.Vector3(s * (roofHalfW - 0.008), pillarTopY - 0.008, roofFrontZ + 0.01),
+      0.044,
+      0.050,
       mats.darkCarbonMat,
       castShad
     );
@@ -2060,33 +2089,22 @@ function buildMicroPod(ctx: SculptedCarBuildContext): SculptedCarMetrics {
     addBeamBetween(
       targetGroup,
       trackGeo,
-      new THREE.Vector3(s * bodyHalfW * 0.91, baseWsY, cabinRearZ),
-      new THREE.Vector3(s * roofHalfW, pillarTopY, roofRearZ),
-      0.058,
-      0.062,
+      new THREE.Vector3(s * bodyHalfW * 0.90, baseWsY - 0.008, cabinRearZ - 0.01),
+      new THREE.Vector3(s * (roofHalfW - 0.008), pillarTopY - 0.008, roofRearZ - 0.01),
+      0.044,
+      0.050,
       mats.darkCarbonMat,
       castShad
     );
-    // Side center B-pillar
+    // Side center B-pillar (thin in X, flat wide along glass in Z)
     addBeamBetween(
       targetGroup,
       trackGeo,
-      new THREE.Vector3(s * bodyHalfW * 0.91, beltY, 0),
-      new THREE.Vector3(s * roofHalfW, pillarTopY, 0),
-      0.050,
+      new THREE.Vector3(s * (bodyHalfW * 0.90 - 0.006), beltY - 0.008, 0),
+      new THREE.Vector3(s * (roofHalfW - 0.012), pillarTopY - 0.012, 0),
+      0.024,
       0.048,
       mats.darkCarbonMat,
-      false
-    );
-    // Roof side cantrail
-    addBeamBetween(
-      targetGroup,
-      trackGeo,
-      new THREE.Vector3(s * roofHalfW, pillarTopY + 0.005, roofFrontZ),
-      new THREE.Vector3(s * roofHalfW, pillarTopY + 0.005, roofRearZ),
-      0.048,
-      0.048,
-      roofMat,
       false
     );
   }
@@ -2290,8 +2308,8 @@ function buildVanCamper(ctx: SculptedCarBuildContext): SculptedCarMetrics {
 
   // Lower hull loft spanning the full van/camper chassis (short nose -> side skirts -> rear overhang)
   const stations: HullStation[] = [];
-  const numStations = 40;
-  const archCutR = wheelR * 1.12;
+  const numStations = 48;
+  const archCutR = wheelR * 1.21;
   const uCowl = clamp01((cowlZ - frontEndZ) / totalBodyLen);
 
   for (let i = 0; i <= numStations; i++) {
@@ -2304,7 +2322,7 @@ function buildVanCamper(ctx: SculptedCarBuildContext): SculptedCarMetrics {
       const dist = Math.abs(z - slot.z);
       if (dist < archCutR) {
         const arc = Math.sqrt(Math.max(0, 1 - (dist / archCutR) ** 2));
-        const targetY = Math.max(sillBottomY, Math.min(beltY - 0.08, wheelHubLocalY + wheelR * 1.07 * arc));
+        const targetY = Math.max(sillBottomY, Math.min(beltY - 0.05, wheelHubLocalY + wheelR * 1.16 * arc));
         archLift = Math.max(archLift, targetY - sillBottomY);
       }
     }
@@ -2315,7 +2333,7 @@ function buildVanCamper(ctx: SculptedCarBuildContext): SculptedCarMetrics {
       z,
       yBot,
       yBelt: Math.max(yBot + 0.14, yBelt),
-      halfWidthBot: (bodyHalfW * 0.92 - archLift * 0.22) * planF,
+      halfWidthBot: (bodyHalfW * 0.93 - archLift * 0.08) * planF,
       halfWidthMid: (bodyHalfW + 0.01) * planF,
       halfWidthBelt: (bodyHalfW * 0.96) * planF,
       crownY: u < uCowl ? 0.04 : 0.015,
@@ -2338,7 +2356,7 @@ function buildVanCamper(ctx: SculptedCarBuildContext): SculptedCarMetrics {
   floorPan.position.set(0, sillBottomY + 0.03, (frontEndZ + rearEndZ) * 0.5);
   targetGroup.add(floorPan);
 
-  addWheelArches(ctx, sillBottomY, bodyHalfW, mats.claddingMat, 0.044, 0.056, true);
+  addWheelArches(ctx, sillBottomY, bodyHalfW, mats.claddingMat, 0.044, 0.056, true, beltY - 0.032);
 
   // Cab upper pillars, panoramic windshield, doors, and roof
   const cabHalfW = bodyHalfW * 0.94;
@@ -2351,10 +2369,10 @@ function buildVanCamper(ctx: SculptedCarBuildContext): SculptedCarMetrics {
   const cabRoof = new THREE.Mesh(
     trackGeo(
       buildSculptedRoofShell(
-        roofFrontZ - 0.02,
+        roofFrontZ - 0.025,
         cabRearZ + 0.04,
-        roofHalfW + 0.02,
-        roofHalfW + 0.02,
+        roofHalfW + 0.022,
+        roofHalfW + 0.022,
         cabTopY - 0.03,
         cabTopY + 0.02,
         cabTopY - 0.01,
@@ -2370,14 +2388,14 @@ function buildVanCamper(ctx: SculptedCarBuildContext): SculptedCarMetrics {
   targetGroup.add(cabRoof);
 
   for (const s of [-1, 1] as const) {
-    // Stout A-pillar
+    // Stout flush A-pillar tucked neatly under roof edge
     addBeamBetween(
       targetGroup,
       trackGeo,
-      new THREE.Vector3(s * cabHalfW, baseWsY, cowlZ),
-      new THREE.Vector3(s * roofHalfW, cabTopY - 0.02, roofFrontZ),
-      0.088,
-      0.082,
+      new THREE.Vector3(s * (cabHalfW - 0.008), baseWsY - 0.01, cowlZ + 0.01),
+      new THREE.Vector3(s * (roofHalfW - 0.008), cabTopY - 0.032, roofFrontZ + 0.01),
+      0.060,
+      0.072,
       mats.paintMat,
       castShad
     );
@@ -2385,10 +2403,10 @@ function buildVanCamper(ctx: SculptedCarBuildContext): SculptedCarMetrics {
     addBeamBetween(
       targetGroup,
       trackGeo,
-      new THREE.Vector3(s * cabHalfW, beltY, cabRearZ),
-      new THREE.Vector3(s * roofHalfW, cabTopY - 0.02, cabRearZ),
-      0.11,
-      0.085,
+      new THREE.Vector3(s * (cabHalfW - 0.006), beltY - 0.008, cabRearZ),
+      new THREE.Vector3(s * (roofHalfW - 0.008), cabTopY - 0.032, cabRearZ),
+      0.062,
+      0.086,
       mats.paintMat,
       castShad
     );
@@ -3551,8 +3569,8 @@ function buildLeMansPrototype(ctx: SculptedCarBuildContext): SculptedCarMetrics 
 
   // 2. Main ultra-low sculpted LMP/LMH hull body with high muscled fenders over axles
   const stations: HullStation[] = [];
-  const numStations = 40;
-  const archCutR = wheelR * 1.12;
+  const numStations = 48;
+  const archCutR = wheelR * 1.19;
   for (let i = 0; i <= numStations; i++) {
     const u = i / numStations;
     const z = THREE.MathUtils.lerp(frontEndZ, rearEndZ, u);
@@ -3568,7 +3586,7 @@ function buildLeMansPrototype(ctx: SculptedCarBuildContext): SculptedCarMetrics 
       }
       if (dist < archCutR) {
         const arc = Math.sqrt(Math.max(0, 1 - (dist / archCutR) ** 2));
-        const targetY = Math.max(floorY, Math.min(deckBeltY - 0.06, wheelHubLocalY + wheelR * 1.06 * arc));
+        const targetY = Math.max(floorY, Math.min(deckBeltY - 0.045, wheelHubLocalY + wheelR * 1.13 * arc));
         archLift = Math.max(archLift, targetY - floorY);
       }
     }
@@ -3580,7 +3598,7 @@ function buildLeMansPrototype(ctx: SculptedCarBuildContext): SculptedCarMetrics 
       z,
       yBot,
       yBelt: Math.max(yBot + 0.12, yBelt),
-      halfWidthBot: (bodyHalfW * 0.94 - archLift * 0.22) * planF,
+      halfWidthBot: (bodyHalfW * 0.94 - archLift * 0.08) * planF,
       halfWidthMid: (bodyHalfW + 0.02) * planF,
       halfWidthBelt: (bodyHalfW * 0.95) * planF,
       crownY: -0.025, // slightly sunken central nose channel between tall muscular fenders!
@@ -3595,7 +3613,7 @@ function buildLeMansPrototype(ctx: SculptedCarBuildContext): SculptedCarMetrics 
   hullMesh.receiveShadow = true;
   targetGroup.add(hullMesh);
 
-  addWheelArches(ctx, floorY, bodyHalfW, mats.paintMat, 0.026, 0.032, false);
+  addWheelArches(ctx, floorY, bodyHalfW, mats.paintMat, 0.026, 0.034, false, deckBeltY + 0.06);
 
   // Dark sculpted front fender top air-extractor louvers
   const louverGeo = trackGeo(new RoundedBoxGeometry(0.24, 0.02, 0.36, 1, 0.008));

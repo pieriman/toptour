@@ -819,7 +819,7 @@ export function buildVehicleVisualRig(
     const spinGroup = new THREE.Group();
     steerGroup.add(spinGroup);
 
-    const caliperMesh = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.10, 0.065), caliperMat);
+    const caliperMesh = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.082, 0.044), caliperMat);
     const strutMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.44, 8), alloyMat);
     wheelGeoDisposables.push(caliperMesh.geometry, strutMesh.geometry);
 
@@ -1006,9 +1006,10 @@ export function buildVehicleVisualRig(
       discMesh.position.x = -innerSign * (wheelW * 0.10);
       asm.spinGroup.add(discMesh);
 
-      asm.caliperMesh.position.set(-innerSign * (wheelW * 0.15), discR * 0.56, -discR * 0.52);
+      asm.caliperMesh.position.set(-innerSign * (wheelW * 0.115), discR * 0.62, -discR * 0.58);
+      asm.caliperMesh.rotation.x = -0.75;
       asm.caliperMesh.scale.setScalar(
-        Math.max(0.88, discR / 0.145) * (setup.powerHp >= 280 ? 1.18 : 1.0)
+        Math.min(1.18, Math.max(0.75, discR / 0.175) * (setup.powerHp >= 280 ? 1.10 : 1.0))
       );
       const proArchetype = isProStyle ? resolveCarArchetype(setup) : null;
       const isOpenWheelSetup =
